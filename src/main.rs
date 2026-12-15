@@ -23,9 +23,9 @@ use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
     FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Rgba, SystemNotification, Window, WindowBounds,
-    WindowControlArea, WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb,
-    size,
+    MouseDownEvent, Pixels, Point, Render, Rgba, SharedString, Size, SystemNotification, Window,
+    WindowBounds, WindowControlArea, WindowOptions, actions, div, point, prelude::*,
+    pulsating_between, px, rgb, size,
 };
 
 actions!(
@@ -761,6 +761,21 @@ fn content_wrap() -> Div {
     div().w_full().max_w(px(960.0)).mx_auto().px(px(28.0))
 }
 
+/// Hero-probe key of the Overview showcase illustration slot.
+const SHOWCASE_HERO_KEY: &str = "showcase";
+
+/// Hero-probe key of a device card's illustration slot on the Devices screen.
+fn card_hero_key(device_id: &str) -> String {
+    format!("card:{device_id}")
+}
+
+/// A shared-element mouse flight queued for the screen being entered.
+#[derive(Clone)]
+struct PendingHero {
+    flight: HeroFlight,
+    device_id: String,
+}
+
 pub struct GearAppView {
     core: Entity<GearCore>,
     focus_handle: FocusHandle,
@@ -768,7 +783,10 @@ pub struct GearAppView {
     studio_tab: StudioTab,
     settings_return: Screen,
     nav_epoch: usize,
+    screen_epoch: usize,
     nav_dir: NavDir,
+    hero: Option<PendingHero>,
+    hero_probe: HeroProbe,
     last_titlebar_click: Option<(Instant, Point<Pixels>)>,
     dpi_edit_text: Option<String>,
     dpi_edit_fresh: bool,
@@ -806,15 +824,31 @@ impl GearAppView {
             studio_tab,
             settings_return,
             nav_epoch: 0,
+            screen_epoch: 0,
             nav_dir: NavDir::Up,
+            hero: None,
+            hero_probe: HeroProbe::default(),
             last_titlebar_click: None,
             dpi_edit_text: None,
             dpi_edit_fresh: false,
         }
     }
 
+    /// Starts a navigation: bumps the transition epochs that key every
+    /// entrance animation, and drops any stale hero flight.
+    fn begin_nav(&mut self, dir: NavDir, screen_changed: bool) {
+        self.nav_dir = dir;
+        self.nav_epoch = self.nav_epoch.wrapping_add(1);
+        if screen_changed {
+            self.screen_epoch = self.screen_epoch.wrapping_add(1);
+        }
+        self.hero = None;
+    }
+
     fn open_device(&mut self, device_id: String, cx: &mut Context<Self>) {
         self.dpi_edit_text = None;
+        let from = self.hero_probe.get(&card_hero_key(&device_id));
+        let hero_device = device_id.clone();
         self.core.update(cx, |core, cx| {
             core.selected_device_id = Some(device_id);
             core.refresh_tray_tooltip();
@@ -822,17 +856,39 @@ impl GearAppView {
         });
         self.screen = Screen::Studio;
         self.studio_tab = StudioTab::Overview;
-        self.nav_dir = NavDir::Forward;
-        self.nav_epoch = self.nav_epoch.wrapping_add(1);
+        self.begin_nav(NavDir::Forward, true);
+        // Shared-element flight: card illustration → Overview showcase.
+        self.hero = from.map(|from| PendingHero {
+            flight: HeroFlight {
+                from,
+                epoch: self.nav_epoch,
+            },
+            device_id: hero_device,
+        });
         cx.notify();
     }
 
     fn show_devices(&mut self, cx: &mut Context<Self>) {
         self.commit_dpi_edit(cx);
         if self.screen != Screen::Devices {
+            let from_showcase =
+                self.screen == Screen::Studio && self.studio_tab == StudioTab::Overview;
+            let device_id = self.core.read(cx).selected_device().map(|d| d.id.clone());
             self.screen = Screen::Devices;
-            self.nav_dir = NavDir::Back;
-            self.nav_epoch = self.nav_epoch.wrapping_add(1);
+            self.begin_nav(NavDir::Back, true);
+            // Reverse shared-element flight: showcase → the device's card.
+            if from_showcase
+                && let (Some(device_id), Some(from)) =
+                    (device_id, self.hero_probe.get(SHOWCASE_HERO_KEY))
+            {
+                self.hero = Some(PendingHero {
+                    flight: HeroFlight {
+                        from,
+                        epoch: self.nav_epoch,
+                    },
+                    device_id,
+                });
+            }
             cx.notify();
         }
     }
@@ -840,13 +896,13 @@ impl GearAppView {
     fn set_studio_tab(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
         self.commit_dpi_edit(cx);
         if self.studio_tab != tab {
-            self.nav_dir = if (tab as usize) > (self.studio_tab as usize) {
+            let dir = if (tab as usize) > (self.studio_tab as usize) {
                 NavDir::Forward
             } else {
                 NavDir::Back
             };
             self.studio_tab = tab;
-            self.nav_epoch = self.nav_epoch.wrapping_add(1);
+            self.begin_nav(dir, false);
             cx.notify();
         }
     }
@@ -856,16 +912,14 @@ impl GearAppView {
         if self.screen != Screen::Settings {
             self.settings_return = self.screen;
             self.screen = Screen::Settings;
-            self.nav_dir = NavDir::Forward;
-            self.nav_epoch = self.nav_epoch.wrapping_add(1);
+            self.begin_nav(NavDir::Forward, true);
             cx.notify();
         }
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.screen = self.settings_return;
-        self.nav_dir = NavDir::Back;
-        self.nav_epoch = self.nav_epoch.wrapping_add(1);
+        self.begin_nav(NavDir::Back, true);
         cx.notify();
     }
 
@@ -1081,6 +1135,12 @@ impl GearAppView {
         } else {
             px(20.0)
         };
+        // Toolbar contents cross-fade in on screen changes (not on tab switches,
+        // so the segmented control's spring pill keeps gliding uninterrupted).
+        let epoch = self.screen_epoch;
+        let bar_fade = move |name: &'static str, delay_ms: u64, el: Div| {
+            el.with_animation((name, epoch), motion(delay_ms, 260), |d, t| d.opacity(t))
+        };
         div()
             .id("unified-titlebar")
             .w_full()
@@ -1109,7 +1169,11 @@ impl GearAppView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .child(div().flex_none().flex().items_center().child(left))
+                    .child(bar_fade(
+                        "bar-left",
+                        0,
+                        div().flex_none().flex().items_center().child(left),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1118,12 +1182,14 @@ impl GearAppView {
                     ),
             )
             .when_some(center, |bar, c| {
-                bar.child(
+                bar.child(bar_fade(
+                    "bar-center",
+                    40,
                     div()
                         .flex_none()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(c),
-                )
+                ))
             })
             .child(
                 div()
@@ -1149,7 +1215,11 @@ impl GearAppView {
                                 .on_click(|_, window, _| window.toggle_fullscreen()),
                         )
                     })
-                    .child(div().flex_none().flex().items_center().child(right))
+                    .child(bar_fade(
+                        "bar-right",
+                        70,
+                        div().flex_none().flex().items_center().child(right),
+                    ))
                     .when(!cfg!(target_os = "macos"), |d| {
                         d.child(self.window_controls(window, run_in_bg))
                     }),
@@ -1358,47 +1428,62 @@ impl GearAppView {
             let card_w = if single { 404.0 } else { 320.0 };
             let card_h = if single { 388.0 } else { 330.0 };
             let art_scale = if single { 0.98 } else { 0.78 };
+            let viewport = window.viewport_size();
+            let n = snap.devices.len() as u64;
             let cards: Vec<AnyElement> = snap
                 .devices
                 .iter()
                 .enumerate()
-                .map(|(i, dev)| self.device_square_card(dev, i, card_w, card_h, art_scale, cx))
+                .map(|(i, dev)| {
+                    self.device_square_card(dev, i, card_w, card_h, art_scale, viewport, cx)
+                })
                 .collect();
 
-            animate_enter(
-                ("devices-enter", self.nav_epoch),
-                self.nav_dir,
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .pb(px(28.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(18.0))
-                    .child(
-                        content_wrap()
-                            .flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(px(22.0))
-                            .children(cards),
-                    )
-                    .child(
-                        button(
-                            "devices-rescan",
-                            if snap.scanning {
-                                "Scanning…"
-                            } else {
-                                "Scan for devices"
-                            },
-                            ButtonKind::Secondary,
+            // Safe vertical centering: `my_auto` margins center the card when
+            // there is room and collapse to the padding (never negative) when
+            // the window is short, so the card can never ride up into the
+            // titlebar divider. The 30px spacer mirrors the Scan button below,
+            // putting the card itself at the exact optical center of the body.
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .my_auto()
+                        .py(px(36.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(20.0))
+                        .child(div().h(px(30.0)).flex_none())
+                        .child(
+                            content_wrap()
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap(px(22.0))
+                                .children(cards),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
-                    ),
-            )
+                        .child(reveal(
+                            ("devices-scan-in", self.nav_epoch),
+                            Reveal::new(200 + 40 * n, 380).offset(0.0, 6.0),
+                            button(
+                                "devices-rescan",
+                                if snap.scanning {
+                                    "Scanning…"
+                                } else {
+                                    "Scan for devices"
+                                },
+                                ButtonKind::Secondary,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+                        )),
+                )
+                .into_any_element()
         } else if let Some(blocked) = snap.blocked.first() {
             self.blocked_state(blocked, cx)
         } else {
@@ -1418,6 +1503,7 @@ impl GearAppView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn device_square_card(
         &self,
         dev: &DeviceState,
@@ -1425,6 +1511,7 @@ impl GearAppView {
         card_w: f32,
         card_h: f32,
         art_scale: f32,
+        viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dev_id = dev.id.clone();
@@ -1432,104 +1519,155 @@ impl GearAppView {
         let led_lit = dev.online && dev.settings.dpi_led_enabled;
         let led_breathing = dev.settings.dpi_led_mode == 2;
         let bat_col = battery_color(dev.battery, dev.charging, dev.online);
+        let epoch = self.nav_epoch;
+        let anim_ix = epoch.wrapping_mul(64).wrapping_add(index);
+        let hero = self
+            .hero
+            .as_ref()
+            .filter(|h| h.device_id == dev.id)
+            .map(|h| h.flight);
+        let returning = self.hero.is_some();
 
-        div()
-            .id(("device-card", index))
-            .w(px(card_w))
-            .h(px(card_h))
-            .flex_none()
+        // The surface lives on its own absolute layer (hover via group) so it
+        // can settle in independently while the hero illustration stays opaque.
+        let group: SharedString = format!("device-card-{index}").into();
+        let surface = div()
             .rounded(px(16.0))
             .bg(SURFACE)
             .border_1()
             .border_color(HAIRLINE)
             .shadow(elevation())
-            .p(px(22.0))
+            .group_hover(group.clone(), |s| s.bg(RAISED).border_color(HAIRLINE_STRONG));
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(
+                        link_icon_path(dev),
+                        15.0,
+                        if dev.online { TEXT_2 } else { TEXT_DISABLED },
+                    ))
+                    .child(
+                        label(link_label(dev), 12.5, if dev.online { TEXT_2 } else { TEXT_3 })
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            )
+            .when(dev.online, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(battery_glyph(dev.battery, dev.charging, dev.online))
+                        .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 12.0, POSITIVE)))
+                        .child(
+                            label(battery_text(dev), 13.0, bat_col).font_weight(FontWeight::MEDIUM),
+                        ),
+                )
+            });
+
+        let footer = div()
+            .w_full()
+            .pt(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        label(display_name(dev), 16.5, TEXT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(label(
+                        format!(
+                            "{} DPI  ·  {} Hz",
+                            fmt_num(dev.settings.active_dpi()),
+                            fmt_num(dev.settings.polling_rate_hz)
+                        ),
+                        12.5,
+                        TEXT_2,
+                    )),
+            )
+            .child(
+                button(("device-open", index), "Open", ButtonKind::Primary)
+                    .h(px(32.0))
+                    .px(px(16.0)),
+            );
+
+        let art = div().flex_1().flex().items_center().justify_center().child(hero_mouse(
+            &self.hero_probe,
+            card_hero_key(&dev.id),
+            art_scale,
+            MouseLook {
+                led,
+                lit: led_lit,
+                breathing: led_breathing,
+            },
+            hero,
+            viewport,
+        ));
+
+        // Border width is folded into the padding (22 + 1) so the absolute
+        // surface layer covers the exact original card footprint.
+        let card = div()
+            .id(("device-card", index))
+            .group(group)
+            .relative()
+            .w(px(card_w))
+            .h(px(card_h))
+            .flex_none()
+            .p(px(23.0))
             .cursor_pointer()
-            .hover(|s| s.bg(RAISED).border_color(ACCENT.alpha(0.75)))
             .flex()
             .flex_col()
             .justify_between()
-            .on_click(cx.listener(move |this, _, _, cx| this.open_device(dev_id.clone(), cx)))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(icon(
-                                link_icon_path(dev),
-                                15.0,
-                                if dev.online { TEXT_2 } else { TEXT_DISABLED },
-                            ))
-                            .child(
-                                label(link_label(dev), 12.5, if dev.online { TEXT_2 } else { TEXT_3 })
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    )
-                    .when(dev.online, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(battery_glyph(dev.battery, dev.charging, dev.online))
-                                .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 12.0, POSITIVE)))
-                                .child(
-                                    label(battery_text(dev), 13.0, bat_col)
-                                        .font_weight(FontWeight::MEDIUM),
-                                ),
-                        )
-                    }),
+            .on_click(cx.listener(move |this, _, _, cx| this.open_device(dev_id.clone(), cx)));
+
+        if hero.is_some() {
+            // Reverse hero destination: the card stays put (so the flight lands
+            // exactly), its surface settles in around the arriving mouse, and
+            // the header/footer copy floats in just behind it.
+            card.child(settle_surface(("card-surface", anim_ix), 0, 460, 10.0, surface))
+                .child(reveal(
+                    ("card-header-in", anim_ix),
+                    Reveal::new(140, 380).offset(0.0, 6.0),
+                    header,
+                ))
+                .child(art)
+                .child(reveal(
+                    ("card-footer-in", anim_ix),
+                    Reveal::new(190, 380).offset(0.0, 6.0),
+                    footer,
+                ))
+                .into_any_element()
+        } else {
+            let entrance = if returning {
+                Reveal::new(160 + 40 * index as u64, 420).offset(0.0, 10.0)
+            } else {
+                Reveal::nav(self.nav_dir, 45 * index as u64)
+            };
+            reveal(
+                ("device-card-in", anim_ix),
+                entrance,
+                card.child(surface.absolute().inset_0())
+                    .child(header)
+                    .child(art)
+                    .child(footer),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mouse_art(art_scale, led, led_lit, led_breathing)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .pt(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                label(display_name(dev), 16.5, TEXT)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .child(label(
-                                format!(
-                                    "{} DPI  ·  {} Hz",
-                                    fmt_num(dev.settings.active_dpi()),
-                                    fmt_num(dev.settings.polling_rate_hz)
-                                ),
-                                12.5,
-                                TEXT_2,
-                            )),
-                    )
-                    .child(
-                        button(("device-open", index), "Open", ButtonKind::Primary)
-                            .h(px(32.0))
-                            .px(px(16.0)),
-                    ),
-            )
-            .into_any_element()
+        }
     }
 
     fn blocked_state(&self, blocked: &BlockedDevice, cx: &mut Context<Self>) -> AnyElement {
@@ -1769,10 +1907,14 @@ impl GearAppView {
         let bar = self.unified_bar(window, snap, left, center, right, cx);
 
         let body = match self.studio_tab {
-            StudioTab::Overview => self.overview_tab(dev, cx),
+            StudioTab::Overview => self.overview_tab(dev, window.viewport_size(), cx),
             StudioTab::Performance => self.performance_tab(dev, cx),
         };
 
+        // Choreography lives inside each tab (per-card staggered reveals and the
+        // hero mouse), so the scroll content itself never slides as one block.
+        // Overview uses safe centering (`my_auto`): centered when it fits,
+        // top-aligned (never clipped above) when the window is short.
         let is_overview = self.studio_tab == StudioTab::Overview;
         div()
             .flex_1()
@@ -1790,45 +1932,103 @@ impl GearAppView {
                     .min_h(px(0.0))
                     .w_full()
                     .overflow_y_scroll()
-                    .when(is_overview, |d| {
-                        d.flex().flex_col().justify_center().pb(px(18.0))
-                    })
-                    .child(animate_enter(
-                        ("studio-enter", self.nav_epoch),
-                        self.nav_dir,
-                        content_wrap().py(px(22.0)).child(body),
-                    )),
+                    .when(is_overview, |d| d.flex().flex_col().pb(px(18.0)))
+                    .child(
+                        content_wrap()
+                            .py(px(22.0))
+                            .when(is_overview, |d| d.my_auto())
+                            .child(body),
+                    ),
             )
             .into_any_element()
     }
 
     // ── Overview: Clean Equal-Height Cockpit (Zero Duplication, Real Hardware Info) ──
 
-    fn overview_tab(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
+    fn overview_tab(
+        &self,
+        dev: &DeviceState,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let s = &dev.settings;
         let led = stage_led(dev);
         let led_lit = dev.online && s.dpi_led_enabled;
         let led_breathing = s.dpi_led_mode == 2;
         let stage_count = s.active_stage_count();
+        let epoch = self.nav_epoch;
+        let dir = self.nav_dir;
+        let hero = self
+            .hero
+            .as_ref()
+            .filter(|h| h.device_id == dev.id)
+            .map(|h| h.flight);
+        let hero_mode = hero.is_some();
 
-        let showcase = panel()
+        // Showcase: an absolute surface layer + an opaque hero illustration.
+        // Border width is folded into the padding (20 + 1) so geometry matches
+        // the previous bordered panel exactly.
+        let battery_chip = battery_warning(dev).map(|(msg, col)| {
+            div()
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded_full()
+                .bg(col.alpha(0.10))
+                .child(label(msg, 12.0, col).font_weight(FontWeight::MEDIUM))
+        });
+        let showcase = div()
+            .relative()
             .w(px(280.0))
             .flex_none()
-            .p(px(20.0))
+            .p(px(21.0))
             .flex()
             .flex_col()
             .justify_center()
             .items_center()
             .gap(px(14.0))
-            .child(mouse_art(1.16, led, led_lit, led_breathing))
-            .children(battery_warning(dev).map(|(msg, col)| {
-                div()
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded_full()
-                    .bg(col.alpha(0.10))
-                    .child(label(msg, 12.0, col).font_weight(FontWeight::MEDIUM))
+            .child(if hero_mode {
+                // Settles softly (inset 10 → 0, fade) around the arriving mouse.
+                settle_surface(("ov-surface", epoch), 40, 480, 10.0, panel())
+            } else {
+                panel().absolute().inset_0().into_any_element()
+            })
+            .child(hero_mouse(
+                &self.hero_probe,
+                SHOWCASE_HERO_KEY,
+                1.16,
+                MouseLook {
+                    led,
+                    lit: led_lit,
+                    breathing: led_breathing,
+                },
+                hero,
+                viewport,
+            ))
+            .children(battery_chip.map(|chip| {
+                if hero_mode {
+                    reveal(
+                        ("ov-chip-in", epoch),
+                        Reveal::new(300, 380).offset(0.0, 6.0),
+                        chip,
+                    )
+                } else {
+                    chip.into_any_element()
+                }
             }));
+        let showcase = if hero_mode {
+            showcase.into_any_element()
+        } else {
+            reveal(("ov-showcase-in", epoch), Reveal::nav(dir, 0), showcase)
+        };
+
+        // Right-hand cards cascade in sequentially (40ms stagger, upward float).
+        let card_in = |i: u64| {
+            if hero_mode {
+                Reveal::new(120 + 40 * i, 440).offset(0.0, 12.0)
+            } else {
+                Reveal::nav(dir, 40 + 40 * i)
+            }
+        };
 
         // Onboard profile card.
         let profile_pills: Vec<AnyElement> = (0u8..4)
@@ -1869,7 +2069,7 @@ impl GearAppView {
                 .w_full(),
             );
 
-        // DPI stages card (one-click switching with physics-spring sliding frame).
+        // DPI stages card (smooth per-tile spring fill, border & glow).
         let stage_cards: Vec<AnyElement> = s
             .dpi_stages
             .iter()
@@ -1879,46 +2079,40 @@ impl GearAppView {
                 let id = dev.id.clone();
                 let is_active = i == s.active_dpi_index;
                 let c = stage_rgb(st.color);
-                div()
+                let tile = div()
+                    .id(("ov-stage", i))
                     .flex_1()
-                    .h_full()
-                    .px(px(5.0))
+                    .rounded(px(9.0))
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .when(!is_active, |d| {
+                        d.hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_dpi_edit(cx);
+                        this.send(
+                            DeviceCommand::SetActiveDpiStage {
+                                device_id: id.clone(),
+                                stage_index: i,
+                            },
+                            cx,
+                        );
+                    }))
                     .child(
                         div()
-                            .id(("ov-stage", i))
-                            .size_full()
-                            .rounded(px(9.0))
-                            .px(px(14.0))
-                            .py(px(12.0))
-                            .cursor_pointer()
-                            .when(!is_active, |d| d.hover(|st| st.bg(RAISED.alpha(0.65))))
                             .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(5.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.commit_dpi_edit(cx);
-                                this.send(
-                                    DeviceCommand::SetActiveDpiStage {
-                                        device_id: id.clone(),
-                                        stage_index: i,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(stage_dot(c, 8.0, is_active))
-                                    .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
-                            )
-                            .child(
-                                label(fmt_num(st.x), 21.0, TEXT).font_weight(FontWeight::SEMIBOLD),
-                            ),
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(stage_dot(c, 8.0, is_active))
+                            .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
                     )
-                    .into_any_element()
+                    .child(label(fmt_num(st.x), 21.0, TEXT).font_weight(FontWeight::SEMIBOLD));
+                stage_card_spring(("spring-ov-stage", i), is_active, tile)
             })
             .collect();
 
@@ -1928,13 +2122,7 @@ impl GearAppView {
             .flex_col()
             .gap(px(12.0))
             .child(section_heading("DPI stages"))
-            .child(dpi_stage_row(
-                "spring-ov-stages",
-                s.active_dpi_index,
-                stage_count,
-                76.0,
-                stage_cards,
-            ));
+            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards));
 
         // Hardware details (clean user-facing specs; no raw USB hex ID or "Unknown").
         let dev_id = dev.id.clone();
@@ -2010,9 +2198,9 @@ impl GearAppView {
                     .flex_col()
                     .justify_between()
                     .gap(px(14.0))
-                    .child(profile_card)
-                    .child(dpi_card)
-                    .child(hardware_card),
+                    .child(reveal(("ov-profile-in", epoch), card_in(0), profile_card))
+                    .child(reveal(("ov-dpi-in", epoch), card_in(1), dpi_card))
+                    .child(reveal(("ov-hardware-in", epoch), card_in(2), hardware_card)),
             )
             .into_any_element()
     }
@@ -2021,6 +2209,8 @@ impl GearAppView {
 
     fn performance_tab(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
         let s = &dev.settings;
+        let epoch = self.nav_epoch;
+        let dir = self.nav_dir;
         let active_dpi = s.active_dpi();
         let min_dpi = dev.sensor.min_dpi();
         let max_dpi = dev.sensor.max_dpi();
@@ -2032,7 +2222,7 @@ impl GearAppView {
             .map(|st| (st.x, stage_rgb(st.color)))
             .collect();
 
-        // 4 DPI Stage tiles with physics-spring sliding active highlight.
+        // 4 DPI Stage tiles with smooth per-tile spring fill, border & glow.
         let stage_cards: Vec<AnyElement> = s
             .dpi_stages
             .iter()
@@ -2042,46 +2232,40 @@ impl GearAppView {
                 let id = dev.id.clone();
                 let is_active = i == s.active_dpi_index;
                 let c = stage_rgb(st.color);
-                div()
+                let tile = div()
+                    .id(("perf-stage", i))
                     .flex_1()
-                    .h_full()
-                    .px(px(5.0))
+                    .rounded(px(9.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .when(!is_active, |d| {
+                        d.hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_dpi_edit(cx);
+                        this.send(
+                            DeviceCommand::SetActiveDpiStage {
+                                device_id: id.clone(),
+                                stage_index: i,
+                            },
+                            cx,
+                        );
+                    }))
                     .child(
                         div()
-                            .id(("perf-stage", i))
-                            .size_full()
-                            .rounded(px(9.0))
-                            .px(px(14.0))
-                            .py(px(10.0))
-                            .cursor_pointer()
-                            .when(!is_active, |d| d.hover(|st| st.bg(RAISED.alpha(0.65))))
                             .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(4.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.commit_dpi_edit(cx);
-                                this.send(
-                                    DeviceCommand::SetActiveDpiStage {
-                                        device_id: id.clone(),
-                                        stage_index: i,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(stage_dot(c, 8.0, is_active))
-                                    .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
-                            )
-                            .child(
-                                label(fmt_num(st.x), 19.0, TEXT).font_weight(FontWeight::SEMIBOLD),
-                            ),
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(stage_dot(c, 8.0, is_active))
+                            .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
                     )
-                    .into_any_element()
+                    .child(label(fmt_num(st.x), 19.0, TEXT).font_weight(FontWeight::SEMIBOLD));
+                stage_card_spring(("spring-perf-stage", i), is_active, tile)
             })
             .collect();
 
@@ -2092,14 +2276,15 @@ impl GearAppView {
 
         let dpi_field = div()
             .id("dpi-inline-input")
-            .min_w(px(94.0))
+            .min_w(px(102.0))
             .h_full()
-            .px(px(10.0))
+            .px(px(12.0))
             .cursor_text()
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(4.0))
+            .gap(px(5.0))
+            .when(is_editing_dpi, |d| d.bg(ACCENT.alpha(0.12)))
             .when(!is_editing_dpi, |d| d.hover(|st| st.bg(RAISED)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2116,11 +2301,12 @@ impl GearAppView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(1.0))
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .px(px(if edit_fresh { 4.0 } else { 0.0 }))
-                                .rounded(px(3.0))
+                                .px(px(if edit_fresh { 5.0 } else { 0.0 }))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
                                 .when(edit_fresh && !edit_display.is_empty(), |s| {
                                     s.bg(ACCENT.alpha(0.32))
                                 })
@@ -2155,16 +2341,20 @@ impl GearAppView {
                 .child(label("DPI", 11.5, TEXT_3).font_weight(FontWeight::MEDIUM))
             });
 
+        // Joined stepper: concentric inner radii (7 = 8 − 1px border) on the end
+        // caps so hover/press fills hug the rounded track; while typing, an
+        // accent focus ring + glow (painted outside the clip mask, never cut).
         let dpi_stepper = div()
             .h(px(30.0))
             .rounded(px(8.0))
             .bg(WELL)
             .border_1()
             .border_color(if is_editing_dpi {
-                ACCENT
+                ACCENT.alpha(0.8)
             } else {
                 HAIRLINE_STRONG
             })
+            .when(is_editing_dpi, |d| d.shadow(vec![glow(ACCENT, 0.22, 8.0, 0.0)]))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -2173,6 +2363,7 @@ impl GearAppView {
                     .id("dpi-step-dec")
                     .w(px(32.0))
                     .h_full()
+                    .rounded_l(px(7.0))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -2181,6 +2372,7 @@ impl GearAppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(TEXT_2)
                     .hover(|st| st.bg(HOVER).text_color(TEXT))
+                    .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
                     .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                         let step = if ev.modifiers().shift { -200 } else { -50 };
                         this.adjust_dpi(step, cx);
@@ -2195,6 +2387,7 @@ impl GearAppView {
                     .id("dpi-step-inc")
                     .w(px(32.0))
                     .h_full()
+                    .rounded_r(px(7.0))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -2203,6 +2396,7 @@ impl GearAppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(TEXT_2)
                     .hover(|st| st.bg(HOVER).text_color(TEXT))
+                    .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
                     .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                         let step = if ev.modifiers().shift { 200 } else { 50 };
                         this.adjust_dpi(step, cx);
@@ -2238,13 +2432,7 @@ impl GearAppView {
                     )
                     .child(dpi_stepper),
             )
-            .child(dpi_stage_row(
-                "spring-perf-stages",
-                s.active_dpi_index,
-                stage_count,
-                68.0,
-                stage_cards,
-            ))
+            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards))
             .child(dpi_scale_bar(active_dpi, min_dpi, max_dpi, &stage_markers));
 
         // Left column: Polling rate (Hz) + Click debounce (ms) + Lift-off distance (mm).
@@ -2390,6 +2578,7 @@ impl GearAppView {
                     ms_on,
                     true,
                 )
+                .py(px(12.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.send(
                         DeviceCommand::SetMotionSync {
@@ -2409,6 +2598,7 @@ impl GearAppView {
                     rc_on,
                     true,
                 )
+                .py(px(12.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.send(
                         DeviceCommand::SetRippleControl {
@@ -2428,6 +2618,7 @@ impl GearAppView {
                     as_on,
                     true,
                 )
+                .py(px(12.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.send(
                         DeviceCommand::SetAngleSnapping {
@@ -2493,7 +2684,7 @@ impl GearAppView {
             .flex_col()
             .child(
                 div()
-                    .h(px(52.0))
+                    .h(px(56.0))
                     .px(px(16.0))
                     .flex()
                     .items_center()
@@ -2549,7 +2740,7 @@ impl GearAppView {
             .child(divider())
             .child(
                 div()
-                    .h(px(52.0))
+                    .h(px(56.0))
                     .px(px(16.0))
                     .flex()
                     .items_center()
@@ -2597,7 +2788,7 @@ impl GearAppView {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(dpi_panel)
+            .child(reveal(("perf-dpi-in", epoch), Reveal::nav(dir, 0), dpi_panel))
             .child(
                 div()
                     .w_full()
@@ -2611,9 +2802,13 @@ impl GearAppView {
                             .flex()
                             .flex_col()
                             .gap(px(12.0))
-                            .child(polling_panel)
-                            .child(debounce_panel)
-                            .child(lod_panel),
+                            .child(reveal(("perf-poll-in", epoch), Reveal::nav(dir, 45), polling_panel))
+                            .child(reveal(
+                                ("perf-debounce-in", epoch),
+                                Reveal::nav(dir, 85),
+                                debounce_panel,
+                            ))
+                            .child(reveal(("perf-lod-in", epoch), Reveal::nav(dir, 125), lod_panel)),
                     )
                     .child(
                         div()
@@ -2622,8 +2817,16 @@ impl GearAppView {
                             .flex()
                             .flex_col()
                             .gap(px(12.0))
-                            .child(sensor_panel)
-                            .child(power_led_panel),
+                            .child(reveal(
+                                ("perf-sensor-in", epoch),
+                                Reveal::nav(dir, 65),
+                                sensor_panel,
+                            ))
+                            .child(reveal(
+                                ("perf-power-in", epoch),
+                                Reveal::nav(dir, 105),
+                                power_led_panel,
+                            )),
                     ),
             )
             .into_any_element()
@@ -2664,6 +2867,7 @@ impl GearAppView {
         let bar = self.unified_bar(window, snap, left, None, div().into_any_element(), cx);
 
         let s = &snap.settings;
+        let epoch = self.nav_epoch;
         let tray_noun = if cfg!(target_os = "macos") {
             "menu bar"
         } else {
@@ -2915,9 +3119,9 @@ impl GearAppView {
                     .min_h(px(0.0))
                     .w_full()
                     .overflow_y_scroll()
-                    .child(animate_enter(
-                        ("settings-enter", self.nav_epoch),
-                        self.nav_dir,
+                    // Tight macOS-style cascade: each inset group floats up 10px
+                    // and fades in, 45ms apart, on a critically-damped curve.
+                    .child(
                         div()
                             .w_full()
                             .max_w(px(760.0))
@@ -2927,10 +3131,22 @@ impl GearAppView {
                             .flex()
                             .flex_col()
                             .gap(px(16.0))
-                            .child(general_group)
-                            .child(notifications_group)
-                            .child(updates_group),
-                    )),
+                            .child(reveal(
+                                ("settings-general-in", epoch),
+                                Reveal::new(0, 380).offset(0.0, 10.0),
+                                general_group,
+                            ))
+                            .child(reveal(
+                                ("settings-notify-in", epoch),
+                                Reveal::new(45, 380).offset(0.0, 10.0),
+                                notifications_group,
+                            ))
+                            .child(reveal(
+                                ("settings-updates-in", epoch),
+                                Reveal::new(90, 380).offset(0.0, 10.0),
+                                updates_group,
+                            )),
+                    ),
             )
             .into_any_element()
     }

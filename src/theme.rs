@@ -5,24 +5,31 @@
 //! filled pills (accent blue reserved strictly for primary actions, switches,
 //! and the active DPI stage), exact concentric corner radii, and clean vector SVGs.
 
-use std::time::Duration;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, Rgba,
-    SharedString, SpringAnimation, SpringConfig, Stateful, div, prelude::*, pulsating_between, px,
-    relative, svg,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Pixels,
+    Rgba, SharedString, Size, SpringAnimation, SpringConfig, Stateful, canvas, div, prelude::*,
+    pulsating_between, px, relative, svg,
 };
-
-fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inv * inv * inv
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NavDir {
     Forward,
     Back,
     Up,
+}
+
+impl NavDir {
+    /// Horizontal travel sign: content arrives from the right going forward,
+    /// from the left going back, and rises vertically for top-level reveals.
+    pub fn sign(self) -> f32 {
+        match self {
+            NavDir::Forward => 1.0,
+            NavDir::Back => -1.0,
+            NavDir::Up => 0.0,
+        }
+    }
 }
 
 const fn color(r: u8, g: u8, b: u8) -> Rgba {
@@ -234,7 +241,7 @@ pub fn svg_icon_button(
         })
 }
 
-/// Physics-spring animated toggle switch (smooth thumb glide + track color blend).
+/// Physics-spring animated toggle switch (critically damped: silky glide, zero wobble).
 pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
     let off_track = if enabled {
         color(0x30, 0x35, 0x41)
@@ -264,7 +271,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
         .items_center()
         .with_spring(
             id,
-            SpringAnimation::new(SpringConfig::new(420.0, 30.0, 1.0)).to(target),
+            SpringAnimation::new(critical_spring(520.0)).to(target),
             move |el, phase| {
                 let track = phase.interpolate_clamped(off_track, on_track);
                 let thumb = phase.interpolate_clamped(off_thumb, on_thumb);
@@ -285,8 +292,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// Recessed segmented control with a physics-spring sliding pill indicator
-/// behind `count` equal-width segments.
+/// Recessed segmented control with a critically-damped physics-spring sliding
+/// pill indicator (exact 0..N-1 clamping: zero overshoot, zero edge gap).
 pub fn segmented_spring(
     id: impl Into<ElementId>,
     active_index: Option<usize>,
@@ -294,6 +301,7 @@ pub fn segmented_spring(
     items: Vec<AnyElement>,
 ) -> Div {
     let count_f = count.max(1) as f32;
+    let max_idx = (count.saturating_sub(1)) as f32;
     let inner = div()
         .relative()
         .w_full()
@@ -316,9 +324,9 @@ pub fn segmented_spring(
                     ])
                     .with_spring(
                         id,
-                        SpringAnimation::new(SpringConfig::new(380.0, 30.0, 1.0)).to(clamped),
+                        SpringAnimation::new(critical_spring(580.0)).to(clamped),
                         move |pill, pos| {
-                            let safe_pos = pos.clamp(-0.08, count_f - 0.92);
+                            let safe_pos = pos.clamp(0.0, max_idx);
                             pill.left(relative(safe_pos / count_f))
                         },
                     ),
@@ -486,6 +494,8 @@ pub fn dpi_scale_bar(
         .map(|&(sv, col)| (dpi_bar_ratio(sv, min_dpi, max_dpi).clamp(0.015, 0.985), col))
         .collect();
 
+    // Well, fill, markers and thumb all share the same 0..W coordinate space,
+    // so the fill's leading edge always lands exactly under the thumb's center.
     let track = div()
         .relative()
         .w_full()
@@ -494,30 +504,40 @@ pub fn dpi_scale_bar(
         .items_center()
         .with_spring(
             "dpi-scale-spring",
-            SpringAnimation::new(SpringConfig::new(260.0, 26.0, 1.0)).to(target_r),
+            SpringAnimation::new(critical_spring(420.0)).to(target_r),
             move |el, r| {
                 let r = r.clamp(0.015, 0.985);
-                let mut t = el.child(
-                    div()
-                        .w_full()
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(WELL)
-                        .border_1()
-                        .border_color(HAIRLINE)
-                        .child(div().h_full().w(relative(r)).rounded_full().bg(ACCENT)),
-                );
+                let mut t = el
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(WELL)
+                            .border_1()
+                            .border_color(HAIRLINE),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(5.5))
+                            .h(px(3.0))
+                            .w(relative(r))
+                            .rounded_full()
+                            .bg(ACCENT),
+                    );
                 for &(sr, col) in &markers {
                     t = t.child(
                         div()
                             .absolute()
                             .left(relative(sr))
-                            .ml(px(-3.0))
-                            .size(px(6.0))
+                            .ml(px(-3.5))
+                            .size(px(7.0))
                             .rounded_full()
                             .bg(col)
                             .border_1()
-                            .border_color(SURFACE),
+                            .border_color(CANVAS),
                     );
                 }
                 t.child(
@@ -579,118 +599,266 @@ pub fn dpi_scale_bar(
         .child(tick_row)
 }
 
-/// Smooth directional GPU-accelerated slide + fade transition for screen and tab navigation.
-pub fn animate_enter(id: impl Into<ElementId>, dir: NavDir, el: Div) -> AnyElement {
-    div()
-        .w_full()
-        .overflow_hidden()
-        .child(
-            el.relative().with_animation(
-                id,
-                Animation::new(Duration::from_millis(240)).with_easing(ease_out_cubic),
-                move |d, t| {
-                    let rem = 1.0 - t;
-                    let d = d.opacity(t);
-                    match dir {
-                        NavDir::Forward => d.left(px(rem * 28.0)),
-                        NavDir::Back => d.left(px(-rem * 28.0)),
-                        NavDir::Up => d.top(px(rem * 16.0)),
-                    }
-                },
-            ),
-        )
-        .into_any_element()
+// ── Motion system ────────────────────────────────────────────────────────────
+//
+// Every curve below is a critically-damped spring (ζ = 1): the fastest possible
+// settle with mathematically zero overshoot, so nothing ever wobbles, bounces
+// past its slot, or opens an edge gap. Choreography is expressed as short
+// per-element reveals with small stagger offsets rather than one sliding block.
+
+/// Exactly critically-damped physics spring (`damping = 2·√(k·m)`, ζ = 1.0).
+pub fn critical_spring(stiffness: f32) -> SpringConfig {
+    SpringConfig::new(stiffness, 2.0 * stiffness.sqrt(), 1.0)
 }
 
-/// Smooth GPU-accelerated fade + slide when revealing inline controls.
-pub fn animate_reveal(id: impl Into<ElementId>, el: Div) -> AnyElement {
-    el.relative()
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(210)).with_easing(ease_out_cubic),
-            |d, t| d.opacity(t).left(px((1.0 - t) * 14.0)),
-        )
-        .into_any_element()
+/// Normalized critically-damped step response `1 − (1 + kp)·e^(−kp)`, rescaled
+/// so it lands exactly on `1.0` at `p = 1` (monotonic, no overshoot).
+fn critical_curve(p: f32, k: f32) -> f32 {
+    let p = p.clamp(0.0, 1.0);
+    let x = k * p;
+    let end = 1.0 - (1.0 + k) * (-k).exp();
+    ((1.0 - (1.0 + x) * (-x).exp()) / end).clamp(0.0, 1.0)
 }
 
-/// 4-slot DPI stage row with a physics-spring sliding active selection frame
-/// gliding smoothly between stages behind the labels.
-pub fn dpi_stage_row(
-    spring_id: impl Into<ElementId>,
-    active_index: usize,
-    count: usize,
-    height: f32,
-    slots: Vec<AnyElement>,
-) -> Div {
-    let count_f = count.max(1) as f32;
-    let clamped = (active_index.min(count.saturating_sub(1))) as f32;
+/// Spring stiffness of time-based reveals (≈90% of travel at 40% of duration).
+const REVEAL_K: f32 = 8.0;
 
-    let bg_slots: Vec<AnyElement> = (0..count)
-        .map(|_| {
-            div()
-                .flex_1()
-                .h_full()
-                .px(px(5.0))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(9.0))
-                        .bg(WELL)
-                        .border_1()
-                        .border_color(HAIRLINE),
-                )
-                .into_any_element()
+/// A one-shot animation that holds for `delay_ms`, then runs a critically
+/// damped spring curve over `dur_ms` (the basis of every stagger).
+pub fn motion(delay_ms: u64, dur_ms: u64) -> Animation {
+    let total = (delay_ms + dur_ms).max(1);
+    let hold = delay_ms as f32 / total as f32;
+    Animation::new(Duration::from_millis(total)).with_easing(move |t| {
+        if t <= hold {
+            0.0
+        } else {
+            critical_curve((t - hold) / (1.0 - hold), REVEAL_K)
+        }
+    })
+}
+
+/// Opacity leads position slightly so content is legible before it settles.
+fn fade_in(t: f32) -> f32 {
+    (t * 1.3).clamp(0.0, 1.0)
+}
+
+/// One staggered entrance: wait, then fade in while travelling `(dx, dy)` → 0.
+#[derive(Clone, Copy, Debug)]
+pub struct Reveal {
+    pub delay_ms: u64,
+    pub dur_ms: u64,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Reveal {
+    pub const fn new(delay_ms: u64, dur_ms: u64) -> Self {
+        Self {
+            delay_ms,
+            dur_ms,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
+
+    pub const fn offset(mut self, dx: f32, dy: f32) -> Self {
+        self.dx = dx;
+        self.dy = dy;
+        self
+    }
+
+    /// Directional arrival for page/tab content: a short horizontal glide
+    /// along the navigation direction plus a light upward float.
+    pub fn nav(dir: NavDir, delay_ms: u64) -> Self {
+        match dir {
+            NavDir::Up => Self::new(delay_ms, 440).offset(0.0, 12.0),
+            _ => Self::new(delay_ms, 420).offset(16.0 * dir.sign(), 5.0),
+        }
+    }
+}
+
+/// Applies a [`Reveal`] to a flow element. Uses only relative offsets and
+/// opacity (layout-neutral, never clips shadows or focus glows).
+pub fn reveal<E>(id: impl Into<ElementId>, r: Reveal, el: E) -> AnyElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    el.with_animation(id, motion(r.delay_ms, r.dur_ms), move |el, t| {
+        let rem = 1.0 - t;
+        el.relative()
+            .opacity(fade_in(t))
+            .left(px(r.dx * rem))
+            .top(px(r.dy * rem))
+    })
+    .into_any_element()
+}
+
+/// Card surface that settles into place: an absolutely positioned backdrop
+/// whose inset contracts `inset → 0` (a layout-free scale-up) while it fades
+/// in, so content resting on it (like a hero illustration) stays fully opaque.
+pub fn settle_surface(
+    id: impl Into<ElementId>,
+    delay_ms: u64,
+    dur_ms: u64,
+    inset: f32,
+    surface: Div,
+) -> AnyElement {
+    surface
+        .absolute()
+        .with_animation(id, motion(delay_ms, dur_ms), move |d, t| {
+            let i = px(inset * (1.0 - t));
+            d.top(i).bottom(i).left(i).right(i).opacity(fade_in(t))
         })
-        .collect();
+        .into_any_element()
+}
 
-    div()
+/// Smooth fade + glide when revealing inline controls.
+pub fn animate_reveal(id: impl Into<ElementId>, el: Div) -> AnyElement {
+    reveal(id, Reveal::new(0, 300).offset(10.0, 0.0), el)
+}
+
+// ── Shared-element (hero) mouse transition ───────────────────────────────────
+
+/// Window-space bounds of a hero slot, tagged with the viewport size they were
+/// measured at (stale measurements from another window size are ignored).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeroRect {
+    pub bounds: Bounds<Pixels>,
+    pub viewport: Size<Pixels>,
+}
+
+/// Per-frame registry of hero slot geometry, written during prepaint.
+#[derive(Clone, Default)]
+pub struct HeroProbe(Rc<RefCell<HashMap<String, HeroRect>>>);
+
+impl HeroProbe {
+    pub fn get(&self, key: &str) -> Option<HeroRect> {
+        self.0.borrow().get(key).copied()
+    }
+
+    fn record(&self, key: &str, rect: HeroRect) {
+        let mut map = self.0.borrow_mut();
+        if map.get(key) != Some(&rect) {
+            map.insert(key.to_string(), rect);
+        }
+    }
+}
+
+/// A pending shared-element flight from `from` into the slot being rendered.
+#[derive(Clone, Copy, Debug)]
+pub struct HeroFlight {
+    pub from: HeroRect,
+    pub epoch: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct MouseLook {
+    pub led: Rgba,
+    pub lit: bool,
+    pub breathing: bool,
+}
+
+const HERO_MS: u64 = 580;
+
+/// Mouse illustration inside a fixed-size, self-measuring slot. With a
+/// `flight`, the illustration glides (on a gently curved path) and rescales
+/// from the source slot into this one on critically-damped springs, landing
+/// pixel-exactly where the static layout puts it.
+pub fn hero_mouse(
+    probe: &HeroProbe,
+    key: impl Into<String>,
+    scale: f32,
+    look: MouseLook,
+    flight: Option<HeroFlight>,
+    viewport: Size<Pixels>,
+) -> Div {
+    let key: String = key.into();
+    let slot_w = 160.0 * scale;
+    let slot_h = 240.0 * scale;
+    let rec_probe = probe.clone();
+    let rec_key = key.clone();
+    let slot = div()
         .relative()
-        .h(px(height))
-        .mx(px(-5.0))
-        // Layer 0: recessed static wells
+        .flex_none()
+        .w(px(slot_w))
+        .h(px(slot_h))
         .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_stretch()
-                .children(bg_slots),
-        )
-        // Layer 1: physics-spring sliding active frame
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(relative(1.0 / count_f))
-                .px(px(5.0))
-                .with_spring(
-                    spring_id,
-                    SpringAnimation::new(SpringConfig::new(360.0, 29.0, 1.0)).to(clamped),
-                    move |frame, pos| {
-                        let safe = pos.clamp(-0.08, count_f - 0.92);
-                        frame.left(relative(safe / count_f))
-                    },
-                )
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(9.0))
-                        .bg(SELECTED_PILL)
-                        .border_1()
-                        .border_color(ACCENT.alpha(0.9))
-                        .shadow(vec![glow(ACCENT, 0.16, 10.0, 0.0)]),
-                ),
-        )
-        // Layer 2: interactive transparent content slots
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_stretch()
-                .children(slots),
-        )
+            canvas(
+                move |bounds, window, _| {
+                    rec_probe.record(
+                        &rec_key,
+                        HeroRect {
+                            bounds,
+                            viewport: window.viewport_size(),
+                        },
+                    )
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+
+    let Some(flight) = flight.filter(|f| f.from.viewport == viewport) else {
+        return slot.child(mouse_art(scale, look.led, look.lit, look.breathing));
+    };
+
+    let probe = probe.clone();
+    let from_scale = (f32::from(flight.from.bounds.size.width) / 160.0).max(0.1);
+    let from_center = flight.from.bounds.center();
+    slot.child(div().absolute().top_0().left_0().with_animation(
+        ("hero-mouse", flight.epoch),
+        Animation::new(Duration::from_millis(HERO_MS)),
+        move |el, p| {
+            let Some(target) = probe.get(&key).filter(|r| r.viewport == viewport) else {
+                // Destination not laid out yet (first frame only): stay hidden.
+                return el
+                    .opacity(0.0)
+                    .child(mouse_art(scale, look.led, look.lit, look.breathing));
+            };
+            // Vertical lags horizontal a touch → a natural arc instead of a ruler line.
+            let tx = critical_curve(p, 8.6);
+            let ty = critical_curve(p, 7.2);
+            let s = if tx >= 1.0 {
+                scale
+            } else {
+                from_scale + (scale - from_scale) * tx
+            };
+            let to_center = target.bounds.center();
+            let dx = f32::from(from_center.x - to_center.x) * (1.0 - tx);
+            let dy = f32::from(from_center.y - to_center.y) * (1.0 - ty);
+            el.left(px((slot_w - 160.0 * s) / 2.0 + dx))
+                .top(px((slot_h - 240.0 * s) / 2.0 + dy))
+                .child(mouse_art(s, look.led, look.lit, look.breathing))
+        },
+    ))
+}
+
+/// Smoothly spring-animated DPI stage card wrapper (interpolates surface fill,
+/// accent border, and subtle glow per tile — zero awkward flying box across gaps).
+pub fn stage_card_spring(
+    spring_id: impl Into<ElementId>,
+    is_active: bool,
+    tile: Stateful<Div>,
+) -> AnyElement {
+    let active_border = ACCENT.alpha(0.88);
+    tile.with_spring(
+        spring_id,
+        SpringAnimation::new(critical_spring(500.0)).to(is_active),
+        move |el, phase| {
+            let bg = phase.interpolate_clamped(WELL, SELECTED_PILL);
+            let border = phase.interpolate_clamped(HAIRLINE, active_border);
+            let glow_alpha = phase.interpolate_clamped(0.0_f32, 0.14_f32);
+            el.bg(bg)
+                .border_color(border)
+                .when(glow_alpha > 0.01, |d| {
+                    d.shadow(vec![glow(ACCENT, glow_alpha, 10.0, 0.0)])
+                })
+        },
+    )
+    .into_any_element()
 }
 
 // ── Clean architectural multi-layer SVG mouse illustration ───────────────────
