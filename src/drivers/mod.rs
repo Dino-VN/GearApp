@@ -1,0 +1,101 @@
+//! Extensible HID device driver architecture.
+//!
+//! To support a new hardware family (e.g. BitMouse, Hechi, Holtek, keyboards,
+//! or headsets), implement `MouseDriver` and register its discovery function in
+//! `discover_all_devices`.
+
+pub mod compx;
+
+use crate::device::DeviceState;
+use hidapi::HidApi;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedDevice {
+    pub product_name: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub protocol: &'static str,
+    pub reason: String,
+    pub is_permission_error: bool,
+}
+
+pub struct DiscoveryResult {
+    pub drivers: Vec<Box<dyn MouseDriver>>,
+    pub blocked: Vec<BlockedDevice>,
+}
+
+#[derive(Clone, Debug)]
+pub enum HardwareEvent {
+    DpiChanged {
+        device_name: String,
+        stage_index: usize,
+        dpi: u32,
+    },
+    PollingRateChanged {
+        hz: u32,
+    },
+    ProfileChanged {
+        profile: u8,
+    },
+}
+
+pub trait MouseDriver: Send {
+    fn id(&self) -> &str;
+    fn state(&self) -> &DeviceState;
+
+    /// Poll live battery, charging, online status, and refresh settings if mouse woke up.
+    fn poll_status(&mut self) -> Result<(), String>;
+
+    /// Non-blocking / short-timeout check for unsolicited hardware events (e.g. physical DPI button).
+    fn poll_events(&mut self, timeout_ms: i32) -> Vec<HardwareEvent>;
+
+    /// Re-read full EEPROM settings from the mouse.
+    fn refresh_full(&mut self) -> Result<(), String>;
+
+    fn set_active_dpi_stage(&mut self, stage_index: usize) -> Result<u32, String>;
+    fn set_stage_dpi(&mut self, stage_index: usize, dpi: u32) -> Result<u32, String>;
+    fn set_polling_rate(&mut self, hz: u32) -> Result<(), String>;
+    fn set_profile(&mut self, profile: u8) -> Result<(), String>;
+    fn set_motion_sync(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_ripple_control(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_angle_snapping(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_debounce_ms(&mut self, ms: u8) -> Result<(), String>;
+    fn set_lod(&mut self, level: u8) -> Result<(), String>;
+    fn set_sleep(&mut self, enabled: bool, secs: u16) -> Result<(), String>;
+}
+
+/// Discover all supported real HID devices using registered protocol drivers.
+pub fn discover_all_devices(api: &HidApi) -> DiscoveryResult {
+    let mut drivers: Vec<Box<dyn MouseDriver>> = Vec::new();
+    let mut blocked: Vec<BlockedDevice> = Vec::new();
+
+    let compx_res = compx::discover_compx_devices(api);
+    for drv in compx_res.drivers {
+        drivers.push(Box::new(drv));
+    }
+    blocked.extend(compx_res.blocked);
+
+    // Future drivers (BitMouse, Hechi, Holtek, VIA keyboards, TTGK headsets, etc.)
+    // plug in right here without touching the UI or worker loop.
+    DiscoveryResult { drivers, blocked }
+}
+
+/// Request macOS Input Monitoring permission via the official IOKit API and open
+/// System Settings → Privacy & Security → Input Monitoring.
+#[cfg(target_os = "macos")]
+pub fn request_hid_permission_macos() {
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOHIDRequestAccess(request_type: u32) -> bool;
+    }
+    // kIOHIDRequestTypeListenEvent = 1
+    unsafe {
+        let _ = IOHIDRequestAccess(1);
+    }
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+        .spawn();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_hid_permission_macos() {}
