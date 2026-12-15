@@ -20,9 +20,9 @@ use std::time::Duration;
 use device::{DeviceCommand, DeviceState, demo_devices};
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
-    App, Bounds, Context, Entity, FontWeight, Global, IntoElement, Render, SharedString,
-    SystemNotification, Window, WindowBounds, WindowControlArea, WindowOptions, div, point,
-    prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Rgba,
+    SharedString, Stateful, SystemNotification, Window, WindowBounds, WindowControlArea,
+    WindowOptions, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use hid_worker::{HidEvent, HidWorker};
@@ -31,36 +31,62 @@ use theme::*;
 use tray::{GearTray, TrayAction};
 use updater::{CURRENT_VERSION, GITHUB_REPO, ReleaseInfo, UpdateStatus};
 
+/// Top-level screens. GearApp opens on the device gallery; picking a device
+/// card enters that device's studio; ⚙ opens Settings from either.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Overview,
-    Performance,
-    Controls,
-    Lighting,
-    Firmware,
+enum Screen {
+    Devices,
+    Studio,
     Settings,
 }
 
-impl Page {
-    fn title(self) -> &'static str {
+/// Focused, purpose-built device control views.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StudioTab {
+    Overview,
+    Performance,
+    LightingButtons,
+}
+
+impl StudioTab {
+    const ALL: [Self; 3] = [Self::Overview, Self::Performance, Self::LightingButtons];
+
+    fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Performance => "Performance",
-            Self::Controls => "Controls",
-            Self::Lighting => "Lighting",
-            Self::Firmware => "Firmware",
-            Self::Settings => "Settings",
+            Self::LightingButtons => "Lighting & Buttons",
+        }
+    }
+}
+
+/// Settings sections. `DeviceInfo` is only offered while a device is selected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Notifications,
+    Updates,
+    DeviceInfo,
+}
+
+impl SettingsTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General & Boot",
+            Self::Notifications => "Notifications",
+            Self::Updates => "Updates",
+            Self::DeviceInfo => "Device Info & Firmware",
         }
     }
 
-    fn subtitle(self) -> &'static str {
+    fn blurb(self) -> &'static str {
         match self {
-            Self::Overview => "Live hardware status, battery & quick controls",
-            Self::Performance => "Tune DPI stages, polling rate, LOD and sensor behavior",
-            Self::Controls => "Onboard button layout & debounce configuration",
-            Self::Lighting => "DPI stage indicator colors & illumination status",
-            Self::Firmware => "Live device identity, receiver & firmware details",
-            Self::Settings => "Boot startup, background tray mode, notifications & auto-update",
+            Self::General => "Startup behavior and what happens when the window closes.",
+            Self::Notifications => "Native system alerts for battery, charging and DPI changes.",
+            Self::Updates => "Keep GearApp current with builds published on GitHub Releases.",
+            Self::DeviceInfo => {
+                "Live identity read over HID from the selected device and receiver."
+            }
         }
     }
 }
@@ -370,10 +396,7 @@ impl GearCore {
                             body: format!("Connected to power · Battery at {battery}%").into(),
                             actions: Vec::new(),
                         });
-                    } else if dev.charging
-                        && battery >= 100
-                        && prev_bat.is_some_and(|b| b < 100)
-                    {
+                    } else if dev.charging && battery >= 100 && prev_bat.is_some_and(|b| b < 100) {
                         cx.show_system_notification(SystemNotification {
                             tag: format!("gearapp-charge-{}", dev.id).into(),
                             title: format!("{} · Fully Charged", dev.name).into(),
@@ -664,9 +687,225 @@ impl GearCore {
     }
 }
 
+/// Immutable per-frame copy of core state, so view builders never hold a borrow
+/// of the core entity while registering click listeners.
+struct Snapshot {
+    devices: Vec<DeviceState>,
+    selected: Option<DeviceState>,
+    blocked: Vec<BlockedDevice>,
+    scanning: bool,
+    has_real: bool,
+    demo_mode: bool,
+    settings: AppSettings,
+    update_status: UpdateStatus,
+    status: Option<(String, bool)>,
+}
+
+impl Snapshot {
+    fn capture(core: &GearCore) -> Self {
+        Self {
+            devices: core.active_devices().to_vec(),
+            selected: core.selected_device().cloned(),
+            blocked: core.blocked_devices.clone(),
+            scanning: core.scanning,
+            has_real: !core.real_devices.is_empty(),
+            demo_mode: core.demo_mode,
+            settings: core.settings.clone(),
+            update_status: core.update_status.clone(),
+            status: core.status_banner.clone(),
+        }
+    }
+
+    fn available_release(&self) -> Option<ReleaseInfo> {
+        match &self.update_status {
+            UpdateStatus::Available(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+
+    fn in_demo(&self) -> bool {
+        self.demo_mode && !self.has_real
+    }
+}
+
+fn short_name(dev: &DeviceState) -> String {
+    dev.name
+        .strip_prefix("ATK ")
+        .unwrap_or(&dev.name)
+        .to_string()
+}
+
+fn stage_led(dev: &DeviceState) -> Rgba {
+    dev.settings
+        .dpi_stages
+        .get(dev.settings.active_dpi_index)
+        .map(|s| stage_rgb(s.color))
+        .unwrap_or(ACCENT)
+}
+
+fn hz_label(hz: u32) -> String {
+    if hz >= 1000 {
+        format!("{}K", hz / 1000)
+    } else {
+        format!("{hz}")
+    }
+}
+
+fn battery_text(dev: &DeviceState) -> String {
+    if !dev.online {
+        return "Asleep".into();
+    }
+    match (dev.battery, dev.charging) {
+        (Some(b), true) => format!("⚡ {b}%"),
+        (Some(b), false) => format!("{b}%"),
+        (None, true) => "⚡".into(),
+        (None, false) => "—".into(),
+    }
+}
+
+/// Battery text tone: neutral when healthy, semantic otherwise.
+fn battery_tone(dev: &DeviceState) -> Rgba {
+    let c = battery_color(dev.battery, dev.charging, dev.online);
+    if c == TEXT { TEXT_2 } else { c }
+}
+
+fn battery_status_line(dev: &DeviceState) -> String {
+    let voltage = dev
+        .voltage_mv
+        .map(|mv| format!(" · {:.2} V", mv as f32 / 1000.0))
+        .unwrap_or_default();
+    if !dev.online {
+        "Sleeping · move to wake".into()
+    } else if dev.charging {
+        if dev.battery == Some(100) {
+            "Fully charged · USB-C".into()
+        } else {
+            format!("Charging{voltage}")
+        }
+    } else {
+        match dev.battery {
+            Some(b) if b <= 10 => format!("Charge now{voltage}"),
+            Some(b) if b <= 20 => format!("Running low{voltage}"),
+            Some(_) => format!("On battery{voltage}"),
+            None => "Reading battery…".into(),
+        }
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("{n} {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// 60px screen toolbar sitting directly under the titlebar.
+fn toolbar() -> Div {
+    div()
+        .w_full()
+        .h(px(60.0))
+        .flex_none()
+        .px(px(28.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .border_b_1()
+        .border_color(HAIRLINE)
+}
+
+/// Titled panel section used across the device studio.
+fn section(title: &'static str, caption: impl Into<SharedString>) -> Div {
+    panel().p(px(20.0)).flex().flex_col().gap(px(16.0)).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(label(title, 14.0, TEXT).font_weight(FontWeight::SEMIBOLD))
+            .child(label(caption, 12.0, TEXT_3)),
+    )
+}
+
+/// Label + caption on the left, control on the right.
+fn field(
+    title: impl Into<SharedString>,
+    caption: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(20.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(label(title, 13.0, TEXT).font_weight(FontWeight::MEDIUM))
+                .child(label(caption, 11.5, TEXT_3)),
+        )
+        .child(control)
+}
+
+/// Clickable `field` with a trailing switch.
+fn switch_field(
+    id: &'static str,
+    title: &'static str,
+    caption: &'static str,
+    on: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .py(px(2.0))
+        .cursor_pointer()
+        .child(field(title, caption, switch(on)))
+}
+
+/// Grouped settings list (rows separated by hairlines).
+fn group() -> Div {
+    panel().overflow_hidden().flex().flex_col()
+}
+
+/// One cell of the overview metrics grid.
+fn metric(
+    title: &'static str,
+    value: impl Into<SharedString>,
+    caption: impl Into<SharedString>,
+    value_color: Rgba,
+    lead: Option<Div>,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(eyebrow(title))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .when_some(lead, |d, l| d.child(l))
+                .child(label(value, 22.0, value_color).font_weight(FontWeight::SEMIBOLD)),
+        )
+        .child(label(caption, 12.0, TEXT_3).truncate())
+}
+
 pub struct GearAppView {
     core: Entity<GearCore>,
-    page: Page,
+    screen: Screen,
+    studio_tab: StudioTab,
+    settings_tab: SettingsTab,
+    /// Where "‹ Back" leads from Settings.
+    settings_return: Screen,
 }
 
 impl GearAppView {
@@ -674,13 +913,121 @@ impl GearAppView {
         cx.observe(&core, |_, _, cx| cx.notify()).detach();
         Self {
             core,
-            page: Page::Overview,
+            screen: Screen::Devices,
+            studio_tab: StudioTab::Overview,
+            settings_tab: SettingsTab::General,
+            settings_return: Screen::Devices,
         }
     }
 
-    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
+    // ── Navigation ──────────────────────────────────────────────────────────
+
+    fn open_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| {
+            core.selected_device_id = Some(device_id);
+            core.refresh_tray_tooltip();
+            cx.notify();
+        });
+        self.screen = Screen::Studio;
+        self.studio_tab = StudioTab::Overview;
         cx.notify();
+    }
+
+    fn show_devices(&mut self, cx: &mut Context<Self>) {
+        self.screen = Screen::Devices;
+        cx.notify();
+    }
+
+    fn set_studio_tab(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
+        self.studio_tab = tab;
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.screen != Screen::Settings {
+            self.settings_return = self.screen;
+        }
+        self.screen = Screen::Settings;
+        cx.notify();
+    }
+
+    fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.screen = self.settings_return;
+        cx.notify();
+    }
+
+    // ── Actions ─────────────────────────────────────────────────────────────
+
+    fn send(&mut self, cmd: DeviceCommand, cx: &mut Context<Self>) {
+        self.core
+            .update(cx, |core, cx| core.dispatch_command(cmd, cx));
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| {
+            core.scanning = true;
+            core.status_banner = Some(("Scanning USB / HID devices…".into(), false));
+            core.worker.send(DeviceCommand::RescanAll);
+            cx.notify();
+        });
+    }
+
+    fn start_demo(&mut self, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| {
+            core.demo_mode = true;
+            core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
+            core.status_banner =
+                Some(("Demo preview — no hardware is being changed".into(), false));
+            cx.notify();
+        });
+        self.screen = Screen::Devices;
+        cx.notify();
+    }
+
+    fn exit_demo(&mut self, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| {
+            core.demo_mode = false;
+            core.status_banner = None;
+            cx.notify();
+        });
+        self.screen = Screen::Devices;
+        cx.notify();
+    }
+
+    fn grant_input_monitoring(&mut self, cx: &mut Context<Self>) {
+        request_hid_permission_macos();
+        self.core.update(cx, |core, cx| {
+            core.status_banner = Some((
+                "Opened macOS Input Monitoring settings. Toggle access ON, then relaunch GearApp."
+                    .into(),
+                false,
+            ));
+            cx.notify();
+        });
+    }
+
+    /// Re-read the selected real device, or rescan when nothing real is attached.
+    fn refresh_selected(&mut self, cx: &mut Context<Self>) {
+        let id = self.core.read(cx).selected_device().map(|d| d.id.clone());
+        self.core.update(cx, |core, cx| {
+            if let Some(id) = id
+                && !core.real_devices.is_empty()
+            {
+                core.worker
+                    .send(DeviceCommand::RefreshDevice { device_id: id });
+                core.status_banner = Some(("Re-reading settings from device…".into(), false));
+                cx.notify();
+                return;
+            }
+            core.scanning = true;
+            core.worker.send(DeviceCommand::RescanAll);
+            cx.notify();
+        });
     }
 
     fn adjust_active_dpi(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -692,16 +1039,14 @@ impl GearAppView {
         let current = dev.settings.active_dpi() as i32;
         let next = (current + delta).clamp(dev.sensor.min_dpi() as i32, dev.sensor.max_dpi() as i32)
             as u32;
-        self.core.update(cx, |core, cx| {
-            core.dispatch_command(
-                DeviceCommand::SetStageDpi {
-                    device_id: dev.id,
-                    stage_index: stage,
-                    dpi: next,
-                },
-                cx,
-            );
-        });
+        self.send(
+            DeviceCommand::SetStageDpi {
+                device_id: dev.id,
+                stage_index: stage,
+                dpi: next,
+            },
+            cx,
+        );
     }
 
     fn set_active_dpi_exact(&mut self, dpi: u32, cx: &mut Context<Self>) {
@@ -710,49 +1055,58 @@ impl GearAppView {
             return;
         };
         let stage = dev.settings.active_dpi_index;
-        self.core.update(cx, |core, cx| {
-            core.dispatch_command(
-                DeviceCommand::SetStageDpi {
-                    device_id: dev.id,
-                    stage_index: stage,
-                    dpi,
-                },
-                cx,
-            );
-        });
+        self.send(
+            DeviceCommand::SetStageDpi {
+                device_id: dev.id,
+                stage_index: stage,
+                dpi,
+            },
+            cx,
+        );
     }
 
-    fn battery_notice(device: &DeviceState) -> Option<(&'static str, gpui::Rgba)> {
+    fn battery_notice(device: &DeviceState) -> Option<(&'static str, Rgba)> {
         if !device.online {
-            return Some(("Mouse is sleeping · move mouse to wake & sync", MUTED));
+            return Some(("Mouse is sleeping · move it to wake & sync", TEXT_2));
         }
         if device.charging {
             return None;
         }
         let battery = device.battery?;
         match battery {
-            0..=1 => Some(("Critical battery (1%) · connect charger now", RED)),
-            2..=10 => Some(("Very low battery · ≤10% remaining", RED)),
-            11..=15 => Some(("Low battery · ≤15% remaining", ORANGE)),
-            16..=20 => Some(("Battery getting low · ≤20% remaining", ORANGE)),
+            0..=1 => Some(("Critical battery (1%) · connect the charger now", CRITICAL)),
+            2..=10 => Some(("Very low battery · 10% or less remaining", CRITICAL)),
+            11..=15 => Some(("Low battery · 15% or less remaining", WARNING)),
+            16..=20 => Some(("Battery getting low · 20% or less remaining", WARNING)),
             _ => None,
         }
     }
 
-    fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let device_title = self
-            .core
-            .read(cx)
-            .selected_device()
-            .map(|d| format!("GearApp  ·  {}", d.name))
-            .unwrap_or_else(|| "GearApp".to_string());
+    // ── Window chrome ───────────────────────────────────────────────────────
+
+    fn titlebar(
+        &self,
+        snap: &Snapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let crumb: String = match self.screen {
+            Screen::Devices => "Devices".into(),
+            Screen::Studio => snap
+                .selected
+                .as_ref()
+                .map(short_name)
+                .unwrap_or_else(|| "Devices".into()),
+            Screen::Settings => "Settings".into(),
+        };
 
         div()
             .w_full()
             .h(px(38.0))
-            .bg(PANEL)
+            .flex_none()
+            .bg(CHROME)
             .border_b_1()
-            .border_color(BORDER)
+            .border_color(HAIRLINE)
             .flex()
             .items_center()
             .justify_between()
@@ -766,30 +1120,26 @@ impl GearAppView {
                     .items_center()
                     .gap(px(8.0))
                     .pl(if cfg!(target_os = "macos") {
-                        px(78.0)
+                        px(80.0)
                     } else {
                         px(14.0)
                     })
                     .child(
                         div()
-                            .size(px(18.0))
-                            .rounded(px(5.0))
-                            .bg(ACCENT)
+                            .size(px(16.0))
+                            .rounded(px(4.0))
+                            .bg(TEXT)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
+                            .text_size(px(10.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(BG)
+                            .text_color(CANVAS)
                             .child("G"),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(MUTED)
-                            .child(device_title),
-                    ),
+                    .child(label("GearApp", 12.5, TEXT_2).font_weight(FontWeight::SEMIBOLD))
+                    .child(label("/", 12.0, TEXT_4))
+                    .child(label(crumb, 12.5, TEXT_3)),
             )
             .when(!cfg!(target_os = "macos"), |this| {
                 this.child(self.window_controls(window, cx))
@@ -799,54 +1149,40 @@ impl GearAppView {
     fn window_controls(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let maximized = window.is_maximized();
         let run_in_bg = self.core.read(cx).settings.run_in_background;
+        let control = |id: &'static str| {
+            div()
+                .id(id)
+                .w(px(46.0))
+                .h_full()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(TEXT_2)
+        };
         div()
             .h_full()
             .flex()
             .items_center()
             .child(
-                div()
-                    .id("win-btn-min")
-                    .w(px(46.0))
-                    .h_full()
+                control("win-btn-min")
                     .window_control_area(WindowControlArea::Min)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(MUTED)
-                    .hover(|s| s.bg(PANEL_HOVER).text_color(TEXT))
+                    .hover(|s| s.bg(HOVER).text_color(TEXT))
                     .on_click(|_, window, _| window.minimize_window())
                     .child("—"),
             )
             .child(
-                div()
-                    .id("win-btn-max")
-                    .w(px(46.0))
-                    .h_full()
+                control("win-btn-max")
                     .window_control_area(WindowControlArea::Max)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(MUTED)
-                    .hover(|s| s.bg(PANEL_HOVER).text_color(TEXT))
+                    .hover(|s| s.bg(HOVER).text_color(TEXT))
                     .on_click(|_, window, _| window.zoom_window())
                     .child(if maximized { "❐" } else { "□" }),
             )
             .child(
-                div()
-                    .id("win-btn-close")
-                    .w(px(46.0))
-                    .h_full()
+                control("win-btn-close")
                     .window_control_area(WindowControlArea::Close)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(MUTED)
+                    .text_size(px(13.0))
                     .hover(|s| s.bg(rgb(0xe81123)).text_color(rgb(0xffffff)))
                     .on_click(move |_, window, cx| {
                         window.remove_window();
@@ -858,1106 +1194,683 @@ impl GearAppView {
             )
     }
 
-    fn nav_button(
-        &self,
-        label: &'static str,
-        page: Page,
-        icon: &'static str,
-        badge: Option<&'static str>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.page == page;
-        div()
-            .id(SharedString::from(format!("nav-{label}")))
-            .w_full()
-            .h(px(38.0))
-            .px(px(12.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .rounded_md()
-            .cursor_pointer()
-            .when(active, |this| this.bg(ACCENT_DARK))
-            .when(!active, |this| this.hover(|s| s.bg(PANEL_HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(11.0))
-                    .child(
-                        div()
-                            .w(px(18.0))
-                            .text_base()
-                            .text_color(if active { ACCENT } else { MUTED })
-                            .child(icon),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { TEXT } else { MUTED })
-                            .child(label),
-                    ),
-            )
-            .when_some(badge, |this, text| {
-                this.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded_full()
-                        .bg(ACCENT)
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(BG)
-                        .child(text),
-                )
-            })
-    }
+    fn update_banner(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shell = || {
+            div()
+                .w_full()
+                .px(px(16.0))
+                .py(px(12.0))
+                .rounded(px(12.0))
+                .bg(SURFACE)
+                .border_1()
+                .border_color(HAIRLINE_STRONG)
+                .shadow(elevation())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+        };
+        let beacon = || {
+            div()
+                .size(px(8.0))
+                .flex_none()
+                .rounded_full()
+                .bg(ACCENT)
+                .shadow(vec![glow(ACCENT, 0.7, 8.0, 0.0)])
+        };
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let core = self.core.read(cx);
-        let devices = core.active_devices().to_vec();
-        let blocked = core.blocked_devices.clone();
-        let scanning = core.scanning;
-        let has_real = !core.real_devices.is_empty();
-        let demo_mode = core.demo_mode;
-        let selected_id = core.selected_device().map(|d| d.id.clone());
-        let has_update = matches!(core.update_status, UpdateStatus::Available(_));
-        let bg_enabled = core.settings.run_in_background;
-
-        div()
-            .w(px(268.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(PANEL)
-            .border_r_1()
-            .border_color(BORDER)
-            .p(px(18.0))
-            .gap(px(6.0))
-            .child(
-                div()
-                    .h(px(46.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(11.0))
-                    .mb(px(12.0))
-                    .child(
-                        div()
-                            .size(px(34.0))
-                            .rounded_lg()
-                            .bg(ACCENT)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .text_color(BG)
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("G"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(TEXT)
-                                    .child("GearApp"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(DIM)
-                                    .child(format!("v{CURRENT_VERSION} · GEAR HUB")),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(4.0))
-                    .mb(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(DIM)
-                            .child("MY DEVICES"),
-                    )
-                    .child(
-                        div()
-                            .id("rescan-sidebar")
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded_md()
-                            .bg(PANEL_RAISED)
-                            .border_1()
-                            .border_color(BORDER)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(PANEL_HOVER))
-                            .text_xs()
-                            .text_color(ACCENT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.scanning = true;
-                                    core.status_banner =
-                                        Some(("Scanning USB / HID devices...".into(), false));
-                                    core.worker.send(DeviceCommand::RescanAll);
-                                    cx.notify();
-                                });
-                            }))
-                            .child(if scanning { "Scanning..." } else { "↻ Rescan" }),
-                    ),
-            )
-            .child(self.device_square_grid(&devices, &blocked, selected_id.as_deref(), scanning, cx))
-            .child(div().h(px(12.0)))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(DIM)
-                    .px(px(4.0))
-                    .mb(px(3.0))
-                    .child("DEVICE & APP"),
-            )
-            .child(self.nav_button("Overview", Page::Overview, "⌂", None, cx))
-            .child(self.nav_button("Performance", Page::Performance, "◈", None, cx))
-            .child(self.nav_button("Controls", Page::Controls, "⌘", None, cx))
-            .child(self.nav_button("Lighting", Page::Lighting, "✦", None, cx))
-            .child(self.nav_button("Firmware", Page::Firmware, "↻", None, cx))
-            .child(self.nav_button(
-                "Settings",
-                Page::Settings,
-                "⚙",
-                if has_update { Some("NEW") } else { None },
-                cx,
-            ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w_full()
-                    .rounded_lg()
-                    .bg(BG)
-                    .border_1()
-                    .border_color(BORDER)
-                    .p(px(11.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if has_real {
-                                ACCENT
-                            } else if !blocked.is_empty() || demo_mode {
-                                ORANGE
-                            } else {
-                                MUTED
-                            })
-                            .child(if has_real {
-                                "● Real HID Connected"
-                            } else if !blocked.is_empty() {
-                                "⚠ Hardware Found · Grant HID"
-                            } else if demo_mode {
-                                "● Demo Preview Active"
-                            } else {
-                                "○ Waiting for Hardware"
-                            }),
-                    )
-                    .child(div().text_xs().text_color(DIM).child(if bg_enabled {
-                        "Tray background mode: ON"
-                    } else {
-                        "Tray background mode: OFF"
-                    })),
-            )
-    }
-
-    /// Square tile device selector grid (Logitech G HUB style).
-    fn device_square_grid(
-        &self,
-        devices: &[DeviceState],
-        blocked: &[BlockedDevice],
-        selected_id: Option<&str>,
-        scanning: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        if devices.is_empty() && !blocked.is_empty() {
-            let tiles: Vec<_> = blocked
-                .iter()
-                .enumerate()
-                .map(|(idx, b)| {
-                    div()
-                        .id(SharedString::from(format!("blocked-tile-{idx}")))
-                        .h(px(108.0))
-                        .rounded_xl()
-                        .bg(ORANGE.alpha(0.10))
-                        .border_1()
-                        .border_color(ORANGE.alpha(0.5))
-                        .p(px(10.0))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
+        match &snap.update_status {
+            UpdateStatus::Available(release) => {
+                let rel_install = release.clone();
+                let rel_url = release.html_url.clone();
+                Some(
+                    shell()
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(12.0))
+                                .child(beacon())
                                 .child(
                                     div()
-                                        .size(px(28.0))
-                                        .rounded_lg()
-                                        .bg(ORANGE.alpha(0.18))
                                         .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_sm()
-                                        .text_color(ORANGE)
-                                        .child("⚠"),
-                                )
-                                .child(div().text_xs().text_color(ORANGE).child("HID")),
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            label(
+                                                format!("GearApp v{} is available", release.version),
+                                                13.0,
+                                                TEXT,
+                                            )
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(label(
+                                            format!(
+                                                "You're on v{CURRENT_VERSION} · downloads from GitHub Releases and restarts automatically"
+                                            ),
+                                            11.5,
+                                            TEXT_3,
+                                        )),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .overflow_hidden()
+                                .items_center()
+                                .gap(px(8.0))
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(TEXT)
-                                        .child(b.product_name.clone()),
+                                    button("banner-open-release", "Release Notes ↗", ButtonKind::Ghost)
+                                        .on_click(move |_, _, _| {
+                                            updater::open_url_in_browser(&rel_url)
+                                        }),
                                 )
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(ORANGE)
-                                        .child("Grant access"),
+                                    button(
+                                        "banner-install-update",
+                                        "Update & Restart",
+                                        ButtonKind::Primary,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let r = rel_install.clone();
+                                            this.core.update(cx, |core, cx| {
+                                                core.trigger_update_install(r, cx);
+                                            });
+                                        },
+                                    )),
                                 ),
                         )
-                        .into_any_element()
-                })
-                .collect();
-
-            return div()
-                .grid()
-                .grid_cols(2)
-                .gap(px(8.0))
-                .children(tiles)
-                .into_any_element();
-        }
-
-        if devices.is_empty() {
-            return div()
-                .w_full()
-                .h(px(104.0))
-                .rounded_xl()
-                .bg(BG)
-                .border_1()
-                .border_color(BORDER)
-                .p(px(12.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(5.0))
-                .child(div().text_lg().text_color(DIM).child("⌁"))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(MUTED)
-                        .child(if scanning {
-                            "Scanning devices..."
-                        } else {
-                            "No mouse connected"
-                        }),
+                        .into_any_element(),
                 )
-                .into_any_element();
+            }
+            UpdateStatus::Downloading { version } => Some(
+                shell()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(beacon())
+                            .child(label(
+                                format!("Downloading GearApp v{version}… GearApp will restart when ready"),
+                                12.5,
+                                TEXT_2,
+                            )),
+                    )
+                    .into_any_element(),
+            ),
+            _ => None,
         }
-
-        let tiles: Vec<_> = devices
-            .iter()
-            .enumerate()
-            .map(|(i, dev)| {
-                let active = selected_id == Some(dev.id.as_str());
-                self.device_square_tile(dev, i, active, cx).into_any_element()
-            })
-            .collect();
-
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap(px(8.0))
-            .children(tiles)
-            .into_any_element()
     }
 
-    fn device_square_tile(
-        &self,
-        dev: &DeviceState,
-        index: usize,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let dev_id = dev.id.clone();
-
-        let bat_badge = if !dev.online {
-            "☾".to_string()
-        } else if dev.charging {
-            match dev.battery {
-                Some(b) => format!("⚡{b}%"),
-                None => "⚡".to_string(),
-            }
+    fn status_bar(&self, snap: &Snapshot) -> impl IntoElement {
+        let (base_dot, idle_text): (Rgba, String) = if snap.has_real {
+            (
+                POSITIVE,
+                format!(
+                    "{} connected over HID",
+                    plural(snap.devices.len(), "device", "devices")
+                ),
+            )
+        } else if !snap.blocked.is_empty() {
+            (
+                WARNING,
+                "Hardware found · Input Monitoring permission required".into(),
+            )
+        } else if snap.demo_mode {
+            (WARNING, "Demo preview · no hardware connected".into())
+        } else if snap.scanning {
+            (TEXT_3, "Scanning USB & HID…".into())
         } else {
-            match dev.battery {
-                Some(b) => format!("{b}%"),
-                None => "●".to_string(),
-            }
+            (TEXT_4, "Waiting for hardware".into())
         };
-
-        let badge_color = if !dev.online {
-            DIM
-        } else if dev.charging {
-            ACCENT
-        } else if dev.battery.is_some_and(|b| b <= 10) {
-            RED
-        } else if dev.battery.is_some_and(|b| b <= 20) {
-            ORANGE
-        } else {
-            ACCENT
+        let (text, tone, dot) = match &snap.status {
+            Some((msg, true)) => (msg.clone(), CRITICAL, CRITICAL),
+            Some((msg, false)) => (msg.clone(), TEXT_2, base_dot),
+            None => (idle_text, TEXT_3, base_dot),
         };
-
-        let short_name = dev
-            .name
-            .strip_prefix("ATK ")
-            .unwrap_or(&dev.name)
-            .to_string();
-
-        let stage_color = dev
-            .settings
-            .dpi_stages
-            .get(dev.settings.active_dpi_index)
-            .map(|s| {
-                let (r, g, b) = s.color;
-                gpui::Rgba {
-                    r: r as f32 / 255.0,
-                    g: g as f32 / 255.0,
-                    b: b as f32 / 255.0,
-                    a: 1.0,
-                }
-            })
-            .unwrap_or(ACCENT);
 
         div()
-            .id(SharedString::from(format!("device-tile-{index}")))
-            .h(px(110.0))
-            .rounded_xl()
-            .p(px(10.0))
-            .cursor_pointer()
-            .border_1()
-            .border_color(if active { ACCENT } else { BORDER })
-            .bg(if active { ACCENT_DARK } else { PANEL_RAISED })
-            .when(!active, |this| this.hover(|s| s.bg(PANEL_HOVER)))
+            .w_full()
+            .h(px(28.0))
+            .flex_none()
+            .px(px(14.0))
+            .bg(CHROME)
+            .border_t_1()
+            .border_color(HAIRLINE)
             .flex()
-            .flex_col()
+            .items_center()
             .justify_between()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.core.update(cx, |core, cx| {
-                    core.selected_device_id = Some(dev_id.clone());
-                    core.refresh_tray_tooltip();
-                    cx.notify();
-                });
-            }))
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot))
+                    .child(label(text, 11.5, tone).truncate()),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .size(px(28.0))
-                            .rounded_lg()
-                            .bg(if active { BG } else { rgb(0x202630) })
-                            .border_1()
-                            .border_color(if active { ACCENT.alpha(0.5) } else { BORDER })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(10.0))
-                                    .h(px(15.0))
-                                    .rounded(px(5.0))
-                                    .bg(rgb(0x2c3442))
-                                    .border_1()
-                                    .border_color(if dev.online { stage_color } else { DIM }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(badge_color)
-                            .child(bat_badge),
-                    ),
+                    .gap(px(14.0))
+                    .child(label(
+                        if snap.settings.run_in_background {
+                            "Tray mode on"
+                        } else {
+                            "Tray mode off"
+                        },
+                        11.0,
+                        TEXT_4,
+                    ))
+                    .child(label(format!("v{CURRENT_VERSION}"), 11.0, TEXT_4)),
             )
+    }
+
+    // ── Devices (home) ──────────────────────────────────────────────────────
+
+    fn devices_toolbar(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let n = snap.devices.len();
+        let caption = if snap.in_demo() {
+            format!(
+                "Demo preview · {}",
+                plural(n, "virtual device", "virtual devices")
+            )
+        } else if n > 0 {
+            format!(
+                "{} · live HID",
+                plural(n, "device connected", "devices connected")
+            )
+        } else if !snap.blocked.is_empty() {
+            "Hardware detected · permission required".into()
+        } else if snap.scanning {
+            "Scanning USB & HID…".into()
+        } else {
+            "No devices connected".into()
+        };
+
+        toolbar()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .overflow_hidden()
+                    .child(label("Devices", 19.0, TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(caption, 12.0, TEXT_3)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(snap.in_demo(), |d| {
+                        d.child(status_pill("Demo preview", WARNING)).child(
+                            button("exit-demo", "Exit Demo", ButtonKind::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.exit_demo(cx))),
+                        )
+                    })
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(TEXT)
-                            .child(short_name),
+                        button(
+                            "rescan-devices",
+                            if snap.scanning {
+                                "Scanning…"
+                            } else {
+                                "↻  Rescan"
+                            },
+                            ButtonKind::Secondary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(if active { ACCENT } else { MUTED })
-                            .child(dev.connection.short_label()),
+                        icon_button(
+                            "open-settings-home",
+                            "⚙",
+                            snap.available_release().is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                     ),
             )
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let core = self.core.read(cx);
-        let sync_label = core
-            .selected_device()
-            .map(|d| d.last_synced_label.clone())
-            .unwrap_or_else(|| {
-                if core.scanning {
-                    "Scanning HID...".into()
+    fn devices_screen(&self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = div().w_full().flex().flex_col().gap(px(20.0));
+
+        if !snap.blocked.is_empty() {
+            col = col.child(self.permission_card(snap, cx));
+        }
+
+        if snap.devices.is_empty() {
+            if snap.blocked.is_empty() {
+                col = col.child(self.empty_hero(snap, cx));
+            }
+            return col.into_any_element();
+        }
+
+        let cards: Vec<AnyElement> = snap
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(i, dev)| self.device_card(dev, i, cx).into_any_element())
+            .collect();
+
+        col.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(eyebrow(if snap.in_demo() {
+                    "PREVIEW DEVICES"
                 } else {
-                    "No device".into()
-                }
-            });
-        let active_id = core.selected_device().map(|d| d.id.clone());
-        let is_real = !core.real_devices.is_empty();
+                    "CONNECTED"
+                }))
+                .child(label("Select a device to open its controls", 11.5, TEXT_4)),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(20.0))
+                .children(cards),
+        )
+        .into_any_element()
+    }
+
+    fn device_card(
+        &self,
+        dev: &DeviceState,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = dev.id.clone();
+        let led = stage_led(dev);
+        let s = &dev.settings;
 
         div()
-            .w_full()
+            .id(("device-card", index))
+            .w(px(248.0))
+            .h(px(248.0))
+            .flex_none()
+            .p(px(16.0))
+            .rounded(px(16.0))
+            .bg(SURFACE)
+            .border_1()
+            .border_color(HAIRLINE)
+            .shadow(elevation())
+            .cursor_pointer()
+            .hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
             .flex()
-            .items_center()
-            .justify_between()
-            .pb(px(18.0))
+            .flex_col()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_device(id.clone(), cx)))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
+                    .items_center()
+                    .justify_between()
+                    .child(status_pill(
+                        dev.connection.short_label(),
+                        if dev.online { POSITIVE } else { TEXT_4 },
+                    ))
                     .child(
                         div()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(TEXT)
-                            .child(self.page.title()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(MUTED)
-                            .child(self.page.subtitle()),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                label(battery_text(dev), 11.5, battery_tone(dev))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(battery_glyph(dev.battery, dev.charging, dev.online)),
                     ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(mouse_art(0.6, led, dev.online)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                label(short_name(dev), 14.5, TEXT)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().size(px(6.0)).rounded_full().bg(if dev.online {
+                                        led
+                                    } else {
+                                        TEXT_4
+                                    }))
+                                    .child(label(
+                                        format!(
+                                            "{} DPI  ·  {} Hz",
+                                            s.active_dpi(),
+                                            hz_label(s.polling_rate_hz)
+                                        ),
+                                        12.0,
+                                        TEXT_2,
+                                    )),
+                            ),
+                    )
+                    .child(label("›", 20.0, TEXT_3)),
+            )
+    }
+
+    fn permission_card(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let needs_permission = snap.blocked.iter().any(|b| b.is_permission_error);
+        let chips: Vec<AnyElement> = snap
+            .blocked
+            .iter()
+            .map(|b| {
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(7.0))
+                    .bg(WELL)
+                    .border_1()
+                    .border_color(HAIRLINE)
+                    .child(label(
+                        format!(
+                            "{}  ·  {} {:04X}:{:04X}",
+                            b.product_name, b.protocol, b.vendor_id, b.product_id
+                        ),
+                        11.5,
+                        TEXT_2,
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+
+        panel()
+            .w_full()
+            .p(px(22.0))
+            .border_color(WARNING.alpha(0.35))
+            .flex()
+            .gap(px(18.0))
+            .child(
+                div()
+                    .size(px(40.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(WARNING.alpha(0.12))
+                    .border_1()
+                    .border_color(WARNING.alpha(0.4))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(label("!", 18.0, WARNING).font_weight(FontWeight::BOLD)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        label(
+                            if needs_permission {
+                                "Input Monitoring permission needed"
+                            } else {
+                                "Device found, but it couldn't be opened"
+                            },
+                            15.0,
+                            TEXT,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(label(
+                        if needs_permission {
+                            "macOS blocked access to the mouse's HID interface. Enable GearApp (or your terminal) in System Settings → Privacy & Security → Input Monitoring, then relaunch."
+                        } else {
+                            "The device is on USB, but another driver or an OS policy prevented GearApp from opening its HID interface."
+                        },
+                        12.5,
+                        TEXT_2,
+                    ))
+                    .child(div().flex().flex_wrap().gap(px(6.0)).children(chips))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(4.0))
+                            .child(
+                                button("grant-input-monitoring", "Grant Input Monitoring", ButtonKind::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.grant_input_monitoring(cx))),
+                            )
+                            .child(
+                                button("blocked-rescan", "↻  Rescan", ButtonKind::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+                            )
+                            .when(snap.devices.is_empty(), |d| {
+                                d.child(
+                                    button("blocked-demo", "Preview Demo", ButtonKind::Ghost)
+                                        .on_click(cx.listener(|this, _, _, cx| this.start_demo(cx))),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    fn empty_hero(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .pt(px(36.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(16.0))
+            .child(div().opacity(0.75).child(mouse_art(1.0, ACCENT, false)))
+            .child(
+                label(
+                    if snap.scanning {
+                        "Looking for devices…"
+                    } else {
+                        "No device connected"
+                    },
+                    22.0,
+                    TEXT,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div().max_w(px(460.0)).text_center().child(label(
+                    "Plug in the 2.4 GHz receiver or a USB-C cable, then move the mouse to wake it. On macOS, allow Input Monitoring if prompted.",
+                    13.0,
+                    TEXT_3,
+                )),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
+                    .pt(px(6.0))
                     .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded_full()
-                            .bg(PANEL)
-                            .border_1()
-                            .border_color(BORDER)
-                            .text_xs()
-                            .text_color(if is_real { ACCENT } else { MUTED })
-                            .child(sync_label),
+                        button("empty-rescan", "↻  Rescan Devices", ButtonKind::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
                     )
                     .child(
-                        div()
-                            .id("header-sync")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded_md()
-                            .bg(PANEL_RAISED)
-                            .border_1()
-                            .border_color(BORDER)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(PANEL_HOVER))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(TEXT)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    if let Some(id) = &active_id {
-                                        if !core.real_devices.is_empty() {
-                                            core.worker.send(DeviceCommand::RefreshDevice {
-                                                device_id: id.clone(),
-                                            });
-                                            return;
-                                        }
-                                    }
-                                    core.scanning = true;
-                                    core.worker.send(DeviceCommand::RescanAll);
-                                    cx.notify();
-                                });
-                            }))
-                            .child("↻ Sync"),
+                        button("empty-demo", "Preview Demo", ButtonKind::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_demo(cx))),
                     ),
             )
     }
 
-    fn update_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let release = match &self.core.read(cx).update_status {
-            UpdateStatus::Available(r) => Some(r.clone()),
-            _ => None,
-        };
+    // ── Device studio ───────────────────────────────────────────────────────
 
-        let Some(release) = release else {
-            return div().h(px(0.0)).into_any_element();
-        };
-
-        let rel_install = release.clone();
-        let rel_url = release.html_url.clone();
-
-        div()
-            .w_full()
-            .mb(px(12.0))
-            .rounded_lg()
-            .bg(ACCENT.alpha(0.10))
-            .border_1()
-            .border_color(ACCENT.alpha(0.45))
-            .px(px(14.0))
-            .py(px(10.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
+    fn studio_toolbar(
+        &self,
+        snap: &Snapshot,
+        dev: &DeviceState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        toolbar()
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                    .items_center()
+                    .gap(px(14.0))
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ACCENT)
-                            .child(format!(
-                                "Update available: GearApp v{} (current v{CURRENT_VERSION})",
-                                release.version
-                            )),
+                        button("back-devices", "‹  Devices", ButtonKind::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| this.show_devices(cx))),
                     )
+                    .child(vdivider(20.0))
+                    .child(
+                        label(short_name(dev), 16.0, TEXT)
+                            .min_w(px(0.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(status_pill(
+                        dev.connection.short_label(),
+                        if dev.online { POSITIVE } else { TEXT_4 },
+                    ))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(MUTED)
-                            .child("Download & install automatically from GitHub Releases."),
-                    ),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(battery_glyph(dev.battery, dev.charging, dev.online))
+                            .child(
+                                label(battery_text(dev), 12.0, battery_tone(dev))
+                                    .font_weight(FontWeight::MEDIUM),
+                            ),
+                    )
+                    .when(snap.in_demo(), |d| d.child(status_pill("Demo", WARNING))),
             )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .id("banner-install-update")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded_md()
-                            .bg(ACCENT)
-                            .cursor_pointer()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(BG)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let r = rel_install.clone();
-                                this.core.update(cx, |core, cx| {
-                                    core.trigger_update_install(r, cx);
-                                });
-                            }))
-                            .child("Update & Restart"),
+                        button("studio-sync", "↻  Sync", ButtonKind::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
                     )
                     .child(
-                        div()
-                            .id("banner-open-release")
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded_md()
-                            .bg(PANEL_RAISED)
-                            .border_1()
-                            .border_color(BORDER)
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(TEXT)
-                            .on_click(move |_, _, _| updater::open_url_in_browser(&rel_url))
-                            .child("Release Notes ↗"),
+                        icon_button(
+                            "open-settings-studio",
+                            "⚙",
+                            snap.available_release().is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                     ),
             )
-            .into_any_element()
     }
 
-    fn status_toast(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.core.read(cx).status_banner {
-            Some((msg, is_error)) => {
-                let color = if *is_error { RED } else { ACCENT };
+    fn studio_tabs(&self, dev: &DeviceState, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<AnyElement> = StudioTab::ALL
+            .into_iter()
+            .map(|tab| {
+                let active = self.studio_tab == tab;
                 div()
-                    .w_full()
-                    .mb(px(12.0))
-                    .rounded_lg()
-                    .bg(color.alpha(0.10))
-                    .border_1()
-                    .border_color(color.alpha(0.35))
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .text_xs()
-                    .text_color(color)
-                    .child(msg.clone())
+                    .id(("studio-tab", tab as usize))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .border_b_2()
+                    .border_color(if active { ACCENT } else { CANVAS.alpha(0.0) })
+                    .cursor_pointer()
+                    .text_size(px(13.0))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active { TEXT } else { TEXT_3 })
+                    .when(!active, |d| d.hover(|s| s.text_color(TEXT_2)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_studio_tab(tab, cx)))
+                    .child(tab.label())
                     .into_any_element()
-            }
-            None => div().h(px(0.0)).into_any_element(),
-        }
-    }
-
-    fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (blocked_first, scanning) = {
-            let core = self.core.read(cx);
-            (core.blocked_devices.first().cloned(), core.scanning)
-        };
-
-        if let Some(blocked) = blocked_first {
-            return div()
-                .w_full()
-                .rounded_xl()
-                .bg(PANEL)
-                .border_1()
-                .border_color(ORANGE.alpha(0.45))
-                .p(px(32.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .size(px(64.0))
-                        .rounded_full()
-                        .bg(ORANGE.alpha(0.14))
-                        .border_1()
-                        .border_color(ORANGE.alpha(0.5))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_2xl()
-                        .text_color(ORANGE)
-                        .child("⚠"),
-                )
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(TEXT)
-                        .child(format!("Detected: {}", blocked.product_name)),
-                )
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded_full()
-                        .bg(PANEL_RAISED)
-                        .border_1()
-                        .border_color(BORDER)
-                        .text_xs()
-                        .text_color(ACCENT)
-                        .child(format!(
-                            "{} · VID {:04X} : PID {:04X}",
-                            blocked.protocol, blocked.vendor_id, blocked.product_id
-                        )),
-                )
-                .child(
-                    div()
-                        .max_w(px(520.0))
-                        .text_center()
-                        .text_sm()
-                        .text_color(MUTED)
-                        .child(if blocked.is_permission_error {
-                            "macOS blocked opening the mouse HID interface (Input Monitoring permission required). Enable GearApp or Terminal in System Settings → Privacy & Security → Input Monitoring, then relaunch."
-                        } else {
-                            "The mouse was found on USB, but another driver or OS policy prevented opening the HID interface."
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(12.0))
-                        .mt(px(8.0))
-                        .child(
-                            div()
-                                .id("grant-input-monitoring")
-                                .px(px(18.0))
-                                .py(px(10.0))
-                                .rounded_lg()
-                                .bg(ACCENT)
-                                .cursor_pointer()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(BG)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    request_hid_permission_macos();
-                                    this.core.update(cx, |core, cx| {
-                                        core.status_banner = Some((
-                                            "Opened macOS Input Monitoring settings. Toggle access ON, then relaunch GearApp."
-                                                .into(),
-                                            false,
-                                        ));
-                                        cx.notify();
-                                    });
-                                }))
-                                .child("Grant Input Monitoring"),
-                        )
-                        .child(
-                            div()
-                                .id("blocked-rescan")
-                                .px(px(18.0))
-                                .py(px(10.0))
-                                .rounded_lg()
-                                .bg(PANEL_RAISED)
-                                .border_1()
-                                .border_color(BORDER)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(PANEL_HOVER))
-                                .text_sm()
-                                .text_color(TEXT)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.core.update(cx, |core, cx| {
-                                        core.scanning = true;
-                                        core.worker.send(DeviceCommand::RescanAll);
-                                        cx.notify();
-                                    });
-                                }))
-                                .child("↻ Rescan HID"),
-                        )
-                        .child(
-                            div()
-                                .id("blocked-demo")
-                                .px(px(18.0))
-                                .py(px(10.0))
-                                .rounded_lg()
-                                .bg(PANEL_RAISED)
-                                .border_1()
-                                .border_color(BORDER)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(PANEL_HOVER))
-                                .text_sm()
-                                .text_color(MUTED)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.core.update(cx, |core, cx| {
-                                        core.demo_mode = true;
-                                        core.selected_device_id =
-                                            core.demo_devices.first().map(|d| d.id.clone());
-                                        cx.notify();
-                                    });
-                                }))
-                                .child("Preview Demo UI"),
-                        ),
-                );
-        }
+            })
+            .collect();
 
         div()
             .w_full()
-            .rounded_xl()
-            .bg(PANEL)
-            .border_1()
-            .border_color(BORDER)
-            .p(px(36.0))
+            .h(px(44.0))
+            .flex_none()
+            .px(px(28.0))
             .flex()
-            .flex_col()
             .items_center()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .size(px(64.0))
-                    .rounded_full()
-                    .bg(PANEL_RAISED)
-                    .border_1()
-                    .border_color(BORDER)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_2xl()
-                    .text_color(ACCENT)
-                    .child("⌁"),
-            )
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(TEXT)
-                    .child(if scanning {
-                        "Scanning for ATK mice..."
-                    } else {
-                        "No ATK / VXE mouse detected"
-                    }),
-            )
-            .child(
-                div()
-                    .max_w(px(460.0))
-                    .text_center()
-                    .text_sm()
-                    .text_color(MUTED)
-                    .child("Connect your ATK 2.4 GHz dongle or USB-C cable and move the mouse to wake it. On macOS, grant Input Monitoring permission if prompted."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(12.0))
-                    .mt(px(8.0))
-                    .child(
-                        div()
-                            .id("empty-rescan")
-                            .px(px(18.0))
-                            .py(px(10.0))
-                            .rounded_lg()
-                            .bg(ACCENT)
-                            .cursor_pointer()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(BG)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.scanning = true;
-                                    core.worker.send(DeviceCommand::RescanAll);
-                                    cx.notify();
-                                });
-                            }))
-                            .child("↻ Rescan HID Devices"),
-                    )
-                    .child(
-                        div()
-                            .id("empty-demo")
-                            .px(px(18.0))
-                            .py(px(10.0))
-                            .rounded_lg()
-                            .bg(PANEL_RAISED)
-                            .border_1()
-                            .border_color(BORDER)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(PANEL_HOVER))
-                            .text_sm()
-                            .text_color(TEXT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.demo_mode = true;
-                                    core.selected_device_id =
-                                        core.demo_devices.first().map(|d| d.id.clone());
-                                    cx.notify();
-                                });
-                            }))
-                            .child("Preview Demo UI"),
-                    ),
-            )
-    }
-
-    fn card(&self, title: &'static str, body: impl IntoElement) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .rounded_xl()
-            .bg(PANEL)
-            .border_1()
-            .border_color(BORDER)
-            .p(px(18.0))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(TEXT)
-                    .child(title),
-            )
-            .child(body)
-    }
-
-    fn battery_card(&self, device: &DeviceState) -> impl IntoElement {
-        let battery = device.battery;
-        let charging = device.charging;
-        let ring_color = if !device.online {
-            DIM
-        } else if charging {
-            ACCENT
-        } else {
-            match battery.unwrap_or(100) {
-                0..=10 => RED,
-                11..=20 => ORANGE,
-                _ => ACCENT,
-            }
-        };
-
-        let percent_label = match battery {
-            Some(b) => format!("{b}%"),
-            None => "—".into(),
-        };
-
-        let voltage_text = device
-            .voltage_mv
-            .map(|mv| format!(" · {:.2} V", mv as f32 / 1000.0))
-            .unwrap_or_default();
-
-        let primary_status = if !device.online {
-            "Mouse is sleeping".to_string()
-        } else if charging {
-            if battery == Some(100) {
-                "Fully charged · USB-C power".to_string()
-            } else {
-                format!("Charging now{voltage_text}")
-            }
-        } else {
-            match battery {
-                Some(b) if b <= 10 => format!("Charge immediately{voltage_text}"),
-                Some(b) if b <= 20 => format!("Battery low{voltage_text}"),
-                Some(_) => format!("On battery{voltage_text}"),
-                None => "Reading battery...".to_string(),
-            }
-        };
-
-        let notice = match Self::battery_notice(device) {
-            Some((message, color)) => div()
-                .w_full()
-                .rounded_md()
-                .bg(color.alpha(0.12))
-                .px(px(10.0))
-                .py(px(7.0))
-                .text_xs()
-                .text_color(color)
-                .child(format!("⚠  {message}"))
-                .into_any_element(),
-            None => div().h(px(0.0)).into_any_element(),
-        };
-
-        self.card(
-            "Battery",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(18.0))
-                        .child(
-                            div()
-                                .size(px(68.0))
-                                .rounded_full()
-                                .border_3()
-                                .border_color(ring_color)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(TEXT)
-                                        .child(percent_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(TEXT)
-                                        .child(primary_status),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(MUTED)
-                                        .child(device.connection.label()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(if charging { ACCENT } else { ring_color })
-                                        .child(if charging {
-                                            "⚡ USB-C charging active"
-                                        } else if device.online {
-                                            "● Live telemetry"
-                                        } else {
-                                            "☾ Wake mouse to update"
-                                        }),
-                                ),
-                        ),
-                )
-                .child(notice)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(DIM)
-                        .child("Auto alerts: 20% · 15% · 10% · 1% · Charging state"),
+            .justify_between()
+            .border_b_1()
+            .border_color(HAIRLINE)
+            .child(div().h_full().flex().gap(px(26.0)).children(tabs))
+            .child(label(
+                format!(
+                    "Profile {}  ·  {}",
+                    dev.settings.profile_index + 1,
+                    dev.last_synced_label
                 ),
-        )
+                11.5,
+                TEXT_3,
+            ))
     }
 
-    fn mouse_card(&self, device: &DeviceState) -> impl IntoElement {
-        let stage_color = device
-            .settings
+    fn overview(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
+        let s = &dev.settings;
+        let led = stage_led(dev);
+        let stage_total = s.active_stage_count();
+        let active = s.active_dpi_index;
+
+        let stage_dots: Vec<AnyElement> = s
             .dpi_stages
-            .get(device.settings.active_dpi_index)
-            .map(|s| {
-                let (r, g, b) = s.color;
-                gpui::Rgba {
-                    r: r as f32 / 255.0,
-                    g: g as f32 / 255.0,
-                    b: b as f32 / 255.0,
-                    a: 1.0,
-                }
+            .iter()
+            .take(stage_total)
+            .enumerate()
+            .map(|(i, st)| {
+                let c = stage_rgb(st.color);
+                div()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(if i == active { c } else { c.alpha(0.22) })
+                    .when(i == active, |d| d.shadow(vec![glow(c, 0.7, 6.0, 0.0)]))
+                    .into_any_element()
             })
-            .unwrap_or(ACCENT);
+            .collect();
 
-        let fw_line = match &device.dongle_firmware {
-            Some(dfw) => format!("Mouse FW {} · Dongle FW {}", device.firmware, dfw),
-            None => format!("Firmware {}", device.firmware),
-        };
-
-        div()
-            .h_full()
-            .min_h(px(236.0))
-            .rounded_xl()
-            .bg(PANEL)
-            .border_1()
-            .border_color(BORDER)
+        let hero = panel()
+            .w(px(380.0))
+            .h(px(470.0))
+            .flex_none()
+            .overflow_hidden()
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(SURFACE, 0.0),
+                linear_color_stop(WELL, 1.0),
+            ))
             .p(px(20.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
             .child(
                 div()
                     .flex()
@@ -1965,1288 +1878,1261 @@ impl GearAppView {
                     .justify_between()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(TEXT)
-                            .child(device.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded_full()
-                            .bg(if device.online {
-                                ACCENT_DARK
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(div().size(px(6.0)).rounded_full().bg(if dev.online {
+                                POSITIVE
                             } else {
-                                PANEL_RAISED
-                            })
-                            .text_xs()
-                            .text_color(if device.online { ACCENT } else { MUTED })
-                            .child(device.connection.short_label()),
-                    ),
+                                TEXT_4
+                            }))
+                            .child(eyebrow(if dev.online { "CONNECTED" } else { "SLEEPING" })),
+                    )
+                    .child(label(dev.sensor.label(), 11.5, TEXT_3)),
             )
             .child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    div()
-                        .w(px(116.0))
-                        .h(px(154.0))
-                        .rounded(px(56.0))
-                        .bg(rgb(0x222832))
-                        .border_2()
-                        .border_color(if device.online {
-                            rgb(0x3a4351)
-                        } else {
-                            BORDER
-                        })
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .pt(px(14.0))
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .w(px(10.0))
-                                .h(px(30.0))
-                                .rounded_full()
-                                .bg(rgb(0x141820))
-                                .border_1()
-                                .border_color(stage_color),
-                        )
-                        .child(
-                            div()
-                                .size(px(8.0))
-                                .rounded_full()
-                                .bg(if device.online { stage_color } else { DIM }),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(mouse_art(1.4, led, dev.online)),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(MUTED)
-                            .child(device.model_subtitle()),
-                    )
-                    .child(div().text_xs().text_color(DIM).child(fw_line)),
-            )
-    }
+                    .gap(px(10.0))
+                    .child(div().flex().gap(px(8.0)).children(stage_dots))
+                    .child(label(
+                        format!("DPI stage {} of {}", active + 1, stage_total),
+                        11.5,
+                        TEXT_3,
+                    )),
+            );
 
-    fn stat_card(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        value: impl Into<SharedString>,
-        hint: impl Into<SharedString>,
-        color: gpui::Rgba,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .rounded_xl()
-            .bg(PANEL)
-            .border_1()
-            .border_color(BORDER)
-            .p(px(18.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(PANEL_RAISED))
-            .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Performance, cx)))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(TEXT)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(color)
-                            .child(value.into()),
-                    )
-                    .child(div().text_xs().text_color(MUTED).child(hint.into())),
-            )
-    }
+        let chips: Vec<AnyElement> = s
+            .dpi_stages
+            .iter()
+            .take(stage_total)
+            .enumerate()
+            .map(|(i, st)| {
+                let id = dev.id.clone();
+                stage_chip(("ov-stage", i), st.x, stage_rgb(st.color), i == active)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetActiveDpiStage {
+                                device_id: id.clone(),
+                                stage_index: i,
+                            },
+                            cx,
+                        )
+                    }))
+                    .into_any_element()
+            })
+            .collect();
 
-    fn overview(&self, device: &DeviceState, cx: &mut Context<Self>) -> impl IntoElement {
-        let stage_num = device.settings.active_dpi_index + 1;
-        let stage_total = device.settings.active_stage_count();
-
-        div()
+        let sensitivity = panel()
+            .p(px(20.0))
             .flex()
             .flex_col()
             .gap(px(16.0))
             .child(
                 div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(16.0))
-                    .child(self.mouse_card(device))
+                    .flex()
+                    .items_end()
+                    .justify_between()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(16.0))
-                            .child(self.battery_card(device))
+                            .gap(px(4.0))
+                            .child(eyebrow("SENSITIVITY"))
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(16.0))
-                                    .child(self.stat_card(
-                                        "stat-dpi",
-                                        "DPI",
-                                        format!("{}", device.settings.active_dpi()),
-                                        format!("Stage {stage_num}/{stage_total} · Click to tune"),
-                                        ACCENT,
-                                        cx,
-                                    ))
-                                    .child(self.stat_card(
-                                        "stat-polling",
-                                        "Polling rate",
-                                        format!("{} Hz", device.settings.polling_rate_hz),
-                                        format!(
-                                            "LOD {} · {} ms debounce",
-                                            device.settings.lod_label(),
-                                            device.settings.debounce_ms
-                                        ),
-                                        BLUE,
-                                        cx,
-                                    )),
+                                    .items_end()
+                                    .gap(px(8.0))
+                                    .child(
+                                        label(format!("{}", s.active_dpi()), 52.0, TEXT)
+                                            .font_weight(FontWeight::BOLD)
+                                            .line_height(px(56.0)),
+                                    )
+                                    .child(
+                                        label("DPI", 14.0, TEXT_3)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .pb(px(9.0)),
+                                    ),
                             ),
+                    )
+                    .child(
+                        button("ov-fine-tune", "Fine tune  →", ButtonKind::Ghost).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.set_studio_tab(StudioTab::Performance, cx)
+                            }),
+                        ),
                     ),
             )
-            .child(self.profile_strip(device, cx))
-            .child(self.quick_settings(device, cx))
-    }
+            .child(segmented().w_full().children(chips));
 
-    fn profile_strip(&self, device: &DeviceState, cx: &mut Context<Self>) -> impl IntoElement {
-        let labels = ["Profile 1", "Profile 2", "Profile 3", "Profile 4"];
-        let dev_id = device.id.clone();
-        let active_profile = device.settings.profile_index;
-
-        div()
-            .rounded_xl()
-            .bg(PANEL)
-            .border_1()
-            .border_color(BORDER)
-            .p(px(18.0))
+        let cell_divider = || div().w(px(1.0)).flex_none().bg(HAIRLINE);
+        let max_rate = dev.connection.max_polling_rate();
+        let metrics = panel()
+            .overflow_hidden()
             .flex()
-            .items_center()
-            .gap(px(12.0))
+            .flex_col()
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(TEXT)
-                            .child("Onboard Profiles"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(DIM)
-                            .child("Stored directly in mouse EEPROM"),
-                    ),
+                    .child(metric(
+                        "BATTERY",
+                        dev.battery
+                            .map(|b| format!("{b}%"))
+                            .unwrap_or_else(|| "—".into()),
+                        battery_status_line(dev),
+                        battery_color(dev.battery, dev.charging, dev.online),
+                        Some(battery_glyph(dev.battery, dev.charging, dev.online)),
+                    ))
+                    .child(cell_divider())
+                    .child(metric(
+                        "POLLING RATE",
+                        format!("{} Hz", s.polling_rate_hz),
+                        format!("Up to {max_rate} Hz on this link"),
+                        TEXT,
+                        None,
+                    )),
             )
-            .child(div().flex_1())
-            .children(labels.into_iter().enumerate().map(|(idx, label)| {
-                let active = active_profile as usize == idx;
-                let id_for_click = dev_id.clone();
+            .child(divider())
+            .child(
                 div()
-                    .id(SharedString::from(format!("profile-{idx}")))
-                    .px(px(13.0))
-                    .py(px(8.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |this| this.bg(ACCENT_DARK))
-                    .when(!active, |this| this.hover(|s| s.bg(PANEL_HOVER)))
+                    .flex()
+                    .child(metric(
+                        "CONNECTION",
+                        dev.connection.short_label(),
+                        dev.connection.label(),
+                        TEXT,
+                        None,
+                    ))
+                    .child(cell_divider())
+                    .child(metric(
+                        "SENSOR",
+                        format!("LOD {}", s.lod_label()),
+                        format!(
+                            "Motion Sync {}  ·  Debounce {} ms",
+                            if s.motion_sync { "on" } else { "off" },
+                            s.debounce_ms
+                        ),
+                        TEXT,
+                        None,
+                    )),
+            );
+
+        let profile_segments: Vec<AnyElement> = (0..4u8)
+            .map(|p| {
+                let id = dev.id.clone();
+                segment(
+                    ("ov-profile", p as usize),
+                    format!("Profile {}", p + 1),
+                    s.profile_index == p,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(
+                        DeviceCommand::SetProfile {
+                            device_id: id.clone(),
+                            profile: p,
+                        },
+                        cx,
+                    )
+                }))
+                .into_any_element()
+            })
+            .collect();
+
+        let profiles = panel().px(px(20.0)).py(px(16.0)).child(field(
+            "Onboard profile",
+            "Stored on the mouse — switches instantly, no software needed",
+            segmented().w(px(400.0)).children(profile_segments),
+        ));
+
+        let notice = Self::battery_notice(dev).map(|(msg, tone)| {
+            div()
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(10.0))
+                .bg(tone.alpha(0.08))
+                .border_1()
+                .border_color(tone.alpha(0.28))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().size(px(6.0)).rounded_full().bg(tone))
+                .child(label(msg, 12.5, tone))
+        });
+
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(18.0))
+            .child(hero)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .when_some(notice, |d, n| d.child(n))
+                    .child(sensitivity)
+                    .child(metrics)
+                    .child(profiles),
+            )
+            .into_any_element()
+    }
+
+    fn performance(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
+        let s = &dev.settings;
+        let active = s.active_dpi_index;
+        let active_dpi = s.active_dpi();
+        let (min_dpi, max_dpi) = (dev.sensor.min_dpi(), dev.sensor.max_dpi());
+        let ratio = active_dpi.saturating_sub(min_dpi) as f32
+            / max_dpi.saturating_sub(min_dpi).max(1) as f32;
+        let max_rate = dev.connection.max_polling_rate();
+
+        // DPI stage tiles.
+        let tiles: Vec<AnyElement> = s
+            .dpi_stages
+            .iter()
+            .take(s.active_stage_count())
+            .enumerate()
+            .map(|(i, st)| {
+                let is_active = i == active;
+                let c = stage_rgb(st.color);
+                let id = dev.id.clone();
+                div()
+                    .id(("perf-stage", i))
+                    .flex_1()
+                    .h(px(78.0))
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .bg(if is_active { RAISED } else { WELL })
+                    .border_1()
+                    .border_color(if is_active {
+                        ACCENT.alpha(0.6)
+                    } else {
+                        HAIRLINE
+                    })
+                    .when(!is_active, |d| {
+                        d.cursor_pointer()
+                            .hover(|st| st.bg(SURFACE).border_color(HAIRLINE_STRONG))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let id = id_for_click.clone();
-                        this.core.update(cx, |core, cx| {
-                            core.dispatch_command(
-                                DeviceCommand::SetProfile {
-                                    device_id: id,
-                                    profile: idx as u8,
-                                },
-                                cx,
-                            );
-                        });
+                        this.send(
+                            DeviceCommand::SetActiveDpiStage {
+                                device_id: id.clone(),
+                                stage_index: i,
+                            },
+                            cx,
+                        )
                     }))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { ACCENT } else { MUTED })
-                            .child(label),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(div().size(px(7.0)).rounded_full().bg(c))
+                                    .child(eyebrow(format!("STAGE {}", i + 1))),
+                            )
+                            .when(is_active, |d| {
+                                d.child(
+                                    label("ACTIVE", 10.0, ACCENT).font_weight(FontWeight::SEMIBOLD),
+                                )
+                            }),
                     )
-            }))
-    }
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(px(5.0))
+                            .child(
+                                label(
+                                    format!("{}", st.x),
+                                    20.0,
+                                    if is_active { TEXT } else { TEXT_2 },
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(label("DPI", 11.0, TEXT_3).pb(px(3.0))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
 
-    fn quick_settings(&self, device: &DeviceState, cx: &mut Context<Self>) -> impl IntoElement {
-        let dev_id = device.id.clone();
-        let sleep_enabled = device.settings.sleep_enabled;
-        let sleep_secs = device.settings.sleep_secs;
-        let settings = self.core.read(cx).settings.clone();
+        let steps: [(&'static str, i32); 4] =
+            [("−200", -200), ("−50", -50), ("+50", 50), ("+200", 200)];
+        let step_buttons: Vec<AnyElement> = steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, (text, delta))| {
+                button(("dpi-step", i), text, ButtonKind::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| this.adjust_active_dpi(delta, cx)))
+                    .into_any_element()
+            })
+            .collect();
 
-        self.card(
-            "Quick settings & notifications",
+        let presets: Vec<AnyElement> = [400u32, 800, 1600, 3200, 6400, 12000]
+            .into_iter()
+            .filter(|p| *p <= max_dpi)
+            .map(|preset| {
+                segment(
+                    ("dpi-preset", preset as usize),
+                    format!("{preset}"),
+                    active_dpi == preset,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_active_dpi_exact(preset, cx)))
+                .into_any_element()
+            })
+            .collect();
+
+        let dpi_section = section(
+            "DPI stages",
+            "Click a stage to make it active on the mouse, then fine-tune its sensitivity",
+        )
+        .child(div().flex().gap(px(10.0)).children(tiles))
+        .child(divider())
+        .child(
             div()
                 .flex()
-                .gap(px(24.0))
-                .child(self.toggle_row(
-                    "Smart sleep",
-                    if sleep_enabled {
-                        format!("Idle after {} min", (sleep_secs / 60).max(1))
-                    } else {
-                        "Disabled".into()
-                    },
-                    sleep_enabled,
-                    "toggle-sleep",
-                    cx.listener(move |this, _, _, cx| {
-                        let id = dev_id.clone();
-                        this.core.update(cx, |core, cx| {
-                            core.dispatch_command(
-                                DeviceCommand::SetSleep {
-                                    device_id: id,
-                                    enabled: !sleep_enabled,
-                                    secs: sleep_secs.max(60),
-                                },
-                                cx,
-                            );
-                        });
-                    }),
-                ))
-                .child(self.toggle_row(
-                    "Battery & charge alerts",
-                    "Notify at 20/15/10/1% & plug".into(),
-                    settings.low_battery_alert && settings.charging_alert,
-                    "toggle-battery-alert",
-                    cx.listener(|this, _, _, cx| {
-                        this.core.update(cx, |core, cx| {
-                            let next = !(core.settings.low_battery_alert
-                                && core.settings.charging_alert);
-                            core.settings.low_battery_alert = next;
-                            core.settings.charging_alert = next;
-                            core.save_settings();
-                            cx.notify();
-                        });
-                    }),
-                ))
-                .child(self.toggle_row(
-                    "DPI change alerts",
-                    "Notify on app or mouse button".into(),
-                    settings.dpi_change_alert,
-                    "toggle-dpi-alert",
-                    cx.listener(|this, _, _, cx| {
-                        this.core.update(cx, |core, cx| {
-                            core.settings.dpi_change_alert = !core.settings.dpi_change_alert;
-                            core.save_settings();
-                            cx.notify();
-                        });
-                    }),
-                )),
+                .items_center()
+                .gap(px(28.0))
+                .child(
+                    div()
+                        .w(px(170.0))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(eyebrow(format!("STAGE {} SENSITIVITY", active + 1)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap(px(6.0))
+                                .child(
+                                    label(format!("{active_dpi}"), 34.0, TEXT)
+                                        .font_weight(FontWeight::BOLD),
+                                )
+                                .child(label("DPI", 12.0, TEXT_3).pb(px(7.0))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(meter(ratio, ACCENT))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .child(label(format!("{min_dpi}"), 11.0, TEXT_4))
+                                .child(label(format!("{max_dpi} max"), 11.0, TEXT_4)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(div().flex().gap(px(6.0)).children(step_buttons))
+                                .child(segmented().children(presets)),
+                        ),
+                ),
+        );
+
+        // Polling rate — every standard rate is shown; ones the current link
+        // can't sustain are dimmed and inert.
+        let supported = dev.supported_polling_rates();
+        let rates: Vec<AnyElement> = [125u32, 250, 500, 1000, 2000, 4000, 8000]
+            .into_iter()
+            .map(|hz| {
+                let enabled = supported.contains(&hz);
+                let id = dev.id.clone();
+                segment(
+                    ("rate", hz as usize),
+                    hz_label(hz),
+                    s.polling_rate_hz == hz,
+                    enabled,
+                )
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetPollingRate {
+                                device_id: id.clone(),
+                                hz,
+                            },
+                            cx,
+                        )
+                    }))
+                })
+                .into_any_element()
+            })
+            .collect();
+        let polling_section = section(
+            "Polling rate",
+            format!(
+                "Reports per second (Hz) · {} supports up to {max_rate} Hz",
+                dev.connection.short_label()
+            ),
         )
+        .child(segmented().w_full().children(rates));
+
+        // Power.
+        let sleep_on = s.sleep_enabled;
+        let sleep_secs = s.sleep_secs;
+        let sleep_opts: Vec<AnyElement> = [
+            (60u16, "1 min"),
+            (180, "3 min"),
+            (300, "5 min"),
+            (600, "10 min"),
+        ]
+        .into_iter()
+        .map(|(secs, text)| {
+            let id = dev.id.clone();
+            segment(
+                ("sleep", secs as usize),
+                text,
+                sleep_on && sleep_secs == secs,
+                true,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.send(
+                    DeviceCommand::SetSleep {
+                        device_id: id.clone(),
+                        enabled: true,
+                        secs,
+                    },
+                    cx,
+                )
+            }))
+            .into_any_element()
+        })
+        .collect();
+        let power_section = section("Power", "Battery-saving idle behavior")
+            .child(
+                switch_field(
+                    "perf-smart-sleep",
+                    "Smart sleep",
+                    "Put the mouse to sleep after it has been idle",
+                    sleep_on,
+                )
+                .on_click({
+                    let id = dev.id.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetSleep {
+                                device_id: id.clone(),
+                                enabled: !sleep_on,
+                                secs: sleep_secs.max(60),
+                            },
+                            cx,
+                        )
+                    })
+                }),
+            )
+            .child(divider())
+            .child(field(
+                "Sleep timeout",
+                if sleep_on {
+                    "Idle time before sleeping"
+                } else {
+                    "Pick a timeout to re-enable smart sleep"
+                },
+                segmented().w(px(280.0)).children(sleep_opts),
+            ));
+
+        // Sensor.
+        let toggle = |id: &'static str,
+                      title: &'static str,
+                      caption: &'static str,
+                      on: bool,
+                      make: fn(String, bool) -> DeviceCommand,
+                      cx: &mut Context<Self>| {
+            let dev_id = dev.id.clone();
+            switch_field(id, title, caption, on).on_click(
+                cx.listener(move |this, _, _, cx| this.send(make(dev_id.clone(), !on), cx)),
+            )
+        };
+        let lod_opts: Vec<AnyElement> = [(0u8, "0.7 mm"), (1, "1.0 mm"), (2, "2.0 mm")]
+            .into_iter()
+            .map(|(level, text)| {
+                let id = dev.id.clone();
+                segment(("lod", level as usize), text, s.lod_level == level, true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetLod {
+                                device_id: id.clone(),
+                                level,
+                            },
+                            cx,
+                        )
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let sensor_section = section("Sensor", format!("{} motion tuning", dev.sensor.label()))
+            .child(toggle(
+                "perf-motion-sync",
+                "Motion Sync",
+                "Align sensor frames with USB polling for consistent tracking",
+                s.motion_sync,
+                |device_id, enabled| DeviceCommand::SetMotionSync { device_id, enabled },
+                cx,
+            ))
+            .child(divider())
+            .child(toggle(
+                "perf-ripple",
+                "Ripple Control",
+                "Smooth micro-jitter at very high DPI",
+                s.ripple_control,
+                |device_id, enabled| DeviceCommand::SetRippleControl { device_id, enabled },
+                cx,
+            ))
+            .child(divider())
+            .child(toggle(
+                "perf-angle-snap",
+                "Angle Snapping",
+                "Straighten near-horizontal and vertical strokes",
+                s.angle_snapping,
+                |device_id, enabled| DeviceCommand::SetAngleSnapping { device_id, enabled },
+                cx,
+            ))
+            .child(divider())
+            .child(field(
+                "Lift-off distance",
+                "Height at which tracking stops",
+                segmented().w(px(250.0)).children(lod_opts),
+            ));
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(dpi_section)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(18.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.0))
+                            .child(polling_section)
+                            .child(power_section),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(sensor_section)),
+            )
+            .into_any_element()
     }
 
-    fn toggle_row(
-        &self,
-        title: &'static str,
-        hint: String,
-        value: bool,
-        id: &'static str,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
+    fn lighting_buttons(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
+        let s = &dev.settings;
+        let led = stage_led(dev);
+
+        let mapping = [
+            ("Left button", "Primary click"),
+            ("Right button", "Secondary click"),
+            ("Wheel click", "Middle click"),
+            ("Front side button", "Forward"),
+            ("Rear side button", "Back"),
+            ("DPI button", "Cycle DPI stages"),
+        ];
+        let mut buttons = section("Buttons", "Onboard default assignments stored on the mouse");
+        for (i, (key, action)) in mapping.into_iter().enumerate() {
+            if i > 0 {
+                buttons = buttons.child(divider());
+            }
+            buttons = buttons.child(info_row(key, action).py(px(9.0)));
+        }
+
+        let debounce_opts: Vec<AnyElement> = [0u8, 2, 4, 8, 12]
+            .into_iter()
+            .map(|ms| {
+                let id = dev.id.clone();
+                segment(
+                    ("debounce", ms as usize),
+                    format!("{ms} ms"),
+                    s.debounce_ms == ms,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(
+                        DeviceCommand::SetDebounceMs {
+                            device_id: id.clone(),
+                            ms,
+                        },
+                        cx,
+                    )
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let response = section(
+            "Click response",
+            format!(
+                "Debounce is {} ms · lower feels faster, higher prevents accidental double-clicks",
+                s.debounce_ms
+            ),
+        )
+        .child(segmented().w_full().children(debounce_opts));
+
+        let mode = match s.dpi_led_mode {
+            1 => "Steady",
+            2 => "Breathing",
+            _ => "Custom",
+        };
+        let mut stages = div().flex().flex_col();
+        for (i, st) in s.dpi_stages.iter().take(s.active_stage_count()).enumerate() {
+            let c = stage_rgb(st.color);
+            let is_active = i == s.active_dpi_index;
+            let (r, g, b) = st.color;
+            if i > 0 {
+                stages = stages.child(divider());
+            }
+            stages = stages.child(
+                div()
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .rounded(px(4.0))
+                            .bg(c)
+                            .when(is_active, |d| d.shadow(vec![glow(c, 0.6, 8.0, 0.0)])),
+                    )
+                    .child(label(format!("Stage {}", i + 1), 13.0, TEXT_2))
+                    .when(is_active, |d| {
+                        d.child(label("ACTIVE", 10.0, ACCENT).font_weight(FontWeight::SEMIBOLD))
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        label(format!("{} DPI", st.x), 13.0, TEXT).font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(div().w(px(72.0)).flex().justify_end().child(label(
+                        format!("#{r:02X}{g:02X}{b:02X}"),
+                        12.0,
+                        TEXT_3,
+                    ))),
+            );
+        }
+
+        let lighting = section(
+            "DPI indicator",
+            "Stage colors and LED mode read from the mouse",
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(22.0))
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(140.0))
+                        .flex_none()
+                        .rounded(px(12.0))
+                        .bg(WELL)
+                        .border_1()
+                        .border_color(HAIRLINE)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mouse_art(0.6, led, dev.online && s.dpi_led_enabled)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(info_row(
+                            "Indicator LED",
+                            if s.dpi_led_enabled { "Enabled" } else { "Off" },
+                        ))
+                        .child(divider())
+                        .child(info_row("Mode", mode))
+                        .child(divider())
+                        .child(info_row(
+                            "Active stage",
+                            format!("Stage {} · {} DPI", s.active_dpi_index + 1, s.active_dpi()),
+                        )),
+                ),
+        )
+        .child(divider())
+        .child(stages);
+
         div()
-            .flex_1()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(18.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .child(buttons)
+                    .child(response),
+            )
+            .child(div().flex_1().min_w(px(0.0)).child(lighting))
+            .into_any_element()
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    fn settings_toolbar(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let back = match (self.settings_return, &snap.selected) {
+            (Screen::Studio, Some(dev)) => format!("‹  {}", short_name(dev)),
+            _ => "‹  Devices".to_string(),
+        };
+        toolbar()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        button("settings-back", back, ButtonKind::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
+                    )
+                    .child(vdivider(20.0))
+                    .child(label("Settings", 16.0, TEXT).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(label(format!("GearApp v{CURRENT_VERSION}"), 11.5, TEXT_3))
+    }
+
+    fn settings_nav_item(
+        &self,
+        tab: SettingsTab,
+        badge: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.settings_tab == tab;
+        div()
+            .id(("settings-nav", tab as usize))
+            .h(px(34.0))
+            .pl(px(12.0))
+            .pr(px(10.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .text_size(px(13.0))
+            .when(active, |d| {
+                d.bg(RAISED)
+                    .text_color(TEXT)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, |d| {
+                d.text_color(TEXT_2)
+                    .hover(|s| s.bg(SURFACE).text_color(TEXT))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.set_settings_tab(tab, cx)))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(div().text_sm().text_color(TEXT).child(title))
-                    .child(div().text_xs().text_color(MUTED).child(hint)),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .w(px(38.0))
-                    .h(px(22.0))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(if value { ACCENT } else { rgb(0x303641) })
                     .flex()
                     .items_center()
-                    .when(value, |this| this.justify_end())
-                    .when(!value, |this| this.justify_start())
-                    .px(px(3.0))
-                    .on_click(on_click)
-                    .child(
-                        div()
-                            .size(px(16.0))
-                            .rounded_full()
-                            .bg(if value { BG } else { MUTED }),
-                    ),
+                    .gap(px(10.0))
+                    .child(div().w(px(3.0)).h(px(14.0)).rounded_full().bg(if active {
+                        ACCENT
+                    } else {
+                        CANVAS.alpha(0.0)
+                    }))
+                    .child(tab.label()),
             )
+            .when(badge, |d| {
+                d.child(div().size(px(7.0)).rounded_full().bg(ACCENT))
+            })
     }
 
-    fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (settings, update_status) = {
-            let core = self.core.read(cx);
-            (core.settings.clone(), core.update_status.clone())
-        };
+    fn settings_screen(&self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.settings_tab;
+        let update_badge = snap.available_release().is_some();
 
-        let update_summary = match &update_status {
-            UpdateStatus::Idle => format!("Current version v{CURRENT_VERSION} · Ready to check"),
-            UpdateStatus::Checking => "Checking GitHub Releases...".into(),
-            UpdateStatus::UpToDate { checked_version } => {
-                format!("Up to date (v{checked_version})")
-            }
-            UpdateStatus::Available(r) => format!("New version available: v{}", r.version),
-            UpdateStatus::Downloading { version } => format!("Downloading v{version}..."),
-            UpdateStatus::InstalledRestarting { version } => {
-                format!("Installed v{version} — restarting...")
-            }
-            UpdateStatus::Error(err) => format!("Update check error: {err}"),
-        };
-
-        let update_summary_color = match &update_status {
-            UpdateStatus::Available(_) | UpdateStatus::InstalledRestarting { .. } => ACCENT,
-            UpdateStatus::Error(_) => RED,
-            _ => MUTED,
-        };
-
-        let available_release = match &update_status {
-            UpdateStatus::Available(r) => Some(r.clone()),
-            _ => None,
-        };
-
-        div()
+        let nav = div()
+            .w(px(220.0))
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .child(
-                self.card(
-                    "Startup & Background Mode",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .child(self.toggle_row(
-                            "Launch GearApp at boot",
-                            if cfg!(target_os = "macos") {
-                                "Registers macOS LaunchAgent (~/.config / ~/Library/LaunchAgents)"
-                                    .into()
-                            } else {
-                                "Registers Windows startup entry (HKCU\\...\\Run)".into()
-                            },
-                            settings.launch_at_login,
-                            "settings-launch-boot",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.toggle_launch_at_login(cx);
-                                });
-                            }),
-                        ))
-                        .child(div().w_full().h(px(1.0)).bg(BORDER))
-                        .child(self.toggle_row(
-                            "Run in background when window is closed",
-                            "Keep Menu Bar / System Tray icon & battery/DPI alerts active when clicking ✕"
-                                .into(),
-                            settings.run_in_background,
-                            "settings-run-bg",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.toggle_run_in_background(cx);
-                                });
-                            }),
-                        ))
-                        .child(div().w_full().h(px(1.0)).bg(BORDER))
-                        .child(self.toggle_row(
-                            "Start minimized in tray on boot",
-                            "Launch silently in the background with --background when OS starts"
-                                .into(),
-                            settings.start_minimized,
-                            "settings-start-min",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.toggle_start_minimized(cx);
-                                });
-                            }),
-                        )),
-                ),
-            )
-            .child(
-                self.card(
-                    "Notifications",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .child(self.toggle_row(
-                            "Low battery warnings",
-                            "Automatic OS notifications at 20%, 15%, 10% and 1%".into(),
-                            settings.low_battery_alert,
-                            "settings-low-bat",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.settings.low_battery_alert =
-                                        !core.settings.low_battery_alert;
-                                    core.save_settings();
-                                    cx.notify();
-                                });
-                            }),
-                        ))
-                        .child(div().w_full().h(px(1.0)).bg(BORDER))
-                        .child(self.toggle_row(
-                            "Charging status notifications",
-                            "Notify when plugged in, fully charged (100%), or unplugged".into(),
-                            settings.charging_alert,
-                            "settings-charge-alert",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.settings.charging_alert = !core.settings.charging_alert;
-                                    core.save_settings();
-                                    cx.notify();
-                                });
-                            }),
-                        ))
-                        .child(div().w_full().h(px(1.0)).bg(BORDER))
-                        .child(self.toggle_row(
-                            "DPI change notifications",
-                            "Show current DPI when changed in GearApp or via mouse DPI button"
-                                .into(),
-                            settings.dpi_change_alert,
-                            "settings-dpi-alert",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.settings.dpi_change_alert =
-                                        !core.settings.dpi_change_alert;
-                                    core.save_settings();
-                                    cx.notify();
-                                });
-                            }),
-                        )),
-                ),
-            )
-            .child(
-                self.card(
-                    "Auto-Update (GitHub Releases)",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(self.toggle_row(
-                            "Auto-check for updates on startup",
-                            format!(
-                                "Repository: {GITHUB_REPO} · Asset: {}",
-                                updater::platform_asset_name()
-                            ),
-                            settings.auto_check_updates,
-                            "settings-auto-update",
-                            cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.settings.auto_check_updates =
-                                        !core.settings.auto_check_updates;
-                                    core.save_settings();
-                                    cx.notify();
-                                });
-                            }),
-                        ))
-                        .child(div().w_full().h(px(1.0)).bg(BORDER))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(3.0))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(TEXT)
-                                                .child(format!("GearApp v{CURRENT_VERSION}")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(update_summary_color)
-                                                .child(update_summary),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when_some(available_release, |this, rel| {
-                                            let ver = rel.version.clone();
-                                            this.child(
-                                                div()
-                                                    .id("settings-install-update")
-                                                    .px(px(14.0))
-                                                    .py(px(8.0))
-                                                    .rounded_md()
-                                                    .bg(ACCENT)
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(BG)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let r = rel.clone();
-                                                        this.core.update(cx, |core, cx| {
-                                                            core.trigger_update_install(r, cx);
-                                                        });
-                                                    }))
-                                                    .child(format!("Install v{ver}")),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id("settings-check-update")
-                                                .px(px(14.0))
-                                                .py(px(8.0))
-                                                .rounded_md()
-                                                .bg(PANEL_RAISED)
-                                                .border_1()
-                                                .border_color(BORDER)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(PANEL_HOVER))
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(TEXT)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.core.update(cx, |core, cx| {
-                                                        core.trigger_update_check(cx);
-                                                    });
-                                                }))
-                                                .child("Check for Updates"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("settings-open-github")
-                                                .px(px(12.0))
-                                                .py(px(8.0))
-                                                .rounded_md()
-                                                .bg(PANEL_RAISED)
-                                                .border_1()
-                                                .border_color(BORDER)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(PANEL_HOVER))
-                                                .text_xs()
-                                                .text_color(MUTED)
-                                                .on_click(|_, _, _| {
-                                                    updater::open_url_in_browser(&format!(
-                                                        "https://github.com/{GITHUB_REPO}/releases"
-                                                    ));
-                                                })
-                                                .child("GitHub ↗"),
-                                        ),
-                                ),
-                        ),
-                ),
-            )
-    }
+            .gap(px(2.0))
+            .child(eyebrow("PREFERENCES").px(px(12.0)).pb(px(8.0)))
+            .child(self.settings_nav_item(SettingsTab::General, false, cx))
+            .child(self.settings_nav_item(SettingsTab::Notifications, false, cx))
+            .child(self.settings_nav_item(SettingsTab::Updates, update_badge, cx))
+            .when(snap.selected.is_some(), |d| {
+                d.child(eyebrow("DEVICE").px(px(12.0)).pt(px(20.0)).pb(px(8.0)))
+                    .child(self.settings_nav_item(SettingsTab::DeviceInfo, false, cx))
+            });
 
-    fn performance(&self, device: &DeviceState, cx: &mut Context<Self>) -> impl IntoElement {
-        let dev_id = device.id.clone();
-        let active_stage = device.settings.active_dpi_index;
-        let active_dpi = device.settings.active_dpi();
-        let max_dpi = device.sensor.max_dpi();
-        let stage_count = device.settings.active_stage_count();
-        let fill_ratio = (active_dpi as f32 / max_dpi as f32).clamp(0.03, 1.0);
-        let supported_rates = device.supported_polling_rates();
-
-        let presets: &[u32] = &[400, 800, 1600, 3200, 6400, 12000];
+        let body = match tab {
+            SettingsTab::General => self.settings_general(snap, cx),
+            SettingsTab::Notifications => self.settings_notifications(snap, cx),
+            SettingsTab::Updates => self.settings_updates(snap, cx),
+            SettingsTab::DeviceInfo => match &snap.selected {
+                Some(dev) => self.settings_device_info(dev, cx),
+                None => self.settings_general(snap, cx),
+            },
+        };
 
         div()
+            .w_full()
             .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(
-                self.card(
-                    "DPI Stages (Click a stage to activate on mouse)",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .child(
-                            div().flex().gap(px(10.0)).children(
-                                device
-                                    .settings
-                                    .dpi_stages
-                                    .iter()
-                                    .take(stage_count)
-                                    .enumerate()
-                                    .map(|(idx, stage)| {
-                                        let is_active = idx == active_stage;
-                                        let (r, g, b) = stage.color;
-                                        let dot_color = gpui::Rgba {
-                                            r: r as f32 / 255.0,
-                                            g: g as f32 / 255.0,
-                                            b: b as f32 / 255.0,
-                                            a: 1.0,
-                                        };
-                                        let id_click = dev_id.clone();
-                                        div()
-                                            .id(SharedString::from(format!("dpi-stage-{idx}")))
-                                            .flex_1()
-                                            .rounded_lg()
-                                            .p(px(12.0))
-                                            .border_1()
-                                            .border_color(if is_active { ACCENT } else { BORDER })
-                                            .bg(if is_active { ACCENT_DARK } else { PANEL_RAISED })
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(PANEL_HOVER))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(6.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let id = id_click.clone();
-                                                this.core.update(cx, |core, cx| {
-                                                    core.dispatch_command(
-                                                        DeviceCommand::SetActiveDpiStage {
-                                                            device_id: id,
-                                                            stage_index: idx,
-                                                        },
-                                                        cx,
-                                                    );
-                                                });
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(if is_active {
-                                                                ACCENT
-                                                            } else {
-                                                                MUTED
-                                                            })
-                                                            .child(format!("Stage {}", idx + 1)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .size(px(10.0))
-                                                            .rounded_full()
-                                                            .bg(dot_color),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(TEXT)
-                                                    .child(format!("{}", stage.x)),
-                                            )
-                                    }),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(TEXT)
-                                                .child(format!("Stage {} Sensitivity", active_stage + 1)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(ACCENT)
-                                                .child(format!("{active_dpi} DPI")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(8.0))
-                                        .rounded_full()
-                                        .bg(rgb(0x2b313c))
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(gpui::relative(fill_ratio))
-                                                .rounded_full()
-                                                .bg(ACCENT),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(self.dpi_step_btn("−200", -200, cx))
-                                                .child(self.dpi_step_btn("−50", -50, cx))
-                                                .child(self.dpi_step_btn("+50", 50, cx))
-                                                .child(self.dpi_step_btn("+200", 200, cx)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .children(presets.iter().copied().filter(|p| *p <= max_dpi).map(|preset| {
-                                                    let is_cur = active_dpi == preset;
-                                                    div()
-                                                        .id(SharedString::from(format!("dpi-preset-{preset}")))
-                                                        .px(px(9.0))
-                                                        .py(px(5.0))
-                                                        .rounded_md()
-                                                        .bg(if is_cur { ACCENT_DARK } else { PANEL_RAISED })
-                                                        .border_1()
-                                                        .border_color(if is_cur { ACCENT } else { BORDER })
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(PANEL_HOVER))
-                                                        .text_xs()
-                                                        .text_color(if is_cur { ACCENT } else { MUTED })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.set_active_dpi_exact(preset, cx);
-                                                        }))
-                                                        .child(format!("{preset}"))
-                                                })),
-                                        ),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                self.card(
-                    "Polling Rate",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .children(supported_rates.iter().copied().map(|hz| {
-                            let active = device.settings.polling_rate_hz == hz;
-                            let id_click = dev_id.clone();
-                            div()
-                                .id(SharedString::from(format!("rate-{hz}")))
-                                .flex_1()
-                                .py(px(10.0))
-                                .rounded_lg()
-                                .bg(if active { ACCENT_DARK } else { PANEL_RAISED })
-                                .border_1()
-                                .border_color(if active { ACCENT } else { BORDER })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(PANEL_HOVER))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let id = id_click.clone();
-                                    this.core.update(cx, |core, cx| {
-                                        core.dispatch_command(
-                                            DeviceCommand::SetPollingRate { device_id: id, hz },
-                                            cx,
-                                        );
-                                    });
-                                }))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(if active {
-                                            FontWeight::BOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if active { ACCENT } else { TEXT })
-                                        .child(if hz >= 1000 {
-                                            format!("{}K Hz", hz / 1000)
-                                        } else {
-                                            format!("{hz} Hz")
-                                        }),
-                                )
-                        })),
-                ),
-            )
-            .child(
-                self.card(
-                    "Motion Tuning & Sensor",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(14.0))
-                                .child(self.option_card(
-                                    "opt-motion",
-                                    "Motion Sync",
-                                    "Sync sensor reads to USB polling",
-                                    device.settings.motion_sync,
-                                    {
-                                        let id_click = dev_id.clone();
-                                        let next = !device.settings.motion_sync;
-                                        cx.listener(move |this, _, _, cx| {
-                                            let id = id_click.clone();
-                                            this.core.update(cx, |core, cx| {
-                                                core.dispatch_command(
-                                                    DeviceCommand::SetMotionSync {
-                                                        device_id: id,
-                                                        enabled: next,
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                    },
-                                ))
-                                .child(self.option_card(
-                                    "opt-ripple",
-                                    "Ripple Control",
-                                    "Smooth jitter at high DPI",
-                                    device.settings.ripple_control,
-                                    {
-                                        let id_click = dev_id.clone();
-                                        let next = !device.settings.ripple_control;
-                                        cx.listener(move |this, _, _, cx| {
-                                            let id = id_click.clone();
-                                            this.core.update(cx, |core, cx| {
-                                                core.dispatch_command(
-                                                    DeviceCommand::SetRippleControl {
-                                                        device_id: id,
-                                                        enabled: next,
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                    },
-                                ))
-                                .child(self.option_card(
-                                    "opt-angle",
-                                    "Angle Snapping",
-                                    "Straight-line cursor assistance",
-                                    device.settings.angle_snapping,
-                                    {
-                                        let id_click = dev_id.clone();
-                                        let next = !device.settings.angle_snapping;
-                                        cx.listener(move |this, _, _, cx| {
-                                            let id = id_click.clone();
-                                            this.core.update(cx, |core, cx| {
-                                                core.dispatch_command(
-                                                    DeviceCommand::SetAngleSnapping {
-                                                        device_id: id,
-                                                        enabled: next,
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(16.0))
-                                .child(self.pill_selector(
-                                    "Lift-off Distance (LOD)",
-                                    &[(0, "0.7 mm"), (1, "1.0 mm"), (2, "2.0 mm")],
-                                    device.settings.lod_level as u32,
-                                    "lod",
-                                    dev_id.clone(),
-                                    |device_id, val| DeviceCommand::SetLod {
-                                        device_id,
-                                        level: val as u8,
-                                    },
-                                    cx,
-                                ))
-                                .child(self.pill_selector(
-                                    "Key Debounce",
-                                    &[(0, "0ms"), (2, "2ms"), (4, "4ms"), (8, "8ms"), (12, "12ms")],
-                                    device.settings.debounce_ms as u32,
-                                    "debounce",
-                                    dev_id.clone(),
-                                    |device_id, val| DeviceCommand::SetDebounceMs {
-                                        device_id,
-                                        ms: val as u8,
-                                    },
-                                    cx,
-                                ))
-                                .child(self.pill_selector(
-                                    "Sleep Timeout",
-                                    &[(60, "1m"), (180, "3m"), (300, "5m"), (600, "10m")],
-                                    device.settings.sleep_secs as u32,
-                                    "sleep-time",
-                                    dev_id,
-                                    |device_id, val| DeviceCommand::SetSleep {
-                                        device_id,
-                                        enabled: true,
-                                        secs: val as u16,
-                                    },
-                                    cx,
-                                )),
-                        ),
-                ),
-            )
-    }
-
-    fn dpi_step_btn(
-        &self,
-        label: &'static str,
-        delta: i32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(SharedString::from(format!("dpi-step-{delta}")))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded_md()
-            .bg(PANEL_RAISED)
-            .border_1()
-            .border_color(BORDER)
-            .cursor_pointer()
-            .hover(|s| s.bg(PANEL_HOVER))
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(TEXT)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.adjust_active_dpi(delta, cx);
-            }))
-            .child(label)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn pill_selector(
-        &self,
-        title: &'static str,
-        options: &'static [(u32, &'static str)],
-        current: u32,
-        id_prefix: &'static str,
-        dev_id: String,
-        make_cmd: fn(String, u32) -> DeviceCommand,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .rounded_lg()
-            .bg(PANEL_RAISED)
-            .border_1()
-            .border_color(BORDER)
-            .p(px(12.0))
-            .child(div().text_xs().text_color(MUTED).child(title))
+            .items_start()
+            .gap(px(32.0))
+            .child(nav)
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .max_w(px(720.0))
                     .flex()
-                    .gap(px(6.0))
-                    .children(options.iter().map(|&(val, label)| {
-                        let active = current == val;
-                        let id_click = dev_id.clone();
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
                         div()
-                            .id(SharedString::from(format!("{id_prefix}-{val}")))
-                            .flex_1()
-                            .py(px(6.0))
-                            .rounded_md()
-                            .bg(if active { ACCENT_DARK } else { PANEL })
-                            .border_1()
-                            .border_color(if active { ACCENT } else { BORDER })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(PANEL_HOVER))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .pb(px(4.0))
+                            .child(label(tab.label(), 20.0, TEXT).font_weight(FontWeight::SEMIBOLD))
+                            .child(label(tab.blurb(), 12.5, TEXT_3)),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn settings_general(&self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let s = &snap.settings;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                group()
+                    .child(
+                        toggle_row(
+                            "settings-launch-boot",
+                            "Launch GearApp at login",
+                            if cfg!(target_os = "macos") {
+                                "Registers a macOS LaunchAgent in ~/Library/LaunchAgents"
+                            } else {
+                                "Registers a Windows startup entry (HKCU\\…\\Run)"
+                            },
+                            s.launch_at_login,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| core.toggle_launch_at_login(cx));
+                        })),
+                    )
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "settings-start-min",
+                            "Start minimized in the tray",
+                            "When launched at login, start silently with --background",
+                            s.start_minimized,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| core.toggle_start_minimized(cx));
+                        })),
+                    ),
+            )
+            .child(
+                group().child(
+                    toggle_row(
+                        "settings-run-bg",
+                        "Keep running in the background",
+                        "Closing the window leaves GearApp in the menu bar / system tray so battery and DPI alerts keep working",
+                        s.run_in_background,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.core.update(cx, |core, cx| core.toggle_run_in_background(cx));
+                    })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn settings_notifications(&self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let s = &snap.settings;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                group()
+                    .child(
+                        toggle_row(
+                            "settings-low-bat",
+                            "Low battery warnings",
+                            "Alerts at 20%, 15%, 10% and 1% remaining",
+                            s.low_battery_alert,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| {
+                                core.settings.low_battery_alert = !core.settings.low_battery_alert;
+                                core.save_settings();
+                                cx.notify();
+                            });
+                        })),
+                    )
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "settings-charge-alert",
+                            "Charging status",
+                            "When plugged in, fully charged (100%) or unplugged",
+                            s.charging_alert,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| {
+                                core.settings.charging_alert = !core.settings.charging_alert;
+                                core.save_settings();
+                                cx.notify();
+                            });
+                        })),
+                    )
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "settings-dpi-alert",
+                            "DPI changes",
+                            "Show the new DPI when changed in GearApp or with the mouse's DPI button",
+                            s.dpi_change_alert,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| {
+                                core.settings.dpi_change_alert = !core.settings.dpi_change_alert;
+                                core.save_settings();
+                                cx.notify();
+                            });
+                        })),
+                    ),
+            )
+            .child(label(
+                "Each low-battery threshold alerts once and resets after charging. Alerts keep working while GearApp runs in the tray.",
+                12.0,
+                TEXT_3,
+            ))
+            .into_any_element()
+    }
+
+    fn settings_updates(&self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let status = &snap.update_status;
+        let (summary, tone) = match status {
+            UpdateStatus::Idle => ("Not checked yet".to_string(), TEXT_3),
+            UpdateStatus::Checking => ("Checking GitHub Releases…".into(), TEXT_2),
+            UpdateStatus::UpToDate { checked_version } => (
+                format!("Up to date · v{checked_version} is the latest"),
+                POSITIVE,
+            ),
+            UpdateStatus::Available(r) => (format!("Version {} is available", r.version), ACCENT),
+            UpdateStatus::Downloading { version } => (format!("Downloading v{version}…"), TEXT_2),
+            UpdateStatus::InstalledRestarting { version } => {
+                (format!("Installed v{version} — restarting…"), POSITIVE)
+            }
+            UpdateStatus::Error(err) => (err.clone(), CRITICAL),
+        };
+        let checking = matches!(
+            status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                group()
+                    .child(
+                        div()
+                            .px(px(18.0))
+                            .py(px(16.0))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let id = id_click.clone();
-                                this.core.update(cx, |core, cx| {
-                                    core.dispatch_command(make_cmd(id, val), cx);
-                                });
-                            }))
+                            .justify_between()
+                            .gap(px(20.0))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(if active { ACCENT } else { TEXT })
-                                    .child(label),
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        label(format!("GearApp v{CURRENT_VERSION}"), 15.0, TEXT)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(label(summary, 12.0, tone)),
                             )
-                    })),
-            )
-    }
-
-    fn option_card(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        hint: &'static str,
-        enabled: bool,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex_1()
-            .min_h(px(92.0))
-            .rounded_lg()
-            .border_1()
-            .border_color(if enabled { ACCENT_DARK } else { BORDER })
-            .bg(if enabled { rgb(0x162115) } else { PANEL_RAISED })
-            .p(px(14.0))
-            .cursor_pointer()
-            .hover(|s| s.border_color(if enabled { ACCENT } else { MUTED }))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .on_click(on_click)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(TEXT)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_end()
-                    .gap(px(8.0))
-                    .child(div().text_xs().text_color(MUTED).child(hint))
-                    .child(
-                        div()
-                            .size(px(20.0))
-                            .rounded_full()
-                            .bg(if enabled { ACCENT } else { rgb(0x303641) })
                             .child(
                                 div()
-                                    .size(px(12.0))
-                                    .m(px(4.0))
-                                    .rounded_full()
-                                    .bg(if enabled { BG } else { MUTED }),
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        button(
+                                            "settings-open-github",
+                                            "Releases ↗",
+                                            ButtonKind::Ghost,
+                                        )
+                                        .on_click(
+                                            |_, _, _| {
+                                                updater::open_url_in_browser(&format!(
+                                                    "https://github.com/{GITHUB_REPO}/releases"
+                                                ));
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "settings-check-update",
+                                            if checking { "Checking…" } else { "Check Now" },
+                                            ButtonKind::Secondary,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.core.update(cx, |core, cx| {
+                                                    core.trigger_update_check(cx)
+                                                });
+                                            }),
+                                        ),
+                                    )
+                                    .when_some(snap.available_release(), |d, rel| {
+                                        let text = format!("Install v{}", rel.version);
+                                        d.child(
+                                            button(
+                                                "settings-install-update",
+                                                text,
+                                                ButtonKind::Primary,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let r = rel.clone();
+                                                    this.core.update(cx, |core, cx| {
+                                                        core.trigger_update_install(r, cx);
+                                                    });
+                                                }),
+                                            ),
+                                        )
+                                    }),
                             ),
+                    )
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "settings-auto-update",
+                            "Check for updates automatically",
+                            "Look for a newer release each time GearApp starts",
+                            snap.settings.auto_check_updates,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| {
+                                core.settings.auto_check_updates =
+                                    !core.settings.auto_check_updates;
+                                core.save_settings();
+                                cx.notify();
+                            });
+                        })),
                     ),
             )
+            .child(
+                group()
+                    .child(info_row("Repository", GITHUB_REPO).px(px(18.0)))
+                    .child(divider())
+                    .child(info_row("Release asset", updater::platform_asset_name()).px(px(18.0))),
+            )
+            .into_any_element()
     }
 
-    fn info_page(
-        &self,
-        title: &'static str,
-        description: &'static str,
-        rows: Vec<(String, String)>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(self.card(title, div().text_sm().text_color(MUTED).child(description)))
-            .child(
-                self.card(
-                    "Live Device Details",
-                    div().flex().flex_col().children(rows.into_iter().enumerate().map(
-                        move |(i, (name, value))| {
-                            div()
-                                .w_full()
-                                .py(px(12.0))
-                                .border_b_1()
-                                .border_color(BORDER)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().text_sm().text_color(TEXT).child(name))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(if i == 0 { ACCENT } else { MUTED })
-                                        .child(value),
-                                )
-                        },
-                    )),
+    fn settings_device_info(&self, dev: &DeviceState, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<(&'static str, String)> = vec![
+            ("Model", dev.name.clone()),
+            ("USB product", dev.product_name.clone()),
+            ("Sensor", dev.sensor.label().to_string()),
+            (
+                "DPI range",
+                format!("{} – {} DPI", dev.sensor.min_dpi(), dev.sensor.max_dpi()),
+            ),
+            ("Mouse firmware", dev.firmware.clone()),
+            (
+                "Receiver firmware",
+                dev.dongle_firmware
+                    .clone()
+                    .unwrap_or_else(|| "N/A (wired)".into()),
+            ),
+            ("Connection", dev.connection.label().to_string()),
+            ("Protocol", dev.protocol.to_string()),
+            (
+                "USB VID : PID",
+                format!("{:04X} : {:04X}", dev.vendor_id, dev.product_id),
+            ),
+            (
+                "CID / MID",
+                dev.cid_mid
+                    .map(|(c, m)| format!("CID {c} · MID {m}"))
+                    .unwrap_or_else(|| "Unknown".into()),
+            ),
+            ("Serial / unique ID", dev.serial.clone()),
+            (
+                "Battery voltage",
+                dev.voltage_mv
+                    .map(|mv| format!("{:.2} V", mv as f32 / 1000.0))
+                    .unwrap_or_else(|| "—".into()),
+            ),
+        ];
+
+        let mut table = group().child(
+            div()
+                .px(px(18.0))
+                .py(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .child(mouse_art(0.34, stage_led(dev), dev.online))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            label(dev.name.clone(), 15.0, TEXT).font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(label(dev.model_subtitle(), 12.0, TEXT_3)),
+                )
+                .child(
+                    button(
+                        "settings-device-refresh",
+                        "↻  Re-read",
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
                 ),
-            )
+        );
+        for (key, value) in rows {
+            table = table
+                .child(divider())
+                .child(info_row(key, value).px(px(18.0)));
+        }
+        table.into_any_element()
     }
 }
 
 impl Render for GearAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.core.read(cx).selected_device().cloned();
+        let snap = Snapshot::capture(self.core.read(cx));
 
-        let content = if self.page == Page::Settings {
-            self.settings_page(cx).into_any_element()
-        } else {
-            match selected {
-                None => self.empty_state(cx).into_any_element(),
-                Some(device) => match self.page {
-                    Page::Overview => self.overview(&device, cx).into_any_element(),
-                    Page::Performance => self.performance(&device, cx).into_any_element(),
-                    Page::Controls => self
-                        .info_page(
-                            "Button Mapping & Debounce",
-                            "Default onboard button assignments and active key stabilization timing.",
-                            vec![
-                                (
-                                    "Key Debounce Time".into(),
-                                    format!("{} ms", device.settings.debounce_ms),
-                                ),
-                                (
-                                    "Active Profile".into(),
-                                    format!("Profile {}", device.settings.profile_index + 1),
-                                ),
-                                ("Left Click".into(), "Primary Click".into()),
-                                ("Right Click".into(), "Secondary Click".into()),
-                                ("Middle Click".into(), "Wheel Click".into()),
-                                ("Side Button 1 / 2".into(), "Back / Forward".into()),
-                            ],
-                        )
-                        .into_any_element(),
-                    Page::Lighting => {
-                        let mut rows = vec![
-                            (
-                                "DPI Indicator LED".into(),
-                                if device.settings.dpi_led_enabled {
-                                    "Enabled".into()
-                                } else {
-                                    "Off".into()
-                                },
-                            ),
-                            (
-                                "Indicator Mode".into(),
-                                match device.settings.dpi_led_mode {
-                                    1 => "Steady On".into(),
-                                    2 => "Breathing".into(),
-                                    _ => "Custom".into(),
-                                },
-                            ),
-                        ];
-                        for (i, st) in device
-                            .settings
-                            .dpi_stages
-                            .iter()
-                            .take(device.settings.active_stage_count())
-                            .enumerate()
-                        {
-                            let (r, g, b) = st.color;
-                            rows.push((
-                                format!("Stage {} ({} DPI)", i + 1, st.x),
-                                format!("#{r:02X}{g:02X}{b:02X}"),
-                            ));
-                        }
-                        self.info_page(
-                            "Lighting & DPI Indicator",
-                            "Live indicator LED settings read directly from mouse EEPROM.",
-                            rows,
-                        )
-                        .into_any_element()
-                    }
-                    Page::Firmware => {
-                        let cid_mid = device
-                            .cid_mid
-                            .map(|(c, m)| format!("CID {c}, MID {m}"))
-                            .unwrap_or_else(|| "Unknown".into());
-                        let dongle = device
-                            .dongle_firmware
-                            .clone()
-                            .unwrap_or_else(|| "N/A (Wired)".into());
-                        self.info_page(
-                            "Hardware & Firmware Identity",
-                            "Live metadata queried over HID from your connected mouse & receiver.",
-                            vec![
-                                ("Detected Model".into(), device.name.clone()),
-                                ("Sensor".into(), device.sensor.label().into()),
-                                ("Mouse Firmware".into(), device.firmware.clone()),
-                                ("Receiver Firmware".into(), dongle),
-                                ("Connection".into(), device.connection.label().into()),
-                                ("Protocol".into(), device.protocol.into()),
-                                (
-                                    "USB VID / PID".into(),
-                                    format!("{:04X} : {:04X}", device.vendor_id, device.product_id),
-                                ),
-                                ("CID / MID".into(), cid_mid),
-                                ("Unique ID / Serial".into(), device.serial.clone()),
-                            ],
-                        )
-                        .into_any_element()
-                    }
-                    Page::Settings => unreachable!(),
-                },
+        // The studio and device-info views need a device; fall back gracefully
+        // when hardware disappears or demo mode ends.
+        if snap.selected.is_none() {
+            if self.screen == Screen::Studio {
+                self.screen = Screen::Devices;
             }
+            if self.settings_return == Screen::Studio {
+                self.settings_return = Screen::Devices;
+            }
+            if self.settings_tab == SettingsTab::DeviceInfo {
+                self.settings_tab = SettingsTab::General;
+            }
+        }
+
+        let (header, body): (AnyElement, AnyElement) = match (self.screen, snap.selected.clone()) {
+            (Screen::Studio, Some(dev)) => {
+                let header = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .child(self.studio_toolbar(&snap, &dev, cx))
+                    .child(self.studio_tabs(&dev, cx))
+                    .into_any_element();
+                let body = match self.studio_tab {
+                    StudioTab::Overview => self.overview(&dev, cx),
+                    StudioTab::Performance => self.performance(&dev, cx),
+                    StudioTab::LightingButtons => self.lighting_buttons(&dev, cx),
+                };
+                (header, body)
+            }
+            (Screen::Settings, _) => (
+                self.settings_toolbar(&snap, cx).into_any_element(),
+                self.settings_screen(&snap, cx),
+            ),
+            _ => (
+                self.devices_toolbar(&snap, cx).into_any_element(),
+                self.devices_screen(&snap, cx),
+            ),
         };
+
+        let banner = self.update_banner(&snap, cx);
 
         div()
             .size_full()
-            .bg(BG)
+            .bg(CANVAS)
+            .text_color(TEXT)
             .flex()
             .flex_col()
-            .child(self.titlebar(window, cx))
+            .child(self.titlebar(&snap, window, cx))
+            .child(header)
             .child(
                 div()
+                    .id("content-scroll")
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .flex()
-                    .child(self.sidebar(cx))
+                    .overflow_y_scroll()
                     .child(
                         div()
-                            .flex_1()
-                            .h_full()
-                            .overflow_hidden()
-                            .p(px(26.0))
-                            .child(
-                                div()
-                                    .max_w(px(980.0))
-                                    .mx_auto()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .child(self.header(cx))
-                                            .child(self.update_banner(cx))
-                                            .child(self.status_toast(cx))
-                                            .child(content),
-                                    ),
-                            ),
+                            .w_full()
+                            .max_w(px(1120.0))
+                            .mx_auto()
+                            .px(px(28.0))
+                            .pt(px(22.0))
+                            .pb(px(28.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.0))
+                            .when_some(banner, |d, b| d.child(b))
+                            .child(body),
                     ),
             )
+            .child(self.status_bar(&snap))
     }
 }
 
@@ -3298,7 +3184,11 @@ fn run_cli_probe() {
         println!("VID:PID:     {:04X}:{:04X}", s.vendor_id, s.product_id);
         println!("CID/MID:     {:?}", s.cid_mid);
         println!("Sensor:      {}", s.sensor.label());
-        println!("Connection:  {} (online={})", s.connection.label(), s.online);
+        println!(
+            "Connection:  {} (online={})",
+            s.connection.label(),
+            s.online
+        );
         println!(
             "Battery:     {:?}% (charging={}, voltage={:?} mV)",
             s.battery, s.charging, s.voltage_mv

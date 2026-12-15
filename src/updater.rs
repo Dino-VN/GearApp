@@ -100,13 +100,21 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     }
 }
 
+fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
+        .build()
+        .new_agent()
+}
+
 /// Query GitHub Releases API for the latest GearApp release.
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(12)))
-        .build()
-        .new_agent();
+    let agent = build_http_agent(12);
 
     let mut resp = match agent
         .get(&url)
@@ -171,10 +179,7 @@ pub fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
     fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("Failed creating update staging dir: {e}"))?;
 
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(120)))
-        .build()
-        .new_agent();
+    let agent = build_http_agent(120);
 
     let mut resp = agent
         .get(download_url)
