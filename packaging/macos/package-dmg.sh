@@ -92,15 +92,26 @@ EOF
 #   2) Local "GearApp Self-Signed" identity in Keychain (created via setup-self-signed-cert.sh)
 #   3) Ad-hoc fallback with explicit bundle identifier
 SIGN_IDENTITY="${GEARAPP_CODESIGN_IDENTITY:-}"
+SIGN_KEYCHAIN="${GEARAPP_CODESIGN_KEYCHAIN:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
-  if security find-identity -p codesigning 2>/dev/null | grep -q '"GearApp Self-Signed"'; then
-    SIGN_IDENTITY="GearApp Self-Signed"
+  if [ -n "$SIGN_KEYCHAIN" ]; then
+    SIGN_IDENTITY="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | awk '/"GearApp Self-Signed"/ {print $2; exit}')"
+    if [ -z "$SIGN_IDENTITY" ]; then
+      SIGN_IDENTITY="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | awk '/^[[:space:]]*1\)/ {print $2; exit}')"
+    fi
   else
+    SIGN_IDENTITY="$(security find-identity -p codesigning 2>/dev/null | awk '/"GearApp Self-Signed"/ {print $2; exit}')"
+  fi
+  if [ -z "$SIGN_IDENTITY" ]; then
     SIGN_IDENTITY="-"
   fi
 fi
 echo "Signing GearApp.app with identity: $SIGN_IDENTITY"
-codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.dino.gearapp" "$APP_DIR"
+CODESIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY" --identifier "com.dino.gearapp")
+if [ -n "$SIGN_KEYCHAIN" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+  CODESIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+fi
+codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
 
 # 1. Auto-update tar.gz archive containing the binary.
 tar -C "$APP_DIR/Contents/MacOS" -czf "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" gearapp

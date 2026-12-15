@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
 # Creates a stable self-signed macOS Code Signing certificate ("GearApp Self-Signed")
-# in the current user's login keychain so macOS TCC (Input Monitoring) and
-# Notification Center recognize GearApp as one consistent app across updates.
+# in the target keychain (default: login.keychain-db) so macOS TCC (Input Monitoring)
+# and Notification Center recognize GearApp as one consistent app across updates.
+#
+# Usage:
+#   setup-self-signed-cert.sh [cert_name] [keychain_path] [keychain_password]
 set -euo pipefail
 
 CERT_NAME="${1:-GearApp Self-Signed}"
-KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+KEYCHAIN="${2:-$HOME/Library/Keychains/login.keychain-db}"
+KEYCHAIN_PASSWORD="${3:-}"
+
+if [ -n "$KEYCHAIN_PASSWORD" ]; then
+  if [ ! -f "$KEYCHAIN" ]; then
+    security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+  fi
+  security set-keychain-settings -lut 21600 "$KEYCHAIN"
+  security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+  security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+fi
 
 if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "\"$CERT_NAME\""; then
   echo "Certificate '$CERT_NAME' already exists in $KEYCHAIN."
@@ -42,5 +55,8 @@ openssl pkcs12 -export -legacy \
   -out "$TMP/cert.p12" -passout pass:gearapp-local 2>/dev/null
 
 security import "$TMP/cert.p12" -k "$KEYCHAIN" -P "gearapp-local" -T /usr/bin/codesign -A >/dev/null
+if [ -n "$KEYCHAIN_PASSWORD" ]; then
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+fi
 echo "Installed '$CERT_NAME' into $KEYCHAIN."
 security find-identity -p codesigning "$KEYCHAIN"

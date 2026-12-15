@@ -40,9 +40,9 @@ foreach ($f in $Files) {
   if (Test-Path $f) {
     Write-Host "Signing $f with $($cert.Subject) ($($cert.Thumbprint))..."
     $res = Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256
-    if ($res.Status -eq "UnknownError") {
-      throw "Authenticode signing failed for $f: $($res.StatusMessage)"
+    if (-not $res.SignerCertificate) {
+      throw "Authenticode signing failed for ${f}: $($res.StatusMessage)"
     }
-    Write-Host "  Status: $($res.Status)"
+    Write-Host "  Signed by: $($res.SignerCertificate.Subject) (Status: $($res.Status))"
   }
 }
