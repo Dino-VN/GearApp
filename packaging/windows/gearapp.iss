@@ -3,7 +3,7 @@
 ; can safely replace gearapp.exe without requiring UAC elevation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.0.2"
+  #define MyAppVersion "0.0.3"
 #endif
 
 [Setup]
@@ -41,8 +41,8 @@ Name: "startup"; Description: "Launch GearApp automatically at Windows startup (
 Source: "..\..\target\release\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\GearApp"; Filename: "{app}\gearapp.exe"
-Name: "{autodesktop}\GearApp"; Filename: "{app}\gearapp.exe"; Tasks: desktopicon
+Name: "{autoprograms}\GearApp"; Filename: "{app}\gearapp.exe"; AppUserModelID: "com.dino.gearapp"
+Name: "{autodesktop}\GearApp"; Filename: "{app}\gearapp.exe"; Tasks: desktopicon; AppUserModelID: "com.dino.gearapp"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GearApp"; ValueData: """{app}\gearapp.exe"" --background"; Flags: uninsdeletevalue; Tasks: startup

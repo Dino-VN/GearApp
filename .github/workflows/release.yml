@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.0.2)"
+        description: "Release tag (e.g. v0.0.3)"
         required: true
-        default: "v0.0.2"
+        default: "v0.0.3"
 
 permissions:
   contents: write
@@ -39,7 +39,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.target }}
+          shared-key: macos-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Resolve version
         id: ver
@@ -55,7 +56,22 @@ jobs:
 
       - name: Package macOS .app, .dmg installer, and auto-update .tar.gz
         shell: bash
+        env:
+          GEARAPP_MACOS_P12_BASE64: ${{ secrets.GEARAPP_MACOS_P12_BASE64 }}
+          GEARAPP_MACOS_P12_PASSWORD: ${{ secrets.GEARAPP_MACOS_P12_PASSWORD }}
         run: |
+          if [ -n "$GEARAPP_MACOS_P12_BASE64" ]; then
+            KEYCHAIN="$RUNNER_TEMP/gearapp-signing.keychain-db"
+            security create-keychain -p "ci-temp" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "ci-temp" "$KEYCHAIN"
+            echo "$GEARAPP_MACOS_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "${GEARAPP_MACOS_P12_PASSWORD:-}" -T /usr/bin/codesign -A
+            security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "ci-temp" "$KEYCHAIN"
+          else
+            bash packaging/macos/setup-self-signed-cert.sh "GearApp Self-Signed"
+          fi
           chmod +x packaging/macos/package-dmg.sh
           packaging/macos/package-dmg.sh \
             "target/${{ matrix.target }}/release/gearapp" \
@@ -82,7 +98,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x64
+          shared-key: windows-x64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Resolve version
         id: ver
@@ -96,14 +113,21 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package portable zip for auto-updater
+      - name: Self-sign gearapp.exe and package portable zip for auto-updater
         shell: pwsh
+        env:
+          GEARAPP_WIN_PFX_BASE64: ${{ secrets.GEARAPP_WIN_PFX_BASE64 }}
+          GEARAPP_WIN_PFX_PASSWORD: ${{ secrets.GEARAPP_WIN_PFX_PASSWORD }}
         run: |
+          & packaging\windows\sign-windows.ps1 -Files @("target\release\gearapp.exe")
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path target/release/gearapp.exe -DestinationPath dist/GearApp-windows-x64.zip -Force
 
-      - name: Build Windows Installer (Inno Setup)
+      - name: Build & sign Windows Installer (Inno Setup)
         shell: pwsh
+        env:
+          GEARAPP_WIN_PFX_BASE64: ${{ secrets.GEARAPP_WIN_PFX_BASE64 }}
+          GEARAPP_WIN_PFX_PASSWORD: ${{ secrets.GEARAPP_WIN_PFX_PASSWORD }}
         run: |
           $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
           if (-not $iscc) {
@@ -118,6 +142,7 @@ jobs:
             $isccPath = $iscc.Source
           }
           & $isccPath "/DMyAppVersion=${{ steps.ver.outputs.version }}" "packaging\windows\gearapp.iss"
+          & packaging\windows\sign-windows.ps1 -Files @("dist\GearApp-${{ steps.ver.outputs.version }}-windows-x64-setup.exe")
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4

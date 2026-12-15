@@ -85,8 +85,22 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc sign so macOS Gatekeeper / Input Monitoring recognizes a stable bundle identity.
-codesign --force --deep --sign - "$APP_DIR" || true
+# Sign GearApp.app with a stable self-signed Code Signing identity so macOS
+# preserves Input Monitoring & Notification Center permissions across rebuilds.
+# Priority:
+#   1) Explicit GEARAPP_CODESIGN_IDENTITY env var
+#   2) Local "GearApp Self-Signed" identity in Keychain (created via setup-self-signed-cert.sh)
+#   3) Ad-hoc fallback with explicit bundle identifier
+SIGN_IDENTITY="${GEARAPP_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  if security find-identity -p codesigning 2>/dev/null | grep -q '"GearApp Self-Signed"'; then
+    SIGN_IDENTITY="GearApp Self-Signed"
+  else
+    SIGN_IDENTITY="-"
+  fi
+fi
+echo "Signing GearApp.app with identity: $SIGN_IDENTITY"
+codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.dino.gearapp" "$APP_DIR"
 
 # 1. Auto-update tar.gz archive containing the binary.
 tar -C "$APP_DIR/Contents/MacOS" -czf "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" gearapp
