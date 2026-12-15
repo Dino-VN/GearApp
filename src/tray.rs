@@ -40,15 +40,17 @@ impl GearTray {
 
         let icon = build_tray_icon()?;
 
-        let mut builder = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("GearApp · ATK Control Center")
-            .with_icon(icon);
+            .with_tooltip("GearApp · ATK Control Center");
 
         #[cfg(target_os = "macos")]
-        {
-            builder = builder.with_menu_on_left_click(true);
-        }
+        let builder = builder
+            .with_icon_templated(icon)
+            .with_menu_on_left_click(true);
+
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
 
         let tray = builder
             .build()
@@ -108,10 +110,22 @@ impl GearTray {
     }
 }
 
-/// Embed the 32x32 RGBA raster of GearApp's DPI Precision Dial icon (A3).
+/// Embed GearApp's DPI Precision Dial tray icon:
+/// - macOS: 44x44 (@2x = 22pt) crisp monochrome transparent template glyph (auto-tints white/black)
+/// - Windows/other: 32x32 full-color transparent RGBA icon
 fn build_tray_icon() -> Result<Icon, String> {
-    const SIZE: u32 = 32;
-    const TRAY_RGBA: &[u8] = include_bytes!("../assets/icons/tray-32.rgba");
-    Icon::from_rgba(TRAY_RGBA.to_vec(), SIZE, SIZE)
-        .map_err(|e| format!("Failed building tray icon: {e}"))
+    #[cfg(target_os = "macos")]
+    {
+        const SIZE: u32 = 44;
+        const TRAY_RGBA: &[u8] = include_bytes!("../assets/icons/tray-macos-44.rgba");
+        Icon::from_rgba(TRAY_RGBA.to_vec(), SIZE, SIZE)
+            .map_err(|e| format!("Failed building macOS menu bar icon: {e}"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        const SIZE: u32 = 32;
+        const TRAY_RGBA: &[u8] = include_bytes!("../assets/icons/tray-32.rgba");
+        Icon::from_rgba(TRAY_RGBA.to_vec(), SIZE, SIZE)
+            .map_err(|e| format!("Failed building tray icon: {e}"))
+    }
 }

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bezel" x1="330" y1="290" x2="694" y2="734" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F4F7FB"/>
+      <stop offset="0.35" stop-color="#A6AFBE"/>
+      <stop offset="0.6" stop-color="#4A5160"/>
+      <stop offset="0.85" stop-color="#B0B8C5"/>
+      <stop offset="1" stop-color="#606878"/>
+    </linearGradient>
+    <radialGradient id="face" cx="470" cy="440" r="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3E4554"/>
+      <stop offset="0.6" stop-color="#1E232D"/>
+      <stop offset="1" stop-color="#101217"/>
+    </radialGradient>
+    <linearGradient id="faceSheen" x1="0" y1="312" x2="0" y2="712" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="dish" cx="512" cy="512" r="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0B0C0F"/>
+      <stop offset="0.85" stop-color="#171A21"/>
+      <stop offset="1" stop-color="#2D3340"/>
+    </radialGradient>
+    <filter id="dotGlow" x="-300%" y="-300%" width="700%" height="700%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+
+  <!-- Knob -->
+  <circle cx="512" cy="512" r="222" fill="url(#bezel)"/>
+  <circle cx="512" cy="512" r="202" fill="url(#face)"/>
+  <circle cx="512" cy="512" r="210" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="10" stroke-dasharray="3 7.996"/>
+  <circle cx="512" cy="512" r="202" fill="url(#faceSheen)"/>
+  <circle cx="512" cy="512" r="120" fill="url(#dish)"/>
+  <circle cx="512" cy="512" r="120" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2.5"/>
+
+  <!-- Pointer (aimed at 324°) -->
+  <g transform="rotate(-36 512 512)">
+    <rect x="626" y="502" width="58" height="20" rx="10" fill="#3B8BFF" filter="url(#dotGlow)"/>
+    <rect x="626" y="502" width="58" height="20" rx="10" fill="#88BAFF"/>
+  </g>
+</svg>

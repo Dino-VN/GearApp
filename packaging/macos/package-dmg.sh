@@ -13,14 +13,42 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ICON_BUNDLE="$REPO_ROOT/assets/icons/GearApp.icon"
 ICON_ICNS="$REPO_ROOT/assets/icons/GearApp.icns"
+ICON_CAR="$REPO_ROOT/assets/icons/Assets.car"
 
 APP_DIR="$STAGE_DIR/GearApp.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/gearapp"
 chmod +x "$APP_DIR/Contents/MacOS/gearapp"
-if [ -f "$ICON_ICNS" ]; then
+
+# Prefer compiling GearApp.icon with Xcode actool for macOS 26 Tahoe Liquid Glass & Tinted icons;
+# fall back to the precompiled Assets.car + transparent GearApp.icns checked into assets/icons/.
+if [ -d "$ICON_BUNDLE" ] && command -v xcrun >/dev/null 2>&1 && xcrun --find actool >/dev/null 2>&1; then
+  ACTOOL_OUT="$STAGE_DIR/actool"
+  mkdir -p "$ACTOOL_OUT"
+  if xcrun actool "$ICON_BUNDLE" \
+      --compile "$ACTOOL_OUT" \
+      --output-format human-readable-text \
+      --notices --warnings --errors \
+      --output-partial-info-plist "$ACTOOL_OUT/icon-info.plist" \
+      --app-icon GearApp \
+      --include-all-app-icons \
+      --enable-on-demand-resources NO \
+      --development-region en \
+      --target-device mac \
+      --minimum-deployment-target 12.0 \
+      --platform macosx >/dev/null 2>&1; then
+    [ -f "$ACTOOL_OUT/Assets.car" ] && cp "$ACTOOL_OUT/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
+    [ -f "$ACTOOL_OUT/GearApp.icns" ] && cp "$ACTOOL_OUT/GearApp.icns" "$APP_DIR/Contents/Resources/GearApp.icns"
+  fi
+fi
+
+if [ ! -f "$APP_DIR/Contents/Resources/Assets.car" ] && [ -f "$ICON_CAR" ]; then
+  cp "$ICON_CAR" "$APP_DIR/Contents/Resources/Assets.car"
+fi
+if [ ! -f "$APP_DIR/Contents/Resources/GearApp.icns" ] && [ -f "$ICON_ICNS" ]; then
   cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/GearApp.icns"
 fi
 
@@ -42,6 +70,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <key>CFBundleExecutable</key>
     <string>gearapp</string>
     <key>CFBundleIconFile</key>
+    <string>GearApp</string>
+    <key>CFBundleIconName</key>
     <string>GearApp</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>

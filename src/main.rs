@@ -24,8 +24,8 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
     FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Rgba, SharedString, Size, SystemNotification, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, point, prelude::*,
-    pulsating_between, px, rgb, size,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
+    WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb, size,
 };
 
 actions!(
@@ -78,6 +78,13 @@ enum UpdaterMsg {
 struct CoreGlobal(Entity<GearCore>);
 impl Global for CoreGlobal {}
 
+#[derive(Default)]
+struct HudStateGlobal {
+    window: Option<WindowHandle<HudToastView>>,
+    seq: u64,
+}
+impl Global for HudStateGlobal {}
+
 pub struct GearCore {
     worker: HidWorker,
     tray: Option<GearTray>,
@@ -94,6 +101,10 @@ pub struct GearCore {
     updater_rx: Receiver<UpdaterMsg>,
     last_battery_alert: HashMap<String, u8>,
     last_charging_state: HashMap<String, (bool, Option<u8>)>,
+    last_known_dpi: HashMap<String, (usize, u32)>,
+    suppress_dpi_notify_until: HashMap<String, Instant>,
+    last_dpi_notify_tag: Option<String>,
+    notify_seq: u64,
     force_quit: bool,
 }
 
@@ -134,6 +145,10 @@ impl GearCore {
             updater_rx,
             last_battery_alert: HashMap::new(),
             last_charging_state: HashMap::new(),
+            last_known_dpi: HashMap::new(),
+            suppress_dpi_notify_until: HashMap::new(),
+            last_dpi_notify_tag: None,
+            notify_seq: 0,
             force_quit: false,
         };
         if core.demo_mode {
@@ -175,6 +190,29 @@ impl GearCore {
                 } => {
                     self.scanning = scanning;
                     let had_real = !self.real_devices.is_empty();
+                    let now = Instant::now();
+                    let mut hardware_dpi_events: Vec<(String, usize, u32, Rgba)> = Vec::new();
+                    for dev in &devices {
+                        let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
+                        if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
+                            let suppressed = self
+                                .suppress_dpi_notify_until
+                                .get(&dev.id)
+                                .is_some_and(|&until| now < until);
+                            if dev.online && !suppressed && cur != prev {
+                                hardware_dpi_events.push((
+                                    display_name(dev),
+                                    cur.0,
+                                    cur.1,
+                                    stage_led(dev),
+                                ));
+                            }
+                        }
+                        if dev.online {
+                            self.last_known_dpi.insert(dev.id.clone(), cur);
+                        }
+                    }
+
                     self.real_devices = devices;
                     self.blocked_devices = blocked;
                     if !self.real_devices.is_empty() {
@@ -188,6 +226,9 @@ impl GearCore {
                             self.selected_device_id =
                                 self.real_devices.first().map(|d| d.id.clone());
                         }
+                    }
+                    for (name, stage_index, dpi, dot_color) in hardware_dpi_events {
+                        self.notify_hardware_dpi(&name, stage_index, dpi, dot_color, cx);
                     }
                     self.check_all_device_notifications(cx);
                     self.refresh_tray_tooltip();
@@ -207,13 +248,27 @@ impl GearCore {
                         format!("{source}: Stage {} · {} DPI", stage_index + 1, fmt_num(dpi)),
                         false,
                     ));
-                    if self.settings.dpi_change_alert && from_mouse_button {
-                        cx.show_system_notification(SystemNotification {
-                            tag: format!("gearapp-dpi-{device_name}").into(),
-                            title: format!("{device_name} · {} DPI", fmt_num(dpi)).into(),
-                            body: format!("Stage {} active ({source})", stage_index + 1).into(),
-                            actions: Vec::new(),
-                        });
+                    if from_mouse_button {
+                        let dot_color = self
+                            .real_devices
+                            .iter()
+                            .find(|d| d.name == device_name)
+                            .map(|d| {
+                                self.last_known_dpi
+                                    .insert(d.id.clone(), (stage_index, dpi));
+                                d.settings
+                                    .dpi_stages
+                                    .get(stage_index)
+                                    .map(|s| stage_rgb(s.color))
+                                    .unwrap_or(ACCENT)
+                            })
+                            .unwrap_or(ACCENT);
+                        let clean_name = if device_name.starts_with("ATK ") {
+                            device_name
+                        } else {
+                            format!("ATK {device_name}")
+                        };
+                        self.notify_hardware_dpi(&clean_name, stage_index, dpi, dot_color, cx);
                     }
                     self.refresh_tray_tooltip();
                 }
@@ -504,14 +559,65 @@ impl GearCore {
         cx.notify();
     }
 
+    fn notify_hardware_dpi(
+        &mut self,
+        device_name: &str,
+        stage_index: usize,
+        dpi: u32,
+        dot_color: Rgba,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.dpi_change_alert {
+            return;
+        }
+        let title = format!("{} DPI", fmt_num(dpi));
+        let subtitle = format!("Stage {} · {device_name}", stage_index + 1);
+        show_floating_hud(title.clone(), subtitle, dot_color, cx);
+
+        if let Some(prev_tag) = self.last_dpi_notify_tag.take() {
+            cx.dismiss_system_notification(&prev_tag).detach();
+        }
+        self.notify_seq = self.notify_seq.wrapping_add(1);
+        let tag = format!("gearapp-dpi-{}", self.notify_seq);
+        self.last_dpi_notify_tag = Some(tag.clone());
+        cx.show_system_notification(SystemNotification {
+            tag: tag.into(),
+            title: format!("{device_name} · {title}").into(),
+            body: format!("Stage {} active", stage_index + 1).into(),
+            actions: Vec::new(),
+        });
+    }
+
+    fn send_test_dpi_notification(&mut self, cx: &mut Context<Self>) {
+        let (name, stage_idx, dpi, dot_color) = self
+            .selected_device()
+            .map(|d| {
+                (
+                    display_name(d),
+                    d.settings.active_dpi_index,
+                    d.settings.active_dpi(),
+                    stage_led(d),
+                )
+            })
+            .unwrap_or_else(|| ("ATK X1 Ultra Max 2.0".to_string(), 1, 800, POSITIVE));
+        let prev = self.settings.dpi_change_alert;
+        self.settings.dpi_change_alert = true;
+        self.notify_hardware_dpi(&name, stage_idx, dpi, dot_color, cx);
+        self.settings.dpi_change_alert = prev;
+    }
+
     fn apply_optimistic(&mut self, cmd: &DeviceCommand) {
         match cmd {
             DeviceCommand::SetActiveDpiStage {
                 device_id,
                 stage_index,
             } => {
+                self.suppress_dpi_notify_until
+                    .insert(device_id.clone(), Instant::now() + Duration::from_secs(2));
                 if let Some(d) = self.real_devices.iter_mut().find(|d| &d.id == device_id) {
                     d.settings.active_dpi_index = *stage_index;
+                    self.last_known_dpi
+                        .insert(d.id.clone(), (*stage_index, d.settings.active_dpi()));
                 }
             }
             DeviceCommand::SetStageDpi {
@@ -519,11 +625,17 @@ impl GearCore {
                 stage_index,
                 dpi,
             } => {
+                self.suppress_dpi_notify_until
+                    .insert(device_id.clone(), Instant::now() + Duration::from_secs(2));
                 if let Some(d) = self.real_devices.iter_mut().find(|d| &d.id == device_id) {
                     if let Some(s) = d.settings.dpi_stages.get_mut(*stage_index) {
                         s.x = *dpi;
                         s.y = *dpi;
                     }
+                    self.last_known_dpi.insert(
+                        d.id.clone(),
+                        (d.settings.active_dpi_index, d.settings.active_dpi()),
+                    );
                 }
             }
             DeviceCommand::SetPollingRate { device_id, hz } => {
@@ -532,6 +644,8 @@ impl GearCore {
                 }
             }
             DeviceCommand::SetProfile { device_id, profile } => {
+                self.suppress_dpi_notify_until
+                    .insert(device_id.clone(), Instant::now() + Duration::from_secs(2));
                 if let Some(d) = self.real_devices.iter_mut().find(|d| &d.id == device_id) {
                     d.settings.profile_index = *profile;
                 }
@@ -585,25 +699,18 @@ impl GearCore {
         }
     }
 
-    fn apply_demo_command(&mut self, cmd: DeviceCommand, cx: &mut Context<Self>) {
+    fn apply_demo_command(&mut self, cmd: DeviceCommand, _cx: &mut Context<Self>) {
         if matches!(cmd, DeviceCommand::RescanAll) {
             self.scanning = true;
             self.worker.send(DeviceCommand::RescanAll);
             return;
         }
-        let dpi_alert = self.settings.dpi_change_alert;
-        let mut notify_dpi: Option<(String, usize, u32)> = None;
 
         if let Some(d) = self.selected_demo_mut() {
             match cmd {
                 DeviceCommand::SetActiveDpiStage { stage_index, .. } => {
                     let max = d.settings.active_stage_count();
                     d.settings.active_dpi_index = stage_index.min(max - 1);
-                    notify_dpi = Some((
-                        d.name.clone(),
-                        d.settings.active_dpi_index,
-                        d.settings.active_dpi(),
-                    ));
                 }
                 DeviceCommand::SetStageDpi {
                     stage_index, dpi, ..
@@ -613,7 +720,6 @@ impl GearCore {
                         s.x = clamped;
                         s.y = clamped;
                     }
-                    notify_dpi = Some((d.name.clone(), stage_index, clamped));
                 }
                 DeviceCommand::SetPollingRate { hz, .. } => d.settings.polling_rate_hz = hz,
                 DeviceCommand::SetProfile { profile, .. } => {
@@ -637,17 +743,6 @@ impl GearCore {
                     d.settings.dpi_led_mode = mode;
                 }
                 DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll => {}
-            }
-        }
-
-        if let Some((name, stage, dpi)) = notify_dpi {
-            if dpi_alert {
-                cx.show_system_notification(SystemNotification {
-                    tag: format!("gearapp-dpi-{name}").into(),
-                    title: format!("{name} · {} DPI", fmt_num(dpi)).into(),
-                    body: format!("Stage {} active", stage + 1).into(),
-                    actions: Vec::new(),
-                });
             }
         }
     }
@@ -797,6 +892,7 @@ impl GearAppView {
         cx.observe(&core, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        #[allow(unused_mut)]
         let (mut screen, mut studio_tab, mut settings_return) =
             (Screen::Devices, StudioTab::Overview, Screen::Devices);
         #[cfg(debug_assertions)]
@@ -2942,7 +3038,23 @@ impl GearAppView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(section_heading("Notifications"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_heading("Notifications"))
+                    .child(
+                        button("set-test-notify", "Test", ButtonKind::Ghost)
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.core.update(cx, |core, cx| {
+                                    core.send_test_dpi_notification(cx);
+                                });
+                            })),
+                    ),
+            )
             .child(
                 panel()
                     .overflow_hidden()
@@ -3203,13 +3315,159 @@ impl Render for GearAppView {
     }
 }
 
-fn open_or_focus_main_window(cx: &mut App) {
-    if let Some(handle) = cx.windows().into_iter().next() {
-        let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
-            cx.activate(true);
+struct HudToastView {
+    title: String,
+    subtitle: String,
+    dot_color: Rgba,
+    seq: u64,
+}
+
+impl Render for HudToastView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let dot = self.dot_color;
+        let title = self.title.clone();
+        let subtitle = self.subtitle.clone();
+        div()
+            .size_full()
+            .p(px(6.0))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(14.0))
+                    .bg(CHROME.alpha(0.96))
+                    .border_1()
+                    .border_color(HAIRLINE_STRONG)
+                    .shadow(elevation())
+                    .px(px(16.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .size(px(10.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(dot)
+                            .shadow(vec![glow(dot, 0.85, 8.0, 1.0)]),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                label(title, 15.0, TEXT)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(label(subtitle, 11.5, TEXT_2).truncate()),
+                    )
+                    .with_animation(
+                        ("hud-toast-in", self.seq as usize),
+                        Animation::new(Duration::from_millis(180))
+                            .with_easing(|t| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)),
+                        |el, t| el.opacity(t).top(px((1.0 - t) * -8.0)),
+                    ),
+            )
+    }
+}
+
+fn show_floating_hud(title: String, subtitle: String, dot_color: Rgba, cx: &mut App) {
+    let seq = {
+        let hud = cx.global_mut::<HudStateGlobal>();
+        hud.seq = hud.seq.wrapping_add(1);
+        hud.seq
+    };
+
+    if let Some(existing) = cx.global::<HudStateGlobal>().window {
+        let updated = existing.update(cx, |view, _, cx| {
+            view.title = title.clone();
+            view.subtitle = subtitle.clone();
+            view.dot_color = dot_color;
+            view.seq = seq;
+            cx.notify();
         });
-        return;
+        if updated.is_ok() {
+            schedule_hud_dismiss(seq, cx);
+            return;
+        }
+    }
+
+    let hud_w = px(280.0);
+    let hud_h = px(68.0);
+    let display_bounds = cx
+        .primary_display()
+        .map(|d| d.visible_bounds())
+        .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))));
+    let origin = point(
+        display_bounds.origin.x + display_bounds.size.width - hud_w - px(18.0),
+        display_bounds.origin.y + px(18.0),
+    );
+    let bounds = Bounds::new(origin, size(hud_w, hud_h));
+
+    let task = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: false,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        move |_, cx| {
+            cx.new(|_| HudToastView {
+                title,
+                subtitle,
+                dot_color,
+                seq,
+            })
+        },
+    );
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = task.await {
+            let _ = cx.update(|cx| {
+                cx.global_mut::<HudStateGlobal>().window = Some(handle);
+                schedule_hud_dismiss(seq, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+fn schedule_hud_dismiss(seq: u64, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(1900))
+            .await;
+        let _ = cx.update(|cx| {
+            let should_close = cx.global::<HudStateGlobal>().seq == seq;
+            if should_close {
+                if let Some(handle) = cx.global_mut::<HudStateGlobal>().window.take() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+fn open_or_focus_main_window(cx: &mut App) {
+    for handle in cx.windows() {
+        if let Some(main_win) = handle.downcast::<GearAppView>() {
+            let _ = main_win.update(cx, |_, window, cx| {
+                window.activate_window();
+                cx.activate(true);
+            });
+            return;
+        }
     }
 
     let core = cx.global::<CoreGlobal>().0.clone();
@@ -3340,6 +3598,8 @@ fn main() {
 
     app.run(move |cx: &mut App| {
         cx.set_app_identity("com.dino.gearapp", "GearApp");
+        cx.set_global(HudStateGlobal::default());
+        cx.on_system_notification_response(|_, _| {});
 
         let core = cx.new(GearCore::new);
         cx.set_global(CoreGlobal(core));
@@ -3386,9 +3646,13 @@ fn main() {
         ]);
 
         cx.on_window_closed(|cx, _| {
+            let has_main = cx
+                .windows()
+                .into_iter()
+                .any(|w| w.downcast::<GearAppView>().is_some());
             let core = cx.global::<CoreGlobal>().0.read(cx);
             let should_quit = core.force_quit || !core.settings.run_in_background;
-            if should_quit && cx.windows().is_empty() {
+            if should_quit && !has_main {
                 cx.quit();
             }
         })
