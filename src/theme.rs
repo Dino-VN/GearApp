@@ -9,9 +9,21 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, Rgba,
-    SharedString, SpringAnimation, SpringConfig, Stateful, div, ease_out_quint, prelude::*,
-    pulsating_between, px, relative, svg,
+    SharedString, SpringAnimation, SpringConfig, Stateful, div, prelude::*, pulsating_between, px,
+    relative, svg,
 };
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NavDir {
+    Forward,
+    Back,
+    Up,
+}
 
 const fn color(r: u8, g: u8, b: u8) -> Rgba {
     Rgba {
@@ -51,12 +63,6 @@ pub const CRITICAL: Rgba = color(0xff, 0x5c, 0x62);
 
 const BLACK: Rgba = color(0, 0, 0);
 const WHITE: Rgba = color(0xff, 0xff, 0xff);
-const TRANSPARENT: Rgba = Rgba {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 0.0,
-};
 
 /// Consistent thousands-grouped formatting for all DPI / polling values (`800`, `1,600`, `42,000`).
 pub fn fmt_num(n: u32) -> String {
@@ -258,7 +264,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
         .items_center()
         .with_spring(
             id,
-            SpringAnimation::new(SpringConfig::new(520.0, 34.0, 1.0)).to(target),
+            SpringAnimation::new(SpringConfig::new(420.0, 30.0, 1.0)).to(target),
             move |el, phase| {
                 let track = phase.interpolate_clamped(off_track, on_track);
                 let thumb = phase.interpolate_clamped(off_thumb, on_thumb);
@@ -279,21 +285,66 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// Recessed segmented control track (`outer_radius = 9px`, `inset = 3px`).
-pub fn segmented() -> Div {
+/// Recessed segmented control with a physics-spring sliding pill indicator
+/// behind `count` equal-width segments.
+pub fn segmented_spring(
+    id: impl Into<ElementId>,
+    active_index: Option<usize>,
+    count: usize,
+    items: Vec<AnyElement>,
+) -> Div {
+    let count_f = count.max(1) as f32;
+    let inner = div()
+        .relative()
+        .w_full()
+        .h(px(28.0))
+        .when_some(active_index, |container, idx| {
+            let clamped = (idx.min(count.saturating_sub(1))) as f32;
+            container.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(relative(1.0 / count_f))
+                    .rounded(px(6.0))
+                    .bg(SELECTED_PILL)
+                    .border_1()
+                    .border_color(HAIRLINE_STRONG)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into())
+                            .blur_radius(px(2.0)),
+                    ])
+                    .with_spring(
+                        id,
+                        SpringAnimation::new(SpringConfig::new(380.0, 30.0, 1.0)).to(clamped),
+                        move |pill, pos| {
+                            let safe_pos = pos.clamp(-0.08, count_f - 0.92);
+                            pill.left(relative(safe_pos / count_f))
+                        },
+                    ),
+            )
+        })
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .children(items),
+        );
+
     div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
         .p(px(3.0))
         .rounded(px(9.0))
         .bg(WELL)
         .border_1()
         .border_color(HAIRLINE)
+        .child(inner)
 }
 
-/// macOS / Linear-style segmented option: exact concentric radius (`6px`),
-/// refined raised neutral fill when active (no heavy blue border spam!).
+/// Option inside a [`segmented_spring`] track: transparent active fill so the
+/// spring-animated sliding pill glides smoothly behind the label.
 pub fn segment(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -303,38 +354,25 @@ pub fn segment(
     div()
         .id(id)
         .flex_1()
-        .h(px(28.0))
-        .px(px(8.0))
+        .h_full()
+        .px(px(6.0))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(6.0))
         .text_size(px(12.5))
-        .border_1()
         .when(active && enabled, |d| {
-            d.bg(SELECTED_PILL)
-                .border_color(HAIRLINE_STRONG)
-                .text_color(TEXT)
-                .font_weight(FontWeight::SEMIBOLD)
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into()).blur_radius(px(2.0)),
-                ])
+            d.text_color(TEXT).font_weight(FontWeight::SEMIBOLD)
         })
         .when(active && !enabled, |d| {
-            d.bg(RAISED)
-                .border_color(HAIRLINE)
-                .text_color(TEXT_DISABLED)
-                .font_weight(FontWeight::MEDIUM)
+            d.text_color(TEXT_DISABLED).font_weight(FontWeight::MEDIUM)
         })
         .when(!active && enabled, |d| {
-            d.border_color(TRANSPARENT)
-                .text_color(TEXT_2)
+            d.text_color(TEXT_2)
                 .cursor_pointer()
-                .hover(|s| s.bg(RAISED).text_color(TEXT))
+                .hover(|s| s.bg(WHITE.alpha(0.04)).text_color(TEXT))
         })
-        .when(!active && !enabled, |d| {
-            d.border_color(TRANSPARENT).text_color(TEXT_DISABLED)
-        })
+        .when(!active && !enabled, |d| d.text_color(TEXT_DISABLED))
         .child(text.into())
 }
 
@@ -456,7 +494,7 @@ pub fn dpi_scale_bar(
         .items_center()
         .with_spring(
             "dpi-scale-spring",
-            SpringAnimation::new(SpringConfig::new(360.0, 29.0, 1.0)).to(target_r),
+            SpringAnimation::new(SpringConfig::new(260.0, 26.0, 1.0)).to(target_r),
             move |el, r| {
                 let r = r.clamp(0.015, 0.985);
                 let mut t = el.child(
@@ -541,24 +579,118 @@ pub fn dpi_scale_bar(
         .child(tick_row)
 }
 
-/// Smooth GPU-accelerated fade + subtle vertical glide when screens or tabs appear.
-pub fn animate_enter(id: impl Into<ElementId>, el: Div) -> AnyElement {
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-        |d, t| d.opacity(t).mt(px((1.0 - t) * 8.0)),
-    )
-    .into_any_element()
+/// Smooth directional GPU-accelerated slide + fade transition for screen and tab navigation.
+pub fn animate_enter(id: impl Into<ElementId>, dir: NavDir, el: Div) -> AnyElement {
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(
+            el.relative().with_animation(
+                id,
+                Animation::new(Duration::from_millis(240)).with_easing(ease_out_cubic),
+                move |d, t| {
+                    let rem = 1.0 - t;
+                    let d = d.opacity(t);
+                    match dir {
+                        NavDir::Forward => d.left(px(rem * 28.0)),
+                        NavDir::Back => d.left(px(-rem * 28.0)),
+                        NavDir::Up => d.top(px(rem * 16.0)),
+                    }
+                },
+            ),
+        )
+        .into_any_element()
 }
 
-/// Smooth GPU-accelerated fade + subtle horizontal slide when revealing inline controls.
+/// Smooth GPU-accelerated fade + slide when revealing inline controls.
 pub fn animate_reveal(id: impl Into<ElementId>, el: Div) -> AnyElement {
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-        |d, t| d.opacity(t).mr(px((1.0 - t) * -8.0)),
-    )
-    .into_any_element()
+    el.relative()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(210)).with_easing(ease_out_cubic),
+            |d, t| d.opacity(t).left(px((1.0 - t) * 14.0)),
+        )
+        .into_any_element()
+}
+
+/// 4-slot DPI stage row with a physics-spring sliding active selection frame
+/// gliding smoothly between stages behind the labels.
+pub fn dpi_stage_row(
+    spring_id: impl Into<ElementId>,
+    active_index: usize,
+    count: usize,
+    height: f32,
+    slots: Vec<AnyElement>,
+) -> Div {
+    let count_f = count.max(1) as f32;
+    let clamped = (active_index.min(count.saturating_sub(1))) as f32;
+
+    let bg_slots: Vec<AnyElement> = (0..count)
+        .map(|_| {
+            div()
+                .flex_1()
+                .h_full()
+                .px(px(5.0))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(9.0))
+                        .bg(WELL)
+                        .border_1()
+                        .border_color(HAIRLINE),
+                )
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .relative()
+        .h(px(height))
+        .mx(px(-5.0))
+        // Layer 0: recessed static wells
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_stretch()
+                .children(bg_slots),
+        )
+        // Layer 1: physics-spring sliding active frame
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(1.0 / count_f))
+                .px(px(5.0))
+                .with_spring(
+                    spring_id,
+                    SpringAnimation::new(SpringConfig::new(360.0, 29.0, 1.0)).to(clamped),
+                    move |frame, pos| {
+                        let safe = pos.clamp(-0.08, count_f - 0.92);
+                        frame.left(relative(safe / count_f))
+                    },
+                )
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(9.0))
+                        .bg(SELECTED_PILL)
+                        .border_1()
+                        .border_color(ACCENT.alpha(0.9))
+                        .shadow(vec![glow(ACCENT, 0.16, 10.0, 0.0)]),
+                ),
+        )
+        // Layer 2: interactive transparent content slots
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_stretch()
+                .children(slots),
+        )
 }
 
 // ── Clean architectural multi-layer SVG mouse illustration ───────────────────

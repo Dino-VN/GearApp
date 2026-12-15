@@ -21,10 +21,11 @@ use std::time::{Duration, Instant};
 use device::{DeviceCommand, DeviceState, demo_devices};
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Global, IntoElement,
-    KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, Pixels, Point, Render, Rgba,
-    SystemNotification, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div,
-    point, prelude::*, px, rgb, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
+    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, Rgba, SystemNotification, Window, WindowBounds,
+    WindowControlArea, WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb,
+    size,
 };
 
 actions!(
@@ -767,7 +768,10 @@ pub struct GearAppView {
     studio_tab: StudioTab,
     settings_return: Screen,
     nav_epoch: usize,
+    nav_dir: NavDir,
     last_titlebar_click: Option<(Instant, Point<Pixels>)>,
+    dpi_edit_text: Option<String>,
+    dpi_edit_fresh: bool,
 }
 
 impl GearAppView {
@@ -802,11 +806,15 @@ impl GearAppView {
             studio_tab,
             settings_return,
             nav_epoch: 0,
+            nav_dir: NavDir::Up,
             last_titlebar_click: None,
+            dpi_edit_text: None,
+            dpi_edit_fresh: false,
         }
     }
 
     fn open_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        self.dpi_edit_text = None;
         self.core.update(cx, |core, cx| {
             core.selected_device_id = Some(device_id);
             core.refresh_tray_tooltip();
@@ -814,20 +822,29 @@ impl GearAppView {
         });
         self.screen = Screen::Studio;
         self.studio_tab = StudioTab::Overview;
+        self.nav_dir = NavDir::Forward;
         self.nav_epoch = self.nav_epoch.wrapping_add(1);
         cx.notify();
     }
 
     fn show_devices(&mut self, cx: &mut Context<Self>) {
+        self.commit_dpi_edit(cx);
         if self.screen != Screen::Devices {
             self.screen = Screen::Devices;
+            self.nav_dir = NavDir::Back;
             self.nav_epoch = self.nav_epoch.wrapping_add(1);
             cx.notify();
         }
     }
 
     fn set_studio_tab(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
+        self.commit_dpi_edit(cx);
         if self.studio_tab != tab {
+            self.nav_dir = if (tab as usize) > (self.studio_tab as usize) {
+                NavDir::Forward
+            } else {
+                NavDir::Back
+            };
             self.studio_tab = tab;
             self.nav_epoch = self.nav_epoch.wrapping_add(1);
             cx.notify();
@@ -835,9 +852,11 @@ impl GearAppView {
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.commit_dpi_edit(cx);
         if self.screen != Screen::Settings {
             self.settings_return = self.screen;
             self.screen = Screen::Settings;
+            self.nav_dir = NavDir::Forward;
             self.nav_epoch = self.nav_epoch.wrapping_add(1);
             cx.notify();
         }
@@ -845,6 +864,7 @@ impl GearAppView {
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.screen = self.settings_return;
+        self.nav_dir = NavDir::Back;
         self.nav_epoch = self.nav_epoch.wrapping_add(1);
         cx.notify();
     }
@@ -882,6 +902,7 @@ impl GearAppView {
     }
 
     fn adjust_dpi(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.commit_dpi_edit(cx);
         let Some(dev) = self.core.read(cx).selected_device().cloned() else {
             return;
         };
@@ -896,6 +917,122 @@ impl GearAppView {
             },
             cx,
         );
+    }
+
+    fn start_dpi_edit(&mut self, active_dpi: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.dpi_edit_text = Some(active_dpi.to_string());
+        self.dpi_edit_fresh = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn commit_dpi_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = self.dpi_edit_text.take() else {
+            return;
+        };
+        self.dpi_edit_fresh = false;
+        let trimmed = raw.trim();
+        if let Ok(parsed) = trimmed.parse::<u32>() {
+            if let Some(dev) = self.core.read(cx).selected_device().cloned() {
+                let clamped = parsed.clamp(dev.sensor.min_dpi(), dev.sensor.max_dpi());
+                let stage = dev.settings.active_dpi_index;
+                if clamped != dev.settings.active_dpi() {
+                    self.send(
+                        DeviceCommand::SetStageDpi {
+                            device_id: dev.id,
+                            stage_index: stage,
+                            dpi: clamped,
+                        },
+                        cx,
+                    );
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.dpi_edit_text.is_none() {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        match key {
+            "enter" | "numpadenter" => {
+                self.commit_dpi_edit(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "escape" => {
+                self.dpi_edit_text = None;
+                self.dpi_edit_fresh = false;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "backspace" => {
+                if let Some(buf) = &mut self.dpi_edit_text {
+                    if self.dpi_edit_fresh {
+                        buf.clear();
+                        self.dpi_edit_fresh = false;
+                    } else {
+                        buf.pop();
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "up" | "down" => {
+                let step = if ev.keystroke.modifiers.shift { 200 } else { 50 };
+                let delta = if key == "up" { step } else { -step };
+                if let Some(dev) = self.core.read(cx).selected_device().cloned() {
+                    let cur = self
+                        .dpi_edit_text
+                        .as_deref()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(dev.settings.active_dpi() as i32);
+                    let next = (cur + delta)
+                        .clamp(dev.sensor.min_dpi() as i32, dev.sensor.max_dpi() as i32)
+                        as u32;
+                    self.dpi_edit_text = Some(next.to_string());
+                    self.dpi_edit_fresh = false;
+                    self.send(
+                        DeviceCommand::SetStageDpi {
+                            device_id: dev.id,
+                            stage_index: dev.settings.active_dpi_index,
+                            dpi: next,
+                        },
+                        cx,
+                    );
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+
+        if let Some(ch) = ev
+            .keystroke
+            .key_char
+            .as_deref()
+            .and_then(|s| s.chars().next())
+            .or_else(|| (key.len() == 1).then(|| key.chars().next()).flatten())
+        {
+            if ch.is_ascii_digit() {
+                if let Some(buf) = &mut self.dpi_edit_text {
+                    if self.dpi_edit_fresh {
+                        buf.clear();
+                        self.dpi_edit_fresh = false;
+                    }
+                    if buf.len() < 5 {
+                        buf.push(ch);
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
     }
 
     // ── Unified 52px Native Titlebar + Toolbar (Full Drag + Double-Click Zoom) ──
@@ -1230,6 +1367,7 @@ impl GearAppView {
 
             animate_enter(
                 ("devices-enter", self.nav_epoch),
+                self.nav_dir,
                 div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -1575,15 +1713,21 @@ impl GearAppView {
             .map(|tab| {
                 let active = self.studio_tab == tab;
                 segment(("studio-tab", tab as usize), tab.label(), active, true)
-                    .flex_none()
-                    .px(px(16.0))
-                    .h(px(28.0))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_studio_tab(tab, cx)))
                     .into_any_element()
             })
             .collect();
 
-        let center = Some(segmented().children(tab_items).into_any_element());
+        let center = Some(
+            segmented_spring(
+                "spring-studio-tabs",
+                Some(self.studio_tab as usize),
+                StudioTab::ALL.len(),
+                tab_items,
+            )
+            .w(px(216.0))
+            .into_any_element(),
+        );
 
         let right = div()
             .flex()
@@ -1651,6 +1795,7 @@ impl GearAppView {
                     })
                     .child(animate_enter(
                         ("studio-enter", self.nav_epoch),
+                        self.nav_dir,
                         content_wrap().py(px(22.0)).child(body),
                     )),
             )
@@ -1714,9 +1859,17 @@ impl GearAppView {
             .flex_col()
             .gap(px(12.0))
             .child(section_heading("Onboard profile"))
-            .child(segmented().w_full().children(profile_pills));
+            .child(
+                segmented_spring(
+                    "spring-ov-profile",
+                    Some((s.profile_index as usize).min(3)),
+                    4,
+                    profile_pills,
+                )
+                .w_full(),
+            );
 
-        // DPI stages card (one-click switching, no duplicate giant DPI headline).
+        // DPI stages card (one-click switching with physics-spring sliding frame).
         let stage_cards: Vec<AnyElement> = s
             .dpi_stages
             .iter()
@@ -1727,42 +1880,44 @@ impl GearAppView {
                 let is_active = i == s.active_dpi_index;
                 let c = stage_rgb(st.color);
                 div()
-                    .id(("ov-stage", i))
                     .flex_1()
-                    .rounded(px(9.0))
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .cursor_pointer()
-                    .border_1()
-                    .when(is_active, |d| {
-                        d.bg(SELECTED_PILL).border_color(ACCENT.alpha(0.85))
-                    })
-                    .when(!is_active, |d| {
-                        d.bg(WELL)
-                            .border_color(HAIRLINE)
-                            .hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetActiveDpiStage {
-                                device_id: id.clone(),
-                                stage_index: i,
-                            },
-                            cx,
-                        );
-                    }))
+                    .h_full()
+                    .px(px(5.0))
                     .child(
                         div()
+                            .id(("ov-stage", i))
+                            .size_full()
+                            .rounded(px(9.0))
+                            .px(px(14.0))
+                            .py(px(12.0))
+                            .cursor_pointer()
+                            .when(!is_active, |d| d.hover(|st| st.bg(RAISED.alpha(0.65))))
                             .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(stage_dot(c, 8.0, is_active))
-                            .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.commit_dpi_edit(cx);
+                                this.send(
+                                    DeviceCommand::SetActiveDpiStage {
+                                        device_id: id.clone(),
+                                        stage_index: i,
+                                    },
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(stage_dot(c, 8.0, is_active))
+                                    .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
+                            )
+                            .child(
+                                label(fmt_num(st.x), 21.0, TEXT).font_weight(FontWeight::SEMIBOLD),
+                            ),
                     )
-                    .child(label(fmt_num(st.x), 21.0, TEXT).font_weight(FontWeight::SEMIBOLD))
                     .into_any_element()
             })
             .collect();
@@ -1773,7 +1928,13 @@ impl GearAppView {
             .flex_col()
             .gap(px(12.0))
             .child(section_heading("DPI stages"))
-            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards));
+            .child(dpi_stage_row(
+                "spring-ov-stages",
+                s.active_dpi_index,
+                stage_count,
+                76.0,
+                stage_cards,
+            ));
 
         // Hardware details (clean user-facing specs; no raw USB hex ID or "Unknown").
         let dev_id = dev.id.clone();
@@ -1871,7 +2032,7 @@ impl GearAppView {
             .map(|st| (st.x, stage_rgb(st.color)))
             .collect();
 
-        // 4 DPI Stage tiles (accent border strictly on active stage, full-contrast numbers).
+        // 4 DPI Stage tiles with physics-spring sliding active highlight.
         let stage_cards: Vec<AnyElement> = s
             .dpi_stages
             .iter()
@@ -1882,53 +2043,128 @@ impl GearAppView {
                 let is_active = i == s.active_dpi_index;
                 let c = stage_rgb(st.color);
                 div()
-                    .id(("perf-stage", i))
                     .flex_1()
-                    .rounded(px(9.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .cursor_pointer()
-                    .border_1()
-                    .when(is_active, |d| {
-                        d.bg(SELECTED_PILL).border_color(ACCENT.alpha(0.85))
-                    })
-                    .when(!is_active, |d| {
-                        d.bg(WELL)
-                            .border_color(HAIRLINE)
-                            .hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetActiveDpiStage {
-                                device_id: id.clone(),
-                                stage_index: i,
-                            },
-                            cx,
-                        );
-                    }))
+                    .h_full()
+                    .px(px(5.0))
                     .child(
                         div()
+                            .id(("perf-stage", i))
+                            .size_full()
+                            .rounded(px(9.0))
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .cursor_pointer()
+                            .when(!is_active, |d| d.hover(|st| st.bg(RAISED.alpha(0.65))))
                             .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(stage_dot(c, 8.0, is_active))
-                            .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.commit_dpi_edit(cx);
+                                this.send(
+                                    DeviceCommand::SetActiveDpiStage {
+                                        device_id: id.clone(),
+                                        stage_index: i,
+                                    },
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(stage_dot(c, 8.0, is_active))
+                                    .child(label(format!("Stage {}", i + 1), 11.5, TEXT_2)),
+                            )
+                            .child(
+                                label(fmt_num(st.x), 19.0, TEXT).font_weight(FontWeight::SEMIBOLD),
+                            ),
                     )
-                    .child(label(fmt_num(st.x), 19.0, TEXT).font_weight(FontWeight::SEMIBOLD))
                     .into_any_element()
             })
             .collect();
 
-        // Single clean joined stepper: [ − | 800 DPI | + ] (±50 click, ±200 Shift+click).
+        // Single clean joined stepper: [ − | 800 DPI (click to type) | + ] (±50 click, ±200 Shift+click).
+        let is_editing_dpi = self.dpi_edit_text.is_some();
+        let edit_display = self.dpi_edit_text.clone().unwrap_or_default();
+        let edit_fresh = self.dpi_edit_fresh;
+
+        let dpi_field = div()
+            .id("dpi-inline-input")
+            .min_w(px(94.0))
+            .h_full()
+            .px(px(10.0))
+            .cursor_text()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .when(!is_editing_dpi, |d| d.hover(|st| st.bg(RAISED)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_dpi_edit(active_dpi, window, cx);
+            }))
+            .when(!is_editing_dpi, |d| {
+                d.child(
+                    label(format!("{} DPI", fmt_num(active_dpi)), 12.5, TEXT)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+            })
+            .when(is_editing_dpi, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .px(px(if edit_fresh { 4.0 } else { 0.0 }))
+                                .rounded(px(3.0))
+                                .when(edit_fresh && !edit_display.is_empty(), |s| {
+                                    s.bg(ACCENT.alpha(0.32))
+                                })
+                                .child(
+                                    label(
+                                        if edit_display.is_empty() {
+                                            " ".to_string()
+                                        } else {
+                                            edit_display.clone()
+                                        },
+                                        12.5,
+                                        TEXT,
+                                    )
+                                    .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(1.5))
+                                .h(px(14.0))
+                                .rounded_full()
+                                .bg(ACCENT)
+                                .with_animation(
+                                    "dpi-caret-blink",
+                                    Animation::new(Duration::from_millis(900))
+                                        .repeat()
+                                        .with_easing(pulsating_between(0.15, 1.0)),
+                                    |el, alpha| el.opacity(alpha),
+                                ),
+                        ),
+                )
+                .child(label("DPI", 11.5, TEXT_3).font_weight(FontWeight::MEDIUM))
+            });
+
         let dpi_stepper = div()
             .h(px(30.0))
             .rounded(px(8.0))
             .bg(WELL)
             .border_1()
-            .border_color(HAIRLINE_STRONG)
+            .border_color(if is_editing_dpi {
+                ACCENT
+            } else {
+                HAIRLINE_STRONG
+            })
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1952,19 +2188,7 @@ impl GearAppView {
                     .child("−"),
             )
             .child(vdivider(18.0))
-            .child(
-                div()
-                    .min_w(px(90.0))
-                    .h_full()
-                    .px(px(12.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        label(format!("{} DPI", fmt_num(active_dpi)), 12.5, TEXT)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
+            .child(dpi_field)
             .child(vdivider(18.0))
             .child(
                 div()
@@ -2014,13 +2238,21 @@ impl GearAppView {
                     )
                     .child(dpi_stepper),
             )
-            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards))
+            .child(dpi_stage_row(
+                "spring-perf-stages",
+                s.active_dpi_index,
+                stage_count,
+                68.0,
+                stage_cards,
+            ))
             .child(dpi_scale_bar(active_dpi, min_dpi, max_dpi, &stage_markers));
 
         // Left column: Polling rate (Hz) + Click debounce (ms) + Lift-off distance (mm).
         // Units consistently placed in section headings across all three controls.
         let supported = dev.supported_polling_rates();
-        let rate_pills: Vec<AnyElement> = [125u32, 250, 500, 1000, 2000, 4000, 8000]
+        let rates: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
+        let rate_active = rates.iter().position(|&hz| hz == s.polling_rate_hz);
+        let rate_pills: Vec<AnyElement> = rates
             .into_iter()
             .map(|hz| {
                 let id = dev.id.clone();
@@ -2061,9 +2293,11 @@ impl GearAppView {
                         d.child(label("Higher battery use", 11.5, WARNING))
                     }),
             )
-            .child(segmented().w_full().children(rate_pills));
+            .child(segmented_spring("spring-perf-rate", rate_active, rates.len(), rate_pills).w_full());
 
-        let debounce_pills: Vec<AnyElement> = [0u8, 2, 4, 8, 12]
+        let debounces: [u8; 5] = [0, 2, 4, 8, 12];
+        let debounce_active = debounces.iter().position(|&ms| ms == s.debounce_ms);
+        let debounce_pills: Vec<AnyElement> = debounces
             .into_iter()
             .map(|ms| {
                 let id = dev.id.clone();
@@ -2092,14 +2326,24 @@ impl GearAppView {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading("Click debounce (ms)"))
-            .child(segmented().w_full().children(debounce_pills));
+            .child(
+                segmented_spring(
+                    "spring-perf-debounce",
+                    debounce_active,
+                    debounces.len(),
+                    debounce_pills,
+                )
+                .w_full(),
+            );
 
         let active_lod = if (1..=3).contains(&s.lod_level) {
             s.lod_level
         } else {
             2
         };
-        let lod_pills: Vec<AnyElement> = [(1u8, "0.7"), (2, "1.0"), (3, "2.0")]
+        let lods: [(u8, &str); 3] = [(1, "0.7"), (2, "1.0"), (3, "2.0")];
+        let lod_active = lods.iter().position(|&(lvl, _)| lvl == active_lod);
+        let lod_pills: Vec<AnyElement> = lods
             .into_iter()
             .map(|(lvl, lbl)| {
                 let id = dev.id.clone();
@@ -2123,7 +2367,7 @@ impl GearAppView {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading("Lift-off distance (mm)"))
-            .child(segmented().w_full().children(lod_pills));
+            .child(segmented_spring("spring-perf-lod", lod_active, lods.len(), lod_pills).w_full());
 
         // Right column: Sensor tuning (3 uniform rows, all switches on RIGHT)
         // + Power & indicator (both switches on RIGHT, conditional sub-controls hidden when off).
@@ -2198,7 +2442,9 @@ impl GearAppView {
         let sleep_id = dev.id.clone();
         let sleep_on = s.sleep_enabled;
         let sleep_secs = s.sleep_secs;
-        let sleep_pills: Vec<AnyElement> = [(60u16, "1"), (180, "3"), (300, "5"), (600, "10")]
+        let sleeps: [(u16, &str); 4] = [(60, "1"), (180, "3"), (300, "5"), (600, "10")];
+        let sleep_active = sleeps.iter().position(|&(secs, _)| secs == s.sleep_secs);
+        let sleep_pills: Vec<AnyElement> = sleeps
             .into_iter()
             .map(|(secs, lbl)| {
                 let id = dev.id.clone();
@@ -2220,7 +2466,9 @@ impl GearAppView {
         let led_id = dev.id.clone();
         let led_on = s.dpi_led_enabled;
         let cur_mode = if s.dpi_led_mode == 2 { 2 } else { 1 };
-        let led_mode_pills: Vec<AnyElement> = [(1u8, "Steady"), (2, "Breathing")]
+        let led_modes: [(u8, &str); 2] = [(1, "Steady"), (2, "Breathing")];
+        let led_active = led_modes.iter().position(|&(m, _)| m == cur_mode);
+        let led_mode_pills: Vec<AnyElement> = led_modes
             .into_iter()
             .map(|(m, lbl)| {
                 let id = dev.id.clone();
@@ -2271,7 +2519,13 @@ impl GearAppView {
                             .when(sleep_on, |d| {
                                 d.child(animate_reveal(
                                     "reveal-sleep-pills",
-                                    segmented().w(px(172.0)).children(sleep_pills),
+                                    segmented_spring(
+                                        "spring-perf-sleep",
+                                        sleep_active,
+                                        sleeps.len(),
+                                        sleep_pills,
+                                    )
+                                    .w(px(172.0)),
                                 ))
                             })
                             .child(
@@ -2310,7 +2564,13 @@ impl GearAppView {
                             .when(led_on, |d| {
                                 d.child(animate_reveal(
                                     "reveal-led-pills",
-                                    segmented().w(px(156.0)).children(led_mode_pills),
+                                    segmented_spring(
+                                        "spring-perf-led",
+                                        led_active,
+                                        led_modes.len(),
+                                        led_mode_pills,
+                                    )
+                                    .w(px(156.0)),
                                 ))
                             })
                             .child(
@@ -2657,6 +2917,7 @@ impl GearAppView {
                     .overflow_y_scroll()
                     .child(animate_enter(
                         ("settings-enter", self.nav_epoch),
+                        self.nav_dir,
                         div()
                             .w_full()
                             .max_w(px(760.0))
@@ -2690,6 +2951,13 @@ impl Render for GearAppView {
 
         div()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.commit_dpi_edit(cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.open_settings(cx);
             }))
