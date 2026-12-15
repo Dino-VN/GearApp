@@ -108,57 +108,10 @@ impl GearTray {
     }
 }
 
-/// Procedurally render a crisp 32x32 RGBA rounded neon-lime "G" badge icon.
+/// Embed the 32x32 RGBA raster of GearApp's DPI Precision Dial icon (A3).
 fn build_tray_icon() -> Result<Icon, String> {
     const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-
-    let bg = [0x11u8, 0x16u8, 0x1Cu8, 0xFFu8];
-    let accent = [0x8Bu8, 0xF2u8, 0x2Eu8, 0xFFu8];
-
-    // Simple 7x9 pixel-art "G" glyph centered in 32x32 (scaled 2x -> 14x18).
-    #[rustfmt::skip]
-    const GLYPH_G: [&str; 9] = [
-        " ##### ",
-        "##   ##",
-        "##     ",
-        "##     ",
-        "## ####",
-        "##   ##",
-        "##   ##",
-        "##   ##",
-        " ##### ",
-    ];
-
-    let radius = 7.5f32;
-    let half = (SIZE as f32 - 1.0) / 2.0;
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            // Rounded-square SDF for clean icon corners.
-            let dx = (x as f32 - half).abs() - (half - radius);
-            let dy = (y as f32 - half).abs() - (half - radius);
-            let outside_dist = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
-            if outside_dist > radius {
-                continue;
-            }
-
-            let is_border = outside_dist > radius - 1.8;
-            let mut pixel = if is_border { accent } else { bg };
-
-            // Overlay centered 2x scaled "G".
-            if (9..23).contains(&x) && (7..25).contains(&y) {
-                let gx = ((x - 9) / 2) as usize;
-                let gy = ((y - 7) / 2) as usize;
-                if GLYPH_G[gy].as_bytes()[gx] == b'#' {
-                    pixel = accent;
-                }
-            }
-
-            let idx = ((y * SIZE + x) * 4) as usize;
-            rgba[idx..idx + 4].copy_from_slice(&pixel);
-        }
-    }
-
-    Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| format!("Failed building tray icon: {e}"))
+    const TRAY_RGBA: &[u8] = include_bytes!("../assets/icons/tray-32.rgba");
+    Icon::from_rgba(TRAY_RGBA.to_vec(), SIZE, SIZE)
+        .map_err(|e| format!("Failed building tray icon: {e}"))
 }

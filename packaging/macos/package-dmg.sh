@@ -11,11 +11,18 @@ mkdir -p "$OUT_DIR"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ICON_ICNS="$REPO_ROOT/assets/icons/GearApp.icns"
+
 APP_DIR="$STAGE_DIR/GearApp.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/gearapp"
 chmod +x "$APP_DIR/Contents/MacOS/gearapp"
+if [ -f "$ICON_ICNS" ]; then
+  cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/GearApp.icns"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -34,6 +41,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <string>${VERSION}</string>
     <key>CFBundleExecutable</key>
     <string>gearapp</string>
+    <key>CFBundleIconFile</key>
+    <string>GearApp</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
