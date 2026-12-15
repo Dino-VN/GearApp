@@ -119,6 +119,7 @@ pub struct CompxDriver {
     raw_report_block: [u8; 10],
     raw_motion_block: [u8; 10],
     raw_sensor_block: [u8; 6],
+    raw_dpi_led_block: [u8; 8],
     pending_status_flags: VecDeque<u8>,
 }
 
@@ -431,6 +432,8 @@ impl CompxDriver {
 
         if let Ok(reply) = self.get_eeprom(ADDR_DPI_RGB_EFFECT, 8) {
             if reply[1] == STATUS_SUCCESS {
+                self.raw_dpi_led_block
+                    .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
                 self.state.settings.dpi_led_mode = reply[BASE_OFFSET];
                 self.state.settings.dpi_led_enabled = reply[BASE_OFFSET + 6] != 0;
             }
@@ -699,7 +702,7 @@ impl MouseDriver for CompxDriver {
     }
 
     fn set_lod(&mut self, level: u8) -> Result<(), String> {
-        let clamped = level.min(2);
+        let clamped = level.clamp(1, 3);
         let data = [clamped, eeprom_crc(clamped)];
         self.set_eeprom(ADDR_SILENT_HEIGHT, &data)?;
         self.state.settings.lod_level = clamped;
@@ -722,6 +725,20 @@ impl MouseDriver for CompxDriver {
 
         self.state.settings.sleep_enabled = enabled;
         self.state.settings.sleep_secs = (encoded_tens as u16) * 10;
+        Ok(())
+    }
+
+    fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String> {
+        let mode_val = if mode == 2 { 2 } else { 1 };
+        let en_val = u8::from(enabled);
+        self.raw_dpi_led_block[0] = mode_val;
+        self.raw_dpi_led_block[1] = eeprom_crc(mode_val);
+        self.raw_dpi_led_block[6] = en_val;
+        self.raw_dpi_led_block[7] = eeprom_crc(en_val);
+        let block = self.raw_dpi_led_block;
+        self.set_eeprom(ADDR_DPI_RGB_EFFECT, &block)?;
+        self.state.settings.dpi_led_enabled = enabled;
+        self.state.settings.dpi_led_mode = mode_val;
         Ok(())
     }
 }
@@ -863,6 +880,7 @@ pub fn discover_compx_devices(api: &HidApi) -> CompxDiscovery {
             raw_report_block: [1, eeprom_crc(1), 4, eeprom_crc(4), 0, eeprom_crc(0), 0, eeprom_crc(0), 0, eeprom_crc(0)],
             raw_motion_block: [4, eeprom_crc(4), 1, eeprom_crc(1), 18, eeprom_crc(18), 0, eeprom_crc(0), 0, eeprom_crc(0)],
             raw_sensor_block: [1, eeprom_crc(1), 18, eeprom_crc(18), 0, eeprom_crc(0)],
+            raw_dpi_led_block: [1, eeprom_crc(1), 128, eeprom_crc(128), 3, eeprom_crc(3), 1, eeprom_crc(1)],
             pending_status_flags: pending,
         };
 

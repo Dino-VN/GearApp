@@ -29,7 +29,10 @@ pub struct ReleaseInfo {
 pub enum UpdateStatus {
     Idle,
     Checking,
-    UpToDate { checked_version: String },
+    UpToDate {
+        #[allow(dead_code)]
+        checked_version: String,
+    },
     Available(ReleaseInfo),
     Downloading { version: String },
     InstalledRestarting { version: String },

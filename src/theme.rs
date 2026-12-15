@@ -1,13 +1,16 @@
 //! GearApp design system.
 //!
-//! A restrained industrial palette (matte obsidian canvas, slate surfaces, hairline
-//! borders) plus the handful of primitives every screen is composed from. The
-//! signature accent is reserved for *active* indicators and primary actions only;
-//! everything else is carried by neutral tone, spacing and type hierarchy.
+//! Neutral matte obsidian surfaces, high-contrast typography (>= 4.5:1 for
+//! secondary labels, legible disabled states), restrained macOS/Linear neutral
+//! filled pills (accent blue reserved strictly for primary actions, switches,
+//! and the active DPI stage), exact concentric corner radii, and clean vector SVGs.
+
+use std::time::Duration;
 
 use gpui::{
-    BoxShadow, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, Rgba,
+    SharedString, SpringAnimation, SpringConfig, Stateful, div, ease_out_quint, prelude::*,
+    pulsating_between, px, relative, svg,
 };
 
 const fn color(r: u8, g: u8, b: u8) -> Rgba {
@@ -20,87 +23,118 @@ const fn color(r: u8, g: u8, b: u8) -> Rgba {
 }
 
 // ── Canvas & surfaces ────────────────────────────────────────────────────────
-/// Window canvas: deep neutral matte obsidian.
-pub const CANVAS: Rgba = color(0x0a, 0x0b, 0x0d);
-/// Titlebar / toolbar / status bar chrome (a hair above canvas).
-pub const CHROME: Rgba = color(0x0e, 0x0f, 0x12);
-/// Primary elevated surface (panels, device cards).
-pub const SURFACE: Rgba = color(0x13, 0x14, 0x18);
-/// Raised controls sitting on a surface (segment thumbs, secondary buttons).
-pub const RAISED: Rgba = color(0x1b, 0x1d, 0x22);
-/// Hover state for interactive surfaces.
-pub const HOVER: Rgba = color(0x21, 0x23, 0x29);
-/// Recessed wells: segmented tracks, meters, sliders.
-pub const WELL: Rgba = color(0x0c, 0x0d, 0x10);
+pub const CANVAS: Rgba = color(0x0b, 0x0c, 0x0f);
+pub const CHROME: Rgba = color(0x0f, 0x11, 0x15);
+pub const SURFACE: Rgba = color(0x14, 0x17, 0x1d);
+pub const RAISED: Rgba = color(0x1d, 0x21, 0x2a);
+pub const SELECTED_PILL: Rgba = color(0x27, 0x2c, 0x37);
+pub const HOVER: Rgba = color(0x24, 0x29, 0x34);
+pub const WELL: Rgba = color(0x0d, 0x0f, 0x13);
 
 // ── Hairlines ────────────────────────────────────────────────────────────────
-pub const HAIRLINE: Rgba = color(0x22, 0x24, 0x2a);
-pub const HAIRLINE_STRONG: Rgba = color(0x2f, 0x32, 0x39);
+pub const HAIRLINE: Rgba = color(0x23, 0x27, 0x30);
+pub const HAIRLINE_STRONG: Rgba = color(0x36, 0x3c, 0x49);
 
-// ── Type ─────────────────────────────────────────────────────────────────────
-pub const TEXT: Rgba = color(0xec, 0xed, 0xef);
-pub const TEXT_2: Rgba = color(0xa0, 0xa4, 0xab);
-pub const TEXT_3: Rgba = color(0x6c, 0x70, 0x78);
-pub const TEXT_4: Rgba = color(0x45, 0x49, 0x50);
+// ── Type (calibrated for >= 4.5:1 secondary contrast & readable disabled copy) ─
+pub const TEXT: Rgba = color(0xf3, 0xf5, 0xf8);
+pub const TEXT_2: Rgba = color(0xb8, 0xbe, 0xca);
+pub const TEXT_3: Rgba = color(0x94, 0x9b, 0xa9);
+pub const TEXT_DISABLED: Rgba = color(0x7c, 0x83, 0x91);
 
 // ── Signal colors ────────────────────────────────────────────────────────────
-/// Signature accent — active indicators & primary actions only.
-pub const ACCENT: Rgba = color(0x3e, 0x8b, 0xff);
-pub const ACCENT_HOVER: Rgba = color(0x5a, 0x9d, 0xff);
+pub const ACCENT: Rgba = color(0x3b, 0x8b, 0xff);
+pub const ACCENT_HOVER: Rgba = color(0x59, 0x9e, 0xff);
 pub const ON_ACCENT: Rgba = color(0xff, 0xff, 0xff);
-/// Charging / healthy / connected.
-pub const POSITIVE: Rgba = color(0x31, 0xc7, 0x7c);
-/// Low battery / attention.
-pub const WARNING: Rgba = color(0xf2, 0xa9, 0x3b);
-/// Critical battery / errors / destructive.
-pub const CRITICAL: Rgba = color(0xff, 0x5b, 0x5f);
+pub const POSITIVE: Rgba = color(0x32, 0xc9, 0x7e);
+pub const WARNING: Rgba = color(0xf2, 0xaa, 0x3c);
+pub const CRITICAL: Rgba = color(0xff, 0x5c, 0x62);
 
 const BLACK: Rgba = color(0, 0, 0);
 const WHITE: Rgba = color(0xff, 0xff, 0xff);
+const TRANSPARENT: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.0,
+};
 
-/// Convert a hardware `(r, g, b)` DPI stage color into a GPUI color.
-pub fn stage_rgb((r, g, b): (u8, u8, u8)) -> Rgba {
-    color(r, g, b)
+/// Consistent thousands-grouped formatting for all DPI / polling values (`800`, `1,600`, `42,000`).
+pub fn fmt_num(n: u32) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 2);
+    for (i, &b) in bytes.iter().enumerate() {
+        let rem = bytes.len() - i;
+        if i > 0 && rem % 3 == 0 {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
 }
 
-/// Soft colored halo (LEDs, focus glows).
+/// Convert raw firmware `(r, g, b)` DPI stage color into a refined, slightly
+/// desaturated dark-UI swatch that remains crisp and readable.
+pub fn stage_rgb((r, g, b): (u8, u8, u8)) -> Rgba {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let mix = |v: f32, target: f32, amt: f32| (v * (1.0 - amt) + target * amt).clamp(0.0, 1.0);
+    let mut ro = mix(rf, 0.78, 0.22);
+    let mut go = mix(gf, 0.80, 0.22);
+    let mut bo = mix(bf, 0.86, 0.22);
+    let lum = 0.2126 * ro + 0.7152 * go + 0.0722 * bo;
+    if lum < 0.36 {
+        let lift = (0.40 - lum).clamp(0.0, 0.32);
+        ro = (ro + lift * 0.85).min(1.0);
+        go = (go + lift * 0.95).min(1.0);
+        bo = (bo + lift * 0.50).min(1.0);
+    }
+    Rgba {
+        r: ro,
+        g: go,
+        b: bo,
+        a: 1.0,
+    }
+}
+
 pub fn glow(c: Rgba, alpha: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow::new(px(0.0), px(0.0), c.alpha(alpha).into())
         .blur_radius(px(blur))
         .spread_radius(px(spread))
 }
 
-/// Ambient drop shadow for floating, elevated surfaces.
 pub fn elevation() -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into()).blur_radius(px(1.0)),
-        BoxShadow::new(px(0.0), px(12.0), BLACK.alpha(0.35).into())
-            .blur_radius(px(28.0))
-            .spread_radius(px(-8.0)),
+        BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into()).blur_radius(px(2.0)),
+        BoxShadow::new(px(0.0), px(10.0), BLACK.alpha(0.32).into())
+            .blur_radius(px(24.0))
+            .spread_radius(px(-6.0)),
     ]
 }
 
-// ── Typography helpers ───────────────────────────────────────────────────────
+// ── Icons & typography ───────────────────────────────────────────────────────
 
-/// A text run with an explicit size & color.
+pub fn icon(path: &'static str, size: f32, tint: Rgba) -> impl IntoElement {
+    svg().path(path).size(px(size)).text_color(tint).flex_none()
+}
+
 pub fn label(text: impl Into<SharedString>, size: f32, c: Rgba) -> Div {
     div().text_size(px(size)).text_color(c).child(text.into())
 }
 
-/// Small uppercase section marker ("SENSITIVITY", "POWER").
-pub fn eyebrow(text: impl Into<SharedString>) -> Div {
-    label(text, 10.5, TEXT_3).font_weight(FontWeight::SEMIBOLD)
+pub fn section_heading(text: impl Into<SharedString>) -> Div {
+    label(text, 13.5, TEXT).font_weight(FontWeight::SEMIBOLD)
 }
 
 // ── Structure ────────────────────────────────────────────────────────────────
 
-/// Elevated surface with a single hairline.
 pub fn panel() -> Div {
     div()
         .bg(SURFACE)
         .border_1()
         .border_color(HAIRLINE)
-        .rounded(px(14.0))
+        .rounded(px(12.0))
 }
 
 pub fn divider() -> Div {
@@ -119,11 +153,8 @@ pub fn vdivider(height: f32) -> Div {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// Accent-filled primary action.
     Primary,
-    /// Neutral raised button with hairline.
     Secondary,
-    /// Text-only quiet action (hover reveals surface).
     Ghost,
 }
 
@@ -134,14 +165,14 @@ pub fn button(
 ) -> Stateful<Div> {
     let base = div()
         .id(id)
-        .h(px(32.0))
-        .px(px(14.0))
+        .h(px(30.0))
+        .px(px(12.0))
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(8.0))
+        .rounded(px(7.5))
         .cursor_pointer()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
@@ -164,8 +195,12 @@ pub fn button(
     }
 }
 
-/// Square glyph button (⚙, ↻). Optional dot badge for pending attention.
-pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, badge: bool) -> Stateful<Div> {
+/// Borderless native-style toolbar icon button (hover reveals surface).
+pub fn svg_icon_button(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    badge: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
@@ -175,14 +210,9 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, badge: bool) -
         .items_center()
         .justify_center()
         .rounded(px(8.0))
-        .border_1()
-        .border_color(HAIRLINE)
-        .bg(SURFACE)
         .cursor_pointer()
-        .text_size(px(15.0))
-        .text_color(TEXT_2)
-        .hover(|s| s.bg(HOVER).text_color(TEXT).border_color(HAIRLINE_STRONG))
-        .child(glyph)
+        .hover(|s| s.bg(HOVER))
+        .child(icon(icon_path, 16.5, TEXT_2))
         .when(badge, |this| {
             this.child(
                 div()
@@ -193,13 +223,31 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, badge: bool) -
                     .rounded_full()
                     .bg(ACCENT)
                     .border_1()
-                    .border_color(SURFACE),
+                    .border_color(CHROME),
             )
         })
 }
 
-/// macOS-style switch (visual only — the parent row owns the click).
-pub fn switch(on: bool) -> Div {
+/// Physics-spring animated toggle switch (smooth thumb glide + track color blend).
+pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
+    let off_track = if enabled {
+        color(0x30, 0x35, 0x41)
+    } else {
+        color(0x23, 0x27, 0x30)
+    };
+    let on_track = if enabled {
+        ACCENT
+    } else {
+        color(0x23, 0x27, 0x30)
+    };
+    let off_thumb = if enabled {
+        color(0xac, 0xb2, 0xbe)
+    } else {
+        TEXT_DISABLED
+    };
+    let on_thumb = if enabled { WHITE } else { TEXT_DISABLED };
+    let target = on && enabled;
+
     div()
         .w(px(34.0))
         .h(px(20.0))
@@ -208,35 +256,44 @@ pub fn switch(on: bool) -> Div {
         .p(px(2.0))
         .flex()
         .items_center()
-        .bg(if on { ACCENT } else { color(0x2a, 0x2d, 0x33) })
-        .when(on, |d| d.justify_end())
-        .when(!on, |d| d.justify_start())
-        .child(
-            div()
-                .size(px(16.0))
-                .rounded_full()
-                .bg(if on { WHITE } else { color(0x8a, 0x8f, 0x98) })
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.4).into()).blur_radius(px(2.0)),
-                ]),
+        .with_spring(
+            id,
+            SpringAnimation::new(SpringConfig::new(520.0, 34.0, 1.0)).to(target),
+            move |el, phase| {
+                let track = phase.interpolate_clamped(off_track, on_track);
+                let thumb = phase.interpolate_clamped(off_thumb, on_thumb);
+                let offset = phase.interpolate_clamped(0.0_f32, 14.0_f32);
+                el.bg(track).child(
+                    div()
+                        .ml(px(offset))
+                        .size(px(16.0))
+                        .rounded_full()
+                        .bg(thumb)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into())
+                                .blur_radius(px(2.0)),
+                        ]),
+                )
+            },
         )
+        .into_any_element()
 }
 
-/// Recessed track hosting `segment`s.
+/// Recessed segmented control track (`outer_radius = 9px`, `inset = 3px`).
 pub fn segmented() -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(2.0))
         .p(px(3.0))
-        .rounded(px(10.0))
+        .rounded(px(9.0))
         .bg(WELL)
         .border_1()
         .border_color(HAIRLINE)
 }
 
-/// One option inside a `segmented` track. The active option becomes a raised
-/// neutral thumb (no accent flood); disabled options are dimmed & inert.
+/// macOS / Linear-style segmented option: exact concentric radius (`6px`),
+/// refined raised neutral fill when active (no heavy blue border spam!).
 pub fn segment(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -246,137 +303,86 @@ pub fn segment(
     div()
         .id(id)
         .flex_1()
-        .h(px(30.0))
-        .px(px(10.0))
+        .h(px(28.0))
+        .px(px(8.0))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded(px(6.0))
         .text_size(px(12.5))
-        .when(active, |d| {
-            d.bg(HOVER)
-                .border_1()
+        .border_1()
+        .when(active && enabled, |d| {
+            d.bg(SELECTED_PILL)
                 .border_color(HAIRLINE_STRONG)
                 .text_color(TEXT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .shadow(vec![
-                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.45).into()).blur_radius(px(2.0)),
+                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into()).blur_radius(px(2.0)),
                 ])
         })
+        .when(active && !enabled, |d| {
+            d.bg(RAISED)
+                .border_color(HAIRLINE)
+                .text_color(TEXT_DISABLED)
+                .font_weight(FontWeight::MEDIUM)
+        })
         .when(!active && enabled, |d| {
-            d.text_color(TEXT_2)
+            d.border_color(TRANSPARENT)
+                .text_color(TEXT_2)
                 .cursor_pointer()
                 .hover(|s| s.bg(RAISED).text_color(TEXT))
         })
-        .when(!enabled, |d| d.text_color(TEXT_4))
+        .when(!active && !enabled, |d| {
+            d.border_color(TRANSPARENT).text_color(TEXT_DISABLED)
+        })
         .child(text.into())
 }
 
-/// DPI stage chip for a `segmented` track: LED dot + DPI value.
-pub fn stage_chip(id: impl Into<ElementId>, dpi: u32, led: Rgba, active: bool) -> Stateful<Div> {
+pub fn stage_dot(led: Rgba, size: f32, active: bool) -> Div {
     div()
-        .id(id)
-        .flex_1()
-        .h(px(38.0))
-        .px(px(12.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0))
-        .rounded(px(7.0))
-        .child(
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .bg(led)
-                .when(active, |d| d.shadow(vec![glow(led, 0.7, 6.0, 0.0)])),
-        )
-        .child(
-            label(format!("{dpi}"), 13.5, if active { TEXT } else { TEXT_2 }).font_weight(
-                if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                },
-            ),
-        )
-        .when(active, |d| {
-            d.bg(HOVER)
-                .border_1()
-                .border_color(HAIRLINE_STRONG)
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.45).into()).blur_radius(px(2.0)),
-                ])
-        })
-        .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(RAISED)))
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(led)
+        .border_1()
+        .border_color(WHITE.alpha(if active { 0.35 } else { 0.16 }))
 }
 
-/// Full-width settings row: title, description and trailing switch. The whole
-/// row is the hit target.
 pub fn toggle_row(
-    id: impl Into<ElementId>,
+    id: &'static str,
     title: &'static str,
-    desc: impl Into<SharedString>,
+    desc: Option<SharedString>,
     on: bool,
+    enabled: bool,
 ) -> Stateful<Div> {
+    let title_color = if enabled { TEXT } else { TEXT_DISABLED };
+    let desc_color = if enabled { TEXT_3 } else { TEXT_DISABLED };
     div()
         .id(id)
         .w_full()
-        .px(px(18.0))
-        .py(px(14.0))
+        .px(px(16.0))
+        .py(px(10.5))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(24.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(RAISED))
+        .gap(px(18.0))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(RAISED)))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
-                .child(label(title, 13.5, TEXT).font_weight(FontWeight::MEDIUM))
-                .child(label(desc, 12.0, TEXT_3)),
+                .gap(px(2.0))
+                .child(label(title, 13.0, title_color).font_weight(FontWeight::MEDIUM))
+                .when_some(desc, |d, copy| d.child(label(copy, 12.0, desc_color))),
         )
-        .child(switch(on))
+        .child(switch((id, 1usize), on, enabled))
 }
 
-/// Key / value line for identity & info tables.
-pub fn info_row(key: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
-    div()
-        .w_full()
-        .py(px(11.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(24.0))
-        .child(label(key, 13.0, TEXT_2))
-        .child(label(value, 13.0, TEXT).font_weight(FontWeight::MEDIUM))
-}
-
-/// Compact status capsule with a colored status dot.
-pub fn status_pill(text: impl Into<SharedString>, dot: Rgba) -> Div {
-    div()
-        .h(px(22.0))
-        .px(px(9.0))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.0))
-        .rounded_full()
-        .bg(RAISED)
-        .border_1()
-        .border_color(HAIRLINE)
-        .child(div().size(px(6.0)).rounded_full().bg(dot))
-        .child(label(text, 11.0, TEXT_2).font_weight(FontWeight::MEDIUM))
-}
-
-/// Semantic battery color: charging → positive, ≤10% critical, ≤20% warning.
 pub fn battery_color(level: Option<u8>, charging: bool, online: bool) -> Rgba {
     if !online {
-        TEXT_4
+        TEXT_DISABLED
     } else if charging {
         POSITIVE
     } else {
@@ -388,13 +394,12 @@ pub fn battery_color(level: Option<u8>, charging: bool, online: bool) -> Rgba {
     }
 }
 
-/// Horizontal battery glyph with proportional fill.
 pub fn battery_glyph(level: Option<u8>, charging: bool, online: bool) -> Div {
     let c = battery_color(level, charging, online);
     let ratio = level
-        .map(|b| (b as f32 / 100.0).clamp(0.06, 1.0))
+        .map(|b| (b as f32 / 100.0).clamp(0.08, 1.0))
         .unwrap_or(0.0);
-    let frame = if online { TEXT_3 } else { TEXT_4 };
+    let frame = if online { TEXT_2 } else { TEXT_DISABLED };
     div()
         .flex()
         .flex_none()
@@ -402,8 +407,8 @@ pub fn battery_glyph(level: Option<u8>, charging: bool, online: bool) -> Div {
         .gap(px(1.5))
         .child(
             div()
-                .w(px(22.0))
-                .h(px(11.0))
+                .w(px(23.0))
+                .h(px(12.0))
                 .rounded(px(3.0))
                 .border_1()
                 .border_color(frame)
@@ -416,257 +421,199 @@ pub fn battery_glyph(level: Option<u8>, charging: bool, online: bool) -> Div {
                         .bg(if c == TEXT { TEXT_2 } else { c }),
                 ),
         )
-        .child(div().w(px(2.0)).h(px(4.0)).rounded_r(px(1.0)).bg(frame))
+        .child(div().w(px(2.0)).h(px(5.0)).rounded_r(px(1.0)).bg(frame))
 }
 
-/// Horizontal proportional meter (DPI range, etc.).
-pub fn meter(ratio: f32, fill: Rgba) -> Div {
-    div()
+/// Logarithmic DPI position in `[0.0, 1.0]`.
+pub fn dpi_bar_ratio(dpi: u32, min_dpi: u32, max_dpi: u32) -> f32 {
+    let min_l = (min_dpi.max(50) as f32).ln();
+    let max_l = (max_dpi.max(min_dpi + 1) as f32).ln();
+    let cur_l = (dpi.clamp(min_dpi, max_dpi) as f32).ln();
+    ((cur_l - min_l) / (max_l - min_l)).clamp(0.0, 1.0)
+}
+
+/// Logarithmic DPI track with physics-spring animated fill & thumb, stage-colored
+/// markers along the track, and well-spaced static scale ticks.
+pub fn dpi_scale_bar(
+    dpi: u32,
+    min_dpi: u32,
+    max_dpi: u32,
+    stage_markers: &[(u32, Rgba)],
+) -> Div {
+    let target_r = dpi_bar_ratio(dpi, min_dpi, max_dpi).clamp(0.015, 0.985);
+    let mid_ticks: &[u32] = &[400, 1_600, 6_400];
+    let markers: Vec<(f32, Rgba)> = stage_markers
+        .iter()
+        .filter(|&&(sv, _)| sv != dpi && sv >= min_dpi && sv <= max_dpi)
+        .map(|&(sv, col)| (dpi_bar_ratio(sv, min_dpi, max_dpi).clamp(0.015, 0.985), col))
+        .collect();
+
+    let track = div()
+        .relative()
         .w_full()
-        .h(px(6.0))
-        .rounded_full()
-        .bg(WELL)
-        .border_1()
-        .border_color(HAIRLINE)
-        .child(
-            div()
-                .h_full()
-                .w(relative(ratio.clamp(0.02, 1.0)))
-                .rounded_full()
-                .bg(fill)
-                .shadow(vec![glow(fill, 0.35, 8.0, 0.0)]),
-        )
-}
-
-// ── Hardware illustration ────────────────────────────────────────────────────
-
-/// Layered top-down mouse silhouette built from GPUI primitives:
-/// split L/R buttons, recessed scroll wheel with DPI-stage LED halo, DPI
-/// button + status LED, protruding thumb buttons, palm contour highlight and a
-/// soft floor shadow. `scale = 1.0` renders roughly 124 × 200 px.
-pub fn mouse_art(scale: f32, led: Rgba, lit: bool) -> Div {
-    const W: f32 = 112.0;
-    const H: f32 = 184.0;
-    const BTN_H: f32 = 82.0;
-    let p = |v: f32| px(v * scale);
-    let led_on = if lit { led } else { TEXT_4 };
-    let mid = W / 2.0;
-
-    let thumb = |top: f32| {
-        div()
-            .absolute()
-            .left(p(0.0))
-            .top(p(top))
-            .w(p(9.0))
-            .h(p(25.0))
-            .rounded(p(4.0))
-            .border_1()
-            .border_color(color(0x4a, 0x4e, 0x56))
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(color(0x3d, 0x40, 0x47), 0.0),
-                linear_color_stop(color(0x26, 0x28, 0x2d), 1.0),
-            ))
-    };
-
-    let button_half = |left_side: bool| {
-        let d = div()
-            .absolute()
-            .top(p(0.0))
-            .w(p(mid - 1.0))
-            .h(p(BTN_H))
-            .border_b_1()
-            .border_color(BLACK.alpha(0.55))
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(color(0x35, 0x38, 0x3f), 0.0),
-                linear_color_stop(color(0x23, 0x25, 0x2a), 1.0),
-            ));
-        if left_side {
-            d.left(p(0.0)).rounded_tl(p(56.0)).rounded_bl(p(4.0))
-        } else {
-            d.right(p(0.0)).rounded_tr(p(56.0)).rounded_br(p(4.0))
-        }
-    };
-
-    let ridge = |top: f32| {
-        div()
-            .absolute()
-            .left(p(2.0))
-            .top(p(top))
-            .w(p(6.0))
-            .h(p(1.2))
-            .rounded_full()
-            .bg(BLACK.alpha(0.55))
-    };
-
-    let shell = div()
-        .absolute()
-        .left(p(6.0))
-        .top(p(0.0))
-        .w(p(W))
-        .h(p(H))
-        .rounded_t(p(56.0))
-        .rounded_b(p(52.0))
-        .border_1()
-        .border_color(color(0x3a, 0x3d, 0x44))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(color(0x2c, 0x2f, 0x35), 0.0),
-            linear_color_stop(color(0x13, 0x14, 0x17), 1.0),
-        ))
-        .shadow(vec![
-            BoxShadow::new(px(0.0), p(14.0), BLACK.alpha(0.55).into()).blur_radius(p(26.0)),
-        ])
-        // Split primary buttons + center seam.
-        .child(button_half(true))
-        .child(button_half(false))
-        .child(
-            div()
-                .absolute()
-                .left(p(mid - 1.5))
-                .top(p(0.0))
-                .w(p(2.0))
-                .h(p(BTN_H))
-                .bg(CANVAS),
-        )
-        // Palm contour highlight.
-        .child(
-            div()
-                .absolute()
-                .left(p(14.0))
-                .top(p(BTN_H + 12.0))
-                .w(p(W - 30.0))
-                .h(p(70.0))
-                .rounded_t(p(22.0))
-                .rounded_b(p(40.0))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(WHITE.alpha(0.05), 0.0),
-                    linear_color_stop(WHITE.alpha(0.0), 1.0),
-                )),
-        )
-        // Left-edge specular.
-        .child(
-            div()
-                .absolute()
-                .left(p(5.0))
-                .top(p(34.0))
-                .w(p(1.5))
-                .h(p(108.0))
-                .rounded_full()
-                .bg(WHITE.alpha(0.07)),
-        )
-        // Scroll wheel well with LED halo.
-        .child(
-            div()
-                .absolute()
-                .left(p(mid - 9.0))
-                .top(p(16.0))
-                .w(p(18.0))
-                .h(p(42.0))
-                .rounded(p(9.0))
-                .bg(color(0x08, 0x09, 0x0b))
-                .border_1()
-                .border_color(if lit {
-                    led.alpha(0.65)
-                } else {
-                    HAIRLINE_STRONG
-                })
-                .when(lit, |d| d.shadow(vec![glow(led, 0.45, 14.0 * scale, 1.0)]))
-                .child(
+        .h(px(14.0))
+        .flex()
+        .items_center()
+        .with_spring(
+            "dpi-scale-spring",
+            SpringAnimation::new(SpringConfig::new(360.0, 29.0, 1.0)).to(target_r),
+            move |el, r| {
+                let r = r.clamp(0.015, 0.985);
+                let mut t = el.child(
+                    div()
+                        .w_full()
+                        .h(px(5.0))
+                        .rounded_full()
+                        .bg(WELL)
+                        .border_1()
+                        .border_color(HAIRLINE)
+                        .child(div().h_full().w(relative(r)).rounded_full().bg(ACCENT)),
+                );
+                for &(sr, col) in &markers {
+                    t = t.child(
+                        div()
+                            .absolute()
+                            .left(relative(sr))
+                            .ml(px(-3.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(col)
+                            .border_1()
+                            .border_color(SURFACE),
+                    );
+                }
+                t.child(
                     div()
                         .absolute()
-                        .left(p(3.0))
-                        .top(p(5.0))
-                        .w(p(10.0))
-                        .h(p(30.0))
-                        .rounded(p(5.0))
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(color(0x2a, 0x2c, 0x31), 0.0),
-                            linear_color_stop(color(0x46, 0x49, 0x50), 1.0),
-                        ))
-                        .child(ridge(6.0))
-                        .child(ridge(11.0))
-                        .child(ridge(16.0))
-                        .child(ridge(21.0)),
-                ),
-        )
-        // DPI button.
-        .child(
-            div()
-                .absolute()
-                .left(p(mid - 5.5))
-                .top(p(64.0))
-                .w(p(11.0))
-                .h(p(13.0))
-                .rounded(p(3.0))
-                .bg(color(0x1c, 0x1e, 0x22))
-                .border_1()
-                .border_color(color(0x3a, 0x3d, 0x44)),
-        )
-        // DPI stage status LED.
-        .child(
-            div()
-                .absolute()
-                .left(p(mid - 3.0))
-                .top(p(BTN_H + 9.0))
-                .size(p(6.0))
-                .rounded_full()
-                .bg(led_on)
-                .when(lit, |d| d.shadow(vec![glow(led, 0.8, 8.0 * scale, 0.5)])),
-        )
-        // Rear light strip.
-        .child(
-            div()
-                .absolute()
-                .left(p(mid - 10.0))
-                .bottom(p(20.0))
-                .w(p(20.0))
-                .h(p(2.0))
-                .rounded_full()
-                .bg(if lit {
-                    led.alpha(0.55)
-                } else {
-                    TEXT_4.alpha(0.6)
-                }),
+                        .left(relative(r))
+                        .ml(px(-6.5))
+                        .size(px(13.0))
+                        .rounded_full()
+                        .bg(TEXT)
+                        .border_2()
+                        .border_color(ACCENT)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.5).into())
+                                .blur_radius(px(3.0)),
+                        ]),
+                )
+            },
         );
+
+    let mut tick_row = div().relative().w_full().h(px(15.0));
+    tick_row = tick_row.child(
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .child(label(fmt_num(min_dpi), 11.0, TEXT_3)),
+    );
+    for &t in mid_ticks {
+        if t > min_dpi && t < max_dpi {
+            let tr = dpi_bar_ratio(t, min_dpi, max_dpi);
+            tick_row = tick_row.child(
+                div()
+                    .absolute()
+                    .left(relative(tr))
+                    .top_0()
+                    .w(px(52.0))
+                    .ml(px(-26.0))
+                    .flex()
+                    .justify_center()
+                    .child(label(fmt_num(t), 11.0, TEXT_3)),
+            );
+        }
+    }
+    tick_row = tick_row.child(
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .child(label(fmt_num(max_dpi), 11.0, TEXT_3)),
+    );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(track)
+        .child(tick_row)
+}
+
+/// Smooth GPU-accelerated fade + subtle vertical glide when screens or tabs appear.
+pub fn animate_enter(id: impl Into<ElementId>, el: Div) -> AnyElement {
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+        |d, t| d.opacity(t).mt(px((1.0 - t) * 8.0)),
+    )
+    .into_any_element()
+}
+
+/// Smooth GPU-accelerated fade + subtle horizontal slide when revealing inline controls.
+pub fn animate_reveal(id: impl Into<ElementId>, el: Div) -> AnyElement {
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+        |d, t| d.opacity(t).mr(px((1.0 - t) * -8.0)),
+    )
+    .into_any_element()
+}
+
+// ── Clean architectural multi-layer SVG mouse illustration ───────────────────
+
+/// Crisp top-down sculpted gaming mouse illustration — separate monochrome SVG
+/// layers for realistic matte-graphite shading, recessed scroll well, machined
+/// tread grooves, flush contoured side buttons, soft contact shadow, and smooth
+/// optional breathing LED glow.
+pub fn mouse_art(scale: f32, led: Rgba, lit: bool, breathing: bool) -> Div {
+    let w = 160.0 * scale;
+    let h = 240.0 * scale;
+    let layer = |path: &'static str, tint: Rgba| {
+        svg()
+            .path(path)
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(w))
+            .h(px(h))
+            .text_color(tint)
+    };
 
     div()
         .relative()
         .flex_none()
-        .w(p(W + 12.0))
-        .h(p(H + 16.0))
-        // Floor shadow.
-        .child(
-            div()
-                .absolute()
-                .left(p(22.0))
-                .bottom(p(2.0))
-                .w(p(W - 20.0))
-                .h(p(10.0))
-                .rounded_full()
-                .bg(BLACK.alpha(0.6))
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(0.0), BLACK.alpha(0.7).into()).blur_radius(p(12.0)),
-                ]),
-        )
-        // Ambient LED bloom behind the shell.
+        .w(px(w))
+        .h(px(h))
+        .child(layer("mouse/shadow.svg", BLACK.alpha(0.45)))
+        .child(layer("mouse/side-buttons.svg", color(0x50, 0x58, 0x67)))
+        .child(layer("mouse/body.svg", color(0x25, 0x2a, 0x34)))
+        .child(layer("mouse/triggers.svg", color(0x31, 0x38, 0x45)))
+        .child(layer("mouse/highlight.svg", WHITE.alpha(0.08)))
+        .child(layer("mouse/rim.svg", color(0x63, 0x6c, 0x7e)))
+        .child(layer("mouse/wheel-well.svg", color(0x0b, 0x0d, 0x11)))
+        .child(layer("mouse/wheel.svg", color(0x52, 0x5b, 0x6b)))
+        .child(layer("mouse/wheel-grooves.svg", color(0x14, 0x17, 0x1d)))
         .when(lit, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .left(p(6.0 + mid - 28.0))
-                    .top(p(8.0))
-                    .size(p(56.0))
-                    .rounded_full()
-                    .bg(led.alpha(0.05))
-                    .shadow(vec![glow(led, 0.16, 46.0 * scale, 6.0 * scale)]),
-            )
+            let dot = div()
+                .absolute()
+                .left(px(77.0 * scale))
+                .top(px(76.5 * scale))
+                .size(px((6.0 * scale).max(4.0)))
+                .rounded_full()
+                .bg(led)
+                .shadow(vec![glow(led, 0.85, 7.0 * scale, 1.0)]);
+            if breathing {
+                d.child(dot.with_animation(
+                    "mouse-led-breath",
+                    Animation::new(Duration::from_millis(2200))
+                        .repeat()
+                        .with_easing(pulsating_between(0.32, 1.0)),
+                    |el, alpha| el.opacity(alpha),
+                ))
+            } else {
+                d.child(dot)
+            }
         })
-        // Thumb buttons peek out from under the left flank.
-        .child(thumb(92.0))
-        .child(thumb(121.0))
-        .child(shell)
 }

@@ -83,6 +83,7 @@ impl ConnectionKind {
         }
     }
 
+    #[allow(dead_code)]
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Wireless1K => "2.4G 1K",
@@ -148,7 +149,7 @@ impl Default for MouseSettings {
             active_dpi_index: 1,
             max_dpi_stages: 4,
             profile_index: 0,
-            lod_level: 1,
+            lod_level: 2,
             debounce_ms: 4,
             motion_sync: true,
             ripple_control: false,
@@ -175,10 +176,10 @@ impl MouseSettings {
 
     pub fn lod_label(&self) -> &'static str {
         match self.lod_level {
-            0 => "0.7 mm",
-            1 => "1.0 mm",
-            2 => "2.0 mm",
-            _ => "Auto",
+            1 => "0.7 mm",
+            2 => "1.0 mm",
+            3 => "2.0 mm",
+            _ => "1.0 mm",
         }
     }
 }
@@ -190,6 +191,7 @@ pub struct DeviceState {
     pub product_name: String,
     pub vendor_id: u16,
     pub product_id: u16,
+    #[allow(dead_code)]
     pub protocol: &'static str,
     #[allow(dead_code)]
     pub category: DeviceCategory,
@@ -219,6 +221,7 @@ impl DeviceState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn model_subtitle(&self) -> String {
         format!(
             "{} · VID {:04X} PID {:04X}",
@@ -241,6 +244,7 @@ pub enum DeviceCommand {
     SetDebounceMs { device_id: String, ms: u8 },
     SetLod { device_id: String, level: u8 },
     SetSleep { device_id: String, enabled: bool, secs: u16 },
+    SetDpiLed { device_id: String, enabled: bool, mode: u8 },
     RefreshDevice { device_id: String },
     RescanAll,
 }
