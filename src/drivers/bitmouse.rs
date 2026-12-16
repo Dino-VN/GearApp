@@ -342,8 +342,10 @@ impl BitMouseDriver {
         }
         let pkt2 = build_packet(CMD_GET_MOUSE_ONLINE_STATUS, 3, 1, TARGET_WIRELESS_MOUSE, &[]);
         match self.transfer_fast(&pkt2) {
-            Ok(r2) if r2[2] != 0xFF => Some(r2[BASE_OFFSET] != 0),
-            _ => Some(true),
+            // In ATK Hub v3 (`g7`), `mouseStatus == 0` means awake/online and `!= 0` means sleeping.
+            Ok(r2) if r2[2] != 0xFF => Some(r2[BASE_OFFSET] == 0),
+            Ok(_) => Some(false),
+            Err(_) => Some(false),
         }
     }
 
