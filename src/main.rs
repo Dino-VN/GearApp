@@ -9,6 +9,7 @@ mod device;
 mod drivers;
 mod hid_worker;
 mod models;
+mod mouse_images;
 mod settings;
 mod single_instance;
 mod theme;
@@ -16,6 +17,7 @@ mod tray;
 mod updater;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -42,6 +44,7 @@ actions!(
 );
 use gpui_platform::application;
 use hid_worker::{HidEvent, HidWorker};
+use mouse_images::MouseImageCache;
 use settings::AppSettings;
 use theme::*;
 use tray::{GearTray, TrayAction};
@@ -86,6 +89,7 @@ pub struct GearCore {
     worker: HidWorker,
     tray: Option<GearTray>,
     settings: AppSettings,
+    image_cache: MouseImageCache,
     real_devices: Vec<DeviceState>,
     blocked_devices: Vec<BlockedDevice>,
     demo_devices: Vec<DeviceState>,
@@ -137,6 +141,7 @@ impl GearCore {
             worker,
             tray,
             settings,
+            image_cache: MouseImageCache::new(),
             real_devices: Vec::new(),
             blocked_devices: Vec::new(),
             demo_devices: demo_devices(),
@@ -161,6 +166,9 @@ impl GearCore {
         };
         if core.demo_mode {
             core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
+            for dev in &core.demo_devices {
+                core.image_cache.ensure(&display_name(dev));
+            }
         }
 
         if auto_check {
@@ -201,6 +209,8 @@ impl GearCore {
                     let now = Instant::now();
                     let mut hardware_dpi_events: Vec<(String, usize, u32)> = Vec::new();
                     for dev in &devices {
+                        self.image_cache.ensure(&display_name(dev));
+                        self.image_cache.ensure(&dev.name);
                         let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
                         if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
                             let suppressed = self
@@ -355,6 +365,10 @@ impl GearCore {
             if self.last_update_check.elapsed() >= Duration::from_secs(interval_hours * 3600) {
                 self.trigger_update_check(false, cx);
             }
+        }
+
+        if self.image_cache.drain_completed() {
+            changed = true;
         }
 
         if let Some(tray) = &self.tray {
@@ -822,6 +836,7 @@ struct Snapshot {
     devices: Vec<DeviceState>,
     blocked: Vec<BlockedDevice>,
     selected: Option<DeviceState>,
+    mouse_images: HashMap<String, Arc<gpui::Image>>,
     has_real: bool,
     demo_mode: bool,
     scanning: bool,
@@ -832,10 +847,22 @@ struct Snapshot {
 
 impl Snapshot {
     fn capture(core: &GearCore) -> Self {
+        let active = core.active_devices();
+        let mut mouse_images = HashMap::with_capacity(active.len());
+        for dev in active {
+            if let Some(img) = core
+                .image_cache
+                .get(&display_name(dev))
+                .or_else(|| core.image_cache.get(&dev.name))
+            {
+                mouse_images.insert(dev.id.clone(), img);
+            }
+        }
         Self {
-            devices: core.active_devices().to_vec(),
+            devices: active.to_vec(),
             blocked: core.blocked_devices.clone(),
             selected: core.selected_device().cloned(),
+            mouse_images,
             has_real: !core.real_devices.is_empty(),
             demo_mode: core.demo_mode,
             scanning: core.scanning,
@@ -1106,6 +1133,9 @@ impl GearAppView {
         self.core.update(cx, |core, cx| {
             core.demo_mode = true;
             core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
+            for dev in &core.demo_devices {
+                core.image_cache.ensure(&display_name(dev));
+            }
             core.refresh_tray_tooltip();
             cx.notify();
         });
@@ -1610,7 +1640,16 @@ impl GearAppView {
                 .iter()
                 .enumerate()
                 .map(|(i, dev)| {
-                    self.device_square_card(dev, i, card_w, card_h, art_scale, viewport, cx)
+                    self.device_square_card(
+                        dev,
+                        snap.mouse_images.get(&dev.id).cloned(),
+                        i,
+                        card_w,
+                        card_h,
+                        art_scale,
+                        viewport,
+                        cx,
+                    )
                 })
                 .collect();
 
@@ -1682,6 +1721,7 @@ impl GearAppView {
     fn device_square_card(
         &self,
         dev: &DeviceState,
+        image: Option<Arc<gpui::Image>>,
         index: usize,
         card_w: f32,
         card_h: f32,
@@ -1790,6 +1830,7 @@ impl GearAppView {
                 led,
                 lit: led_lit,
                 breathing: led_breathing,
+                image,
             },
             hero,
             viewport,
@@ -2082,7 +2123,12 @@ impl GearAppView {
         let bar = self.unified_bar(window, snap, left, center, right, cx);
 
         let body = match self.studio_tab {
-            StudioTab::Overview => self.overview_tab(dev, window.viewport_size(), cx),
+            StudioTab::Overview => self.overview_tab(
+                dev,
+                snap.mouse_images.get(&dev.id).cloned(),
+                window.viewport_size(),
+                cx,
+            ),
             StudioTab::Performance => self.performance_tab(dev, cx),
         };
 
@@ -2123,6 +2169,7 @@ impl GearAppView {
     fn overview_tab(
         &self,
         dev: &DeviceState,
+        image: Option<Arc<gpui::Image>>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2175,6 +2222,7 @@ impl GearAppView {
                     led,
                     lit: led_lit,
                     breathing: led_breathing,
+                    image,
                 },
                 hero,
                 viewport,

@@ -5,12 +5,12 @@
 //! filled pills (accent blue reserved strictly for primary actions, switches,
 //! and the active DPI stage), exact concentric corner radii, and clean vector SVGs.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Pixels,
-    Rgba, SharedString, Size, SpringAnimation, SpringConfig, Stateful, canvas, div, prelude::*,
-    pulsating_between, px, relative, svg,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Image,
+    ObjectFit, Pixels, Rgba, SharedString, Size, SpringAnimation, SpringConfig, Stateful, canvas,
+    div, img, prelude::*, pulsating_between, px, relative, svg,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -751,11 +751,12 @@ pub struct HeroFlight {
     pub epoch: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MouseLook {
     pub led: Rgba,
     pub lit: bool,
     pub breathing: bool,
+    pub image: Option<Arc<Image>>,
 }
 
 const HERO_MS: u64 = 580;
@@ -802,7 +803,7 @@ pub fn hero_mouse(
         );
 
     let Some(flight) = flight.filter(|f| f.from.viewport == viewport) else {
-        return slot.child(mouse_art(scale, look.led, look.lit, look.breathing));
+        return slot.child(mouse_visual(scale, &look));
     };
 
     let probe = probe.clone();
@@ -814,9 +815,7 @@ pub fn hero_mouse(
         move |el, p| {
             let Some(target) = probe.get(&key).filter(|r| r.viewport == viewport) else {
                 // Destination not laid out yet (first frame only): stay hidden.
-                return el
-                    .opacity(0.0)
-                    .child(mouse_art(scale, look.led, look.lit, look.breathing));
+                return el.opacity(0.0).child(mouse_visual(scale, &look));
             };
             // Vertical lags horizontal a touch → a natural arc instead of a ruler line.
             let tx = critical_curve(p, 8.6);
@@ -831,9 +830,31 @@ pub fn hero_mouse(
             let dy = f32::from(from_center.y - to_center.y) * (1.0 - ty);
             el.left(px((slot_w - 160.0 * s) / 2.0 + dx))
                 .top(px((slot_h - 240.0 * s) / 2.0 + dy))
-                .child(mouse_art(s, look.led, look.lit, look.breathing))
+                .child(mouse_visual(s, &look))
         },
     ))
+}
+
+fn mouse_visual(scale: f32, look: &MouseLook) -> Div {
+    if let Some(photo) = &look.image {
+        let w = 160.0 * scale;
+        let h = 240.0 * scale;
+        return div()
+            .relative()
+            .flex_none()
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(photo.clone())
+                    .w(px(w))
+                    .h(px(h))
+                    .object_fit(ObjectFit::Contain),
+            );
+    }
+    mouse_art(scale, look.led, look.lit, look.breathing)
 }
 
 /// Smoothly spring-animated DPI stage card wrapper (interpolates surface fill,
