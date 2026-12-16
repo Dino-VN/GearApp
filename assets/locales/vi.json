@@ -300,5 +300,7 @@
   "notify.update_installed_banner": "Đã cài đặt GearApp v{version} — đang khởi động lại…",
   "notify.macos_unbundled": "Mở GearApp.app từ thư mục Applications để bật thông báo macOS.",
   "notify.macos_disabled": "Thông báo đang tắt — bật GearApp trong Cài đặt hệ thống → Thông báo.",
-  "notify.macos_error": "Lỗi thông báo macOS: {error}"
+  "notify.macos_error": "Lỗi thông báo macOS: {error}",
+  "notify.device_connected": "Đã kết nối {device}",
+  "notify.device_disconnected": "Đã ngắt kết nối {device}"
 }

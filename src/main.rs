@@ -842,6 +842,13 @@ impl WriteQueue {
     fn clear_in_flight(&mut self) {
         self.in_flight.clear();
     }
+
+    /// Drop any queued or in-flight writes belonging to an unplugged device so
+    /// stale commands cannot fire errors or outlive a hot-plug disconnect.
+    fn purge_device(&mut self, device_id: &str) {
+        self.pending.retain(|k, _| k.device_id() != device_id);
+        self.in_flight.retain(|k, _| k.device_id() != device_id);
+    }
 }
 
 struct CoreGlobal(Entity<GearCore>);
@@ -859,8 +866,10 @@ pub struct GearCore {
     demo_devices: Vec<DeviceState>,
     demo_mode: bool,
     scanning: bool,
+    has_initial_scan: bool,
     selected_device_id: Option<String>,
     status_banner: Option<(String, bool)>,
+    hotplug_toast: Option<(String, bool, Instant)>,
     update_status: UpdateStatus,
     updater_tx: Sender<UpdaterMsg>,
     updater_rx: Receiver<UpdaterMsg>,
@@ -921,8 +930,10 @@ impl GearCore {
             demo_devices: demo_devices(),
             demo_mode: force_demo,
             scanning: !force_demo,
+            has_initial_scan: force_demo,
             selected_device_id: None,
             status_banner: None,
+            hotplug_toast: None,
             update_status: UpdateStatus::Idle,
             updater_tx,
             updater_rx,
@@ -975,6 +986,15 @@ impl GearCore {
         let mut changed = false;
         let now = Instant::now();
 
+        if self
+            .hotplug_toast
+            .as_ref()
+            .is_some_and(|(_, _, expires)| now >= *expires)
+        {
+            self.hotplug_toast = None;
+            changed = true;
+        }
+
         for cmd in self.write_queue.flush_due(now) {
             if let Some(key) = write_key_for(&cmd)
                 && key.is_dpi_or_profile()
@@ -996,6 +1016,34 @@ impl GearCore {
                     self.scanning = scanning;
                     let had_real = !self.real_devices.is_empty();
                     let now = Instant::now();
+
+                    // Diff previous vs incoming real devices for hot-plug cleanup and toasts.
+                    let disconnected: Vec<(String, String)> = if !scanning {
+                        self.real_devices
+                            .iter()
+                            .filter(|old| !devices.iter().any(|cur| cur.id == old.id))
+                            .map(|old| (old.id.clone(), display_name(old)))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let connected: Vec<String> = if !scanning {
+                        devices
+                            .iter()
+                            .filter(|cur| !self.real_devices.iter().any(|old| old.id == cur.id))
+                            .map(display_name)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    for (gone_id, _) in &disconnected {
+                        self.write_queue.purge_device(gone_id);
+                        self.last_known_dpi.remove(gone_id);
+                        self.last_battery_alert.remove(gone_id);
+                        self.last_charging_state.remove(gone_id);
+                        self.suppress_dpi_notify_until.remove(gone_id);
+                    }
+
                     self.write_queue.protect_snapshot(&mut devices, now);
                     let mut hardware_dpi_events: Vec<(String, usize, u32)> = Vec::new();
                     for dev in &devices {
@@ -1035,6 +1083,39 @@ impl GearCore {
                             self.selected_device_id =
                                 self.real_devices.first().map(|d| d.id.clone());
                         }
+                    } else if !self.demo_mode {
+                        self.selected_device_id = None;
+                        if self.status_banner.as_ref().is_some_and(|(_, err)| *err) {
+                            self.status_banner = None;
+                        }
+                    }
+
+                    if !scanning {
+                        if self.has_initial_scan {
+                            let lang = &self.settings.language;
+                            if let Some((_, gone_name)) = disconnected.first() {
+                                self.hotplug_toast = Some((
+                                    i18n::tr_fmt(
+                                        lang,
+                                        "notify.device_disconnected",
+                                        &[("device", gone_name)],
+                                    ),
+                                    false,
+                                    now + Duration::from_millis(3500),
+                                ));
+                            } else if let Some(new_name) = connected.first() {
+                                self.hotplug_toast = Some((
+                                    i18n::tr_fmt(
+                                        lang,
+                                        "notify.device_connected",
+                                        &[("device", new_name)],
+                                    ),
+                                    true,
+                                    now + Duration::from_millis(3500),
+                                ));
+                            }
+                        }
+                        self.has_initial_scan = true;
                     }
                     for (name, stage_index, dpi) in hardware_dpi_events {
                         self.notify_hardware_dpi(&name, stage_index, dpi, cx);
@@ -1764,6 +1845,7 @@ struct Snapshot {
     scanning: bool,
     settings: AppSettings,
     status_banner: Option<(String, bool)>,
+    hotplug_toast: Option<(String, bool)>,
     update_status: UpdateStatus,
 }
 
@@ -1801,6 +1883,10 @@ impl Snapshot {
             scanning: core.scanning,
             settings: core.settings.clone(),
             status_banner: core.status_banner.clone(),
+            hotplug_toast: core
+                .hotplug_toast
+                .as_ref()
+                .map(|(msg, connected, _)| (msg.clone(), *connected)),
             update_status: core.update_status.clone(),
         }
     }
@@ -2052,6 +2138,7 @@ pub struct GearAppView {
     screen: Screen,
     studio_tab: StudioTab,
     settings_return: Screen,
+    active_studio_device_id: Option<String>,
     nav_epoch: usize,
     screen_epoch: usize,
     nav_dir: NavDir,
@@ -2119,6 +2206,7 @@ impl GearAppView {
             screen,
             studio_tab,
             settings_return,
+            active_studio_device_id: None,
             nav_epoch: 0,
             screen_epoch: 0,
             nav_dir: NavDir::Up,
@@ -2222,6 +2310,7 @@ impl GearAppView {
         self.dpi_edit_text = None;
         let from = self.hero_probe.get(&card_hero_key(&device_id));
         let hero_device = device_id.clone();
+        self.active_studio_device_id = Some(device_id.clone());
         self.core.update(cx, |core, cx| {
             core.selected_device_id = Some(device_id);
             core.refresh_tray_tooltip();
@@ -2248,6 +2337,7 @@ impl GearAppView {
                 self.screen == Screen::Studio && self.studio_tab == StudioTab::Overview;
             let device_id = self.core.read(cx).selected_device().map(|d| d.id.clone());
             self.screen = Screen::Devices;
+            self.active_studio_device_id = None;
             self.begin_nav(NavDir::Back, true);
             // Reverse shared-element flight: showcase → the device's card.
             if from_showcase
@@ -2291,7 +2381,19 @@ impl GearAppView {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.screen = self.settings_return;
+        let mut target = self.settings_return;
+        if target == Screen::Studio {
+            let core = self.core.read(cx);
+            let still_present = match &self.active_studio_device_id {
+                Some(id) => core.active_devices().iter().any(|d| &d.id == id),
+                None => core.selected_device().is_some(),
+            };
+            if !still_present {
+                target = Screen::Devices;
+                self.active_studio_device_id = None;
+            }
+        }
+        self.screen = target;
         self.begin_nav(NavDir::Back, true);
         cx.notify();
     }
@@ -2343,6 +2445,7 @@ impl GearAppView {
             cx.notify();
         });
         self.screen = Screen::Devices;
+        self.active_studio_device_id = None;
         cx.notify();
     }
 
@@ -2862,6 +2965,25 @@ impl GearAppView {
                 .border_color(CRITICAL.alpha(0.48))
                 .shadow(elevation())
                 .child(label(msg.clone(), 12.5, CRITICAL).font_weight(FontWeight::MEDIUM))
+                .into_any_element(),
+        )
+    }
+
+    fn hotplug_toast(&self, snap: &Snapshot) -> Option<AnyElement> {
+        let (msg, connected) = snap.hotplug_toast.as_ref()?;
+        let accent = if *connected { POSITIVE } else { WARNING };
+        Some(
+            panel()
+                .px(px(14.0))
+                .py(px(9.0))
+                .bg(SURFACE)
+                .border_color(accent.alpha(0.42))
+                .shadow(elevation())
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().size(px(7.0)).rounded_full().bg(accent))
+                .child(label(msg.clone(), 12.5, TEXT).font_weight(FontWeight::MEDIUM))
                 .into_any_element(),
         )
     }
@@ -7746,6 +7868,25 @@ impl GearAppView {
 impl Render for GearAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = Snapshot::capture(self.core.read(cx));
+
+        // If the mouse currently open in Studio was unplugged, return cleanly to
+        // Devices and clear any transient modals, DPI text input, or drag state.
+        if self.screen == Screen::Studio {
+            let still_present = match &self.active_studio_device_id {
+                Some(active_id) => snap.devices.iter().any(|d| &d.id == active_id),
+                None => snap.selected.is_some(),
+            };
+            if !still_present {
+                self.screen = Screen::Devices;
+                self.active_studio_device_id = None;
+                self.dpi_edit_text = None;
+                self.dpi_edit_fresh = false;
+                self.orbit_dragging = None;
+                self.btn_test.reset();
+                self.begin_nav(NavDir::Back, true);
+            }
+        }
+
         if let Some(dev) = &snap.selected {
             let stage_dpis: Vec<u32> = dev.settings.dpi_stages.iter().map(|st| st.x).collect();
             self.dpi_roll.sync(
@@ -7999,6 +8140,7 @@ impl Render for GearAppView {
         let floating_toasts: Vec<AnyElement> = self
             .update_banner(&snap, cx)
             .into_iter()
+            .chain(self.hotplug_toast(&snap))
             .chain(self.error_banner(&snap))
             .collect();
         let toast_overlay = (!floating_toasts.is_empty()).then(|| {
@@ -8548,5 +8690,51 @@ mod tests {
             &switched[0],
             DeviceCommand::SetProfile { profile: 2, .. }
         ));
+    }
+
+    #[test]
+    fn write_queue_purge_device_clears_only_unplugged_device() {
+        let mut q = WriteQueue::default();
+        let t0 = Instant::now();
+
+        q.enqueue(
+            DeviceCommand::SetPollingRate {
+                device_id: "m1".into(),
+                hz: 4000,
+            },
+            t0,
+        );
+        q.enqueue(
+            DeviceCommand::SetPollingRate {
+                device_id: "m2".into(),
+                hz: 2000,
+            },
+            t0,
+        );
+        // Move both into in_flight, then add a fresh pending edit on m1 and m2.
+        assert_eq!(q.flush_due(t0 + Duration::from_millis(200)).len(), 2);
+        q.enqueue(
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 0,
+                dpi: 1600,
+            },
+            t0 + Duration::from_millis(250),
+        );
+        q.enqueue(
+            DeviceCommand::SetStageDpi {
+                device_id: "m2".into(),
+                stage_index: 0,
+                dpi: 800,
+            },
+            t0 + Duration::from_millis(250),
+        );
+
+        // Unplugging m1 drops both its pending & in-flight entries without touching m2.
+        q.purge_device("m1");
+        assert!(!q.pending.keys().any(|k| k.device_id() == "m1"));
+        assert!(!q.in_flight.keys().any(|k| k.device_id() == "m1"));
+        assert!(q.pending.keys().any(|k| k.device_id() == "m2"));
+        assert!(q.in_flight.keys().any(|k| k.device_id() == "m2"));
     }
 }

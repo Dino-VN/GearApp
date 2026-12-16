@@ -76,6 +76,31 @@ pub trait MouseDriver: Send {
     fn set_button_binding(&mut self, slot: ButtonSlot, binding: ButtonBinding) -> Result<(), String>;
 }
 
+/// USB Vendor IDs currently supported across registered protocol drivers.
+pub const SUPPORTED_VIDS: &[u16] = &[0x373B, 0x3554];
+
+/// Lightweight sorted fingerprint of all currently enumerated HID interfaces
+/// belonging to [`SUPPORTED_VIDS`]. Calling this after `HidApi::refresh_devices`
+/// opens zero handles and sends zero USB packets, making ~1 Hz hot-plug
+/// detection virtually free while ignoring unrelated USB peripherals.
+pub fn supported_hid_topology_signature(api: &HidApi) -> Vec<(u16, u16, u16, u16, String)> {
+    let mut sig: Vec<(u16, u16, u16, u16, String)> = api
+        .device_list()
+        .filter(|info| SUPPORTED_VIDS.contains(&info.vendor_id()))
+        .map(|info| {
+            (
+                info.vendor_id(),
+                info.product_id(),
+                info.usage_page(),
+                info.usage(),
+                info.path().to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    sig.sort();
+    sig
+}
+
 /// Discover all supported real HID devices using registered protocol drivers.
 pub fn discover_all_devices(api: &HidApi) -> DiscoveryResult {
     let mut drivers: Vec<Box<dyn MouseDriver>> = Vec::new();

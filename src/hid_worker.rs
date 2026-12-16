@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use hidapi::HidApi;
 
 use crate::device::{ButtonSlot, DeviceCommand, DeviceState};
-use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver, discover_all_devices};
+use crate::drivers::{
+    BlockedDevice, HardwareEvent, MouseDriver, discover_all_devices,
+    supported_hid_topology_signature,
+};
 
 #[derive(Clone, Debug)]
 pub enum HidEvent {
@@ -211,17 +214,21 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         scanning: true,
     });
 
+    let mut last_topology = supported_hid_topology_signature(&api);
     let initial = discover_all_devices(&api);
     let mut drivers = initial.drivers;
     let mut blocked = initial.blocked;
     emit_snapshot(&drivers, &blocked, &evt_tx, false);
 
     let mut last_battery_poll = Instant::now();
+    let mut last_topology_check = Instant::now();
     let mut last_rescan = Instant::now();
 
     loop {
         let mut needs_rescan = false;
+        let mut manual_rescan = false;
         let mut snapshot_dirty = false;
+        let mut pending_write_error: Option<String> = None;
 
         // 1. Drain & coalesce UI commands so rapid inputs only write final state.
         let mut raw_cmds = Vec::new();
@@ -231,6 +238,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         for cmd in coalesce_commands(raw_cmds) {
             match cmd {
                 DeviceCommand::RescanAll => {
+                    manual_rescan = true;
                     needs_rescan = true;
                 }
                 DeviceCommand::RefreshDevice { device_id } => {
@@ -244,10 +252,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 });
                             }
                             Err(e) => {
-                                let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("Refresh failed: {e}"),
-                                    is_error: true,
-                                });
+                                pending_write_error = Some(format!("Refresh failed: {e}"));
                                 needs_rescan = true;
                             }
                         }
@@ -269,10 +274,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 });
                             }
                             Err(e) => {
-                                let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("DPI stage update failed: {e}"),
-                                    is_error: true,
-                                });
+                                pending_write_error = Some(format!("DPI stage update failed: {e}"));
                             }
                         }
                     }
@@ -294,10 +296,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 });
                             }
                             Err(e) => {
-                                let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("DPI write failed: {e}"),
-                                    is_error: true,
-                                });
+                                pending_write_error = Some(format!("DPI write failed: {e}"));
                             }
                         }
                     }
@@ -309,10 +308,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_stage_color(stage_index, color) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("DPI color update failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("DPI color update failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -329,10 +325,8 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 });
                             }
                             Err(e) => {
-                                let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("Polling rate update failed: {e}"),
-                                    is_error: true,
-                                });
+                                pending_write_error =
+                                    Some(format!("Polling rate update failed: {e}"));
                             }
                         }
                     }
@@ -348,10 +342,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 });
                             }
                             Err(e) => {
-                                let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("Profile switch failed: {e}"),
-                                    is_error: true,
-                                });
+                                pending_write_error = Some(format!("Profile switch failed: {e}"));
                             }
                         }
                     }
@@ -359,10 +350,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetMotionSync { device_id, enabled } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_motion_sync(enabled) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Motion Sync failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Motion Sync failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -371,10 +359,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetRippleControl { device_id, enabled } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_ripple_control(enabled) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Ripple Control failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Ripple Control failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -383,10 +368,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetAngleSnapping { device_id, enabled } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_angle_snapping(enabled) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Angle Snapping failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Angle Snapping failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -395,10 +377,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetDebounceMs { device_id, ms } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_debounce_ms(ms) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Debounce update failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Debounce update failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -407,10 +386,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetLod { device_id, level } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_lod(level) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("LOD update failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("LOD update failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -423,10 +399,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_sleep(enabled, secs) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Sleep setting failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Sleep setting failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -435,10 +408,8 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetSensorMode { device_id, mode } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_sensor_mode(mode) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Sensor sampling rate failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error =
+                                Some(format!("Sensor sampling rate failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -447,10 +418,8 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 DeviceCommand::SetLongRange { device_id, enabled } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_long_range(enabled) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Ultra Long Range update failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error =
+                                Some(format!("Ultra Long Range update failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -465,10 +434,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_dpi_led(enabled, mode, brightness, speed) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("DPI LED update failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("DPI LED update failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -481,10 +447,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                 } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
                         if let Err(e) = drv.set_button_binding(slot, binding) {
-                            let _ = evt_tx.send(HidEvent::StatusNotice {
-                                text: format!("Button remap failed: {e}"),
-                                is_error: true,
-                            });
+                            pending_write_error = Some(format!("Button remap failed: {e}"));
                         } else {
                             snapshot_dirty = true;
                         }
@@ -533,7 +496,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         } else {
             Duration::from_secs(4)
         };
-        if !drivers.is_empty() && last_battery_poll.elapsed() >= poll_interval {
+        if !drivers.is_empty() && !needs_rescan && last_battery_poll.elapsed() >= poll_interval {
             last_battery_poll = Instant::now();
             for drv in &mut drivers {
                 match drv.poll_status() {
@@ -545,19 +508,57 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
             }
         }
 
-        // 4. Periodic hot-plug / permission rescan when no devices are opened yet (every 4 seconds).
-        if drivers.is_empty() && last_rescan.elapsed() >= Duration::from_secs(4) {
+        // 4. Lightweight USB HID hot-plug detection (every 800 ms, or immediately after a write error).
+        // Detects newly plugged-in or unplugged ATK/VXE mice & dongles whether 0, 1, or many devices are open,
+        // while completely ignoring unrelated USB peripherals.
+        if !needs_rescan
+            && (pending_write_error.is_some()
+                || last_topology_check.elapsed() >= Duration::from_millis(800))
+        {
+            last_topology_check = Instant::now();
+            if api.refresh_devices().is_ok() {
+                let sig = supported_hid_topology_signature(&api);
+                if sig != last_topology {
+                    last_topology = sig;
+                    needs_rescan = true;
+                }
+            }
+        }
+        // Only surface a write error banner if the device is still connected; if it was
+        // unplugged mid-write, the hot-plug rescan + disconnected toast handles it cleanly.
+        if !needs_rescan
+            && let Some(text) = pending_write_error
+        {
+            let _ = evt_tx.send(HidEvent::StatusNotice {
+                text,
+                is_error: true,
+            });
+        }
+
+        // 5. Periodic permission retry when a mouse was blocked (e.g. macOS Input Monitoring newly granted).
+        if !needs_rescan
+            && drivers.is_empty()
+            && !blocked.is_empty()
+            && last_rescan.elapsed() >= Duration::from_secs(4)
+        {
             needs_rescan = true;
         }
 
         if needs_rescan {
             last_rescan = Instant::now();
+            last_topology_check = Instant::now();
             last_battery_poll = Instant::now();
-            emit_snapshot(&drivers, &blocked, &evt_tx, true);
+            if manual_rescan {
+                emit_snapshot(&drivers, &blocked, &evt_tx, true);
+            } else {
+                // Brief settle window so sibling HID interfaces on a newly plugged USB device finish enumerating.
+                thread::sleep(Duration::from_millis(120));
+            }
             // Drop old handles before refreshing HID device enumeration.
             drivers.clear();
             blocked.clear();
             if api.refresh_devices().is_ok() {
+                last_topology = supported_hid_topology_signature(&api);
                 let res = discover_all_devices(&api);
                 drivers = res.drivers;
                 blocked = res.blocked;

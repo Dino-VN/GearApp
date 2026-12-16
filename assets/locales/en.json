@@ -300,5 +300,7 @@
   "notify.update_installed_banner": "Installed GearApp v{version} — restarting…",
   "notify.macos_unbundled": "Launch GearApp.app from Applications to enable macOS notifications.",
   "notify.macos_disabled": "Notifications disabled — enable GearApp in System Settings → Notifications.",
-  "notify.macos_error": "macOS notifications error: {error}"
+  "notify.macos_error": "macOS notifications error: {error}",
+  "notify.device_connected": "Connected {device}",
+  "notify.device_disconnected": "Disconnected {device}"
 }
