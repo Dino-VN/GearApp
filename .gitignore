@@ -3,5 +3,6 @@ tools/*/target
 .DS_Store
 *.old
 *.glb
+/models-raw/
 .gearapp-keys.env
 /dist

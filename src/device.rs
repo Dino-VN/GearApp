@@ -3,7 +3,9 @@
 //! Adding a new device category (keyboard, headset, etc.) or protocol driver
 //! only requires implementing `drivers::DeviceDriver` and mapping into these types.
 
-use crate::models::SensorKind;
+use crate::models::{
+    BatteryLifeEstimate, LodMode, RemainingBatteryEstimate, SensorKind, lookup_battery_life,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceCategory {
@@ -116,6 +118,81 @@ impl DpiStage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ButtonSlot {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+    Back = 3,
+    Forward = 4,
+    Dpi = 5,
+}
+
+impl ButtonSlot {
+    pub const ALL: [Self; 6] = [
+        Self::Left,
+        Self::Right,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+        Self::Dpi,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn default_binding(self) -> ButtonBinding {
+        match self {
+            Self::Left => ButtonBinding::LeftClick,
+            Self::Right => ButtonBinding::RightClick,
+            Self::Middle => ButtonBinding::MiddleClick,
+            Self::Back => ButtonBinding::SideBack,
+            Self::Forward => ButtonBinding::SideForward,
+            Self::Dpi => ButtonBinding::DpiCycle,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonBinding {
+    LeftClick,
+    RightClick,
+    MiddleClick,
+    SideBack,
+    SideForward,
+    DoubleClick,
+    ScrollUp,
+    ScrollDown,
+    DpiCycle,
+    DpiUp,
+    DpiDown,
+    PollingRateCycle,
+    ProfileCycle,
+    PlayPause,
+    NextTrack,
+    PrevTrack,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    /// Keyboard key + USB HID modifier bitmask (`LCtrl=0x01, LShift=0x02, LAlt=0x04, LWin=0x08`).
+    KeyCombo { modifiers: u8, keycode: u8 },
+    Disabled,
+}
+
+impl ButtonBinding {
+    pub const fn default_six() -> [Self; 6] {
+        [
+            Self::LeftClick,
+            Self::RightClick,
+            Self::MiddleClick,
+            Self::SideBack,
+            Self::SideForward,
+            Self::DpiCycle,
+        ]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MouseSettings {
     pub polling_rate_hz: u32,
@@ -123,7 +200,7 @@ pub struct MouseSettings {
     pub active_dpi_index: usize,
     pub max_dpi_stages: usize,
     pub profile_index: u8,
-    /// Lift-off distance protocol value (ATK Hub v3 convention: 3 = 0.7mm, 1 = 1.0mm, 2 = 2.0mm).
+    /// Lift-off distance protocol value (sensor-dependent: e.g. 1..=11 for 11-step, 3/1/2 for 3-step, 1/2 for 2-step).
     pub lod_level: u8,
     pub debounce_ms: u8,
     pub motion_sync: bool,
@@ -134,8 +211,17 @@ pub struct MouseSettings {
     pub sleep_secs: u16,
     /// Sensor sampling rate / performance mode (`0 = Standard`, `1 = Competitive`, `2 = Max 20K/13K FPS`).
     pub sensor_mode: u8,
+    /// Ultra Long Range wireless mode (`FarDistanceMode`).
+    pub long_range_mode: bool,
     pub dpi_led_enabled: bool,
+    /// DPI indicator LED mode (`1 = Steady`, `2 = Breathing`).
     pub dpi_led_mode: u8,
+    /// DPI indicator LED brightness (`0 = Low`, `1 = Medium`, `2 = High`).
+    pub dpi_led_brightness: u8,
+    /// DPI indicator LED breathing speed (`0 = Slow`, `1 = Medium`, `2 = Fast`).
+    pub dpi_led_speed: u8,
+    /// Configured action for each of the 6 physical buttons (Left, Right, Middle, Back, Forward, DPI).
+    pub button_bindings: [ButtonBinding; 6],
 }
 
 impl Default for MouseSettings {
@@ -159,8 +245,12 @@ impl Default for MouseSettings {
             sleep_enabled: true,
             sleep_secs: 180,
             sensor_mode: 0,
+            long_range_mode: false,
             dpi_led_enabled: true,
             dpi_led_mode: 1,
+            dpi_led_brightness: 1,
+            dpi_led_speed: 1,
+            button_bindings: ButtonBinding::default_six(),
         }
     }
 }
@@ -184,6 +274,20 @@ impl MouseSettings {
             2 => "2.0 mm",
             _ => "1.0 mm",
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn lod_tenths_mm(&self, sensor: SensorKind) -> Option<u16> {
+        sensor.lod_mode().tenths_mm_for(self.lod_level)
+    }
+
+    #[allow(dead_code)]
+    pub fn lod_label_for(&self, sensor: SensorKind) -> String {
+        if sensor.lod_mode() == LodMode::None {
+            return "—".to_string();
+        }
+        let tenths = self.lod_tenths_mm(sensor).unwrap_or(10);
+        format!("{}.{} mm", tenths / 10, tenths % 10)
     }
 }
 
@@ -210,6 +314,8 @@ pub struct DeviceState {
     pub serial: String,
     pub has_dpi_led: bool,
     #[allow(dead_code)]
+    pub has_long_range: bool,
+    #[allow(dead_code)]
     pub is_demo: bool,
     pub settings: MouseSettings,
     pub last_synced_label: String,
@@ -234,12 +340,35 @@ impl DeviceState {
             self.product_id
         )
     }
+
+    pub fn battery_life_estimate(&self) -> Option<BatteryLifeEstimate> {
+        let (cid, mid) = self.cid_mid?;
+        lookup_battery_life(
+            self.protocol,
+            cid,
+            mid,
+            &self.firmware,
+            self.settings.sensor_mode,
+        )
+    }
+
+    pub fn remaining_battery_estimate(&self) -> Option<RemainingBatteryEstimate> {
+        let est = self.battery_life_estimate()?;
+        let pct = self.battery?;
+        Some(est.estimate_remaining(pct, self.settings.polling_rate_hz))
+    }
+
+    pub fn supports_polling_rate_bind(&self) -> bool {
+        !(self.protocol.contains("BitMouse") || self.protocol.contains("NearLink"))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum DeviceCommand {
     SetActiveDpiStage { device_id: String, stage_index: usize },
     SetStageDpi { device_id: String, stage_index: usize, dpi: u32 },
+    #[allow(dead_code)]
+    SetStageColor { device_id: String, stage_index: usize, color: (u8, u8, u8) },
     SetPollingRate { device_id: String, hz: u32 },
     SetProfile { device_id: String, profile: u8 },
     SetMotionSync { device_id: String, enabled: bool },
@@ -249,7 +378,20 @@ pub enum DeviceCommand {
     SetLod { device_id: String, level: u8 },
     SetSleep { device_id: String, enabled: bool, secs: u16 },
     SetSensorMode { device_id: String, mode: u8 },
-    SetDpiLed { device_id: String, enabled: bool, mode: u8 },
+    #[allow(dead_code)]
+    SetLongRange { device_id: String, enabled: bool },
+    SetDpiLed {
+        device_id: String,
+        enabled: bool,
+        mode: u8,
+        brightness: u8,
+        speed: u8,
+    },
+    SetButtonBinding {
+        device_id: String,
+        slot: ButtonSlot,
+        binding: ButtonBinding,
+    },
     RefreshDevice { device_id: String },
     RescanAll,
 }
@@ -277,9 +419,11 @@ pub fn demo_devices() -> Vec<DeviceState> {
             dongle_firmware: Some("1.08".into()),
             serial: "DEMO-01.08.00.01".into(),
             has_dpi_led: false,
+            has_long_range: true,
             is_demo: true,
             settings: MouseSettings {
                 polling_rate_hz: 4000,
+                lod_level: 4,
                 ..MouseSettings::default()
             },
             last_synced_label: "Demo mode".into(),
@@ -303,10 +447,12 @@ pub fn demo_devices() -> Vec<DeviceState> {
             dongle_firmware: None,
             serial: "DEMO-02.28.00.02".into(),
             has_dpi_led: true,
+            has_long_range: true,
             is_demo: true,
             settings: MouseSettings {
                 polling_rate_hz: 1000,
                 active_dpi_index: 2,
+                lod_level: 1,
                 ..MouseSettings::default()
             },
             last_synced_label: "Demo mode".into(),

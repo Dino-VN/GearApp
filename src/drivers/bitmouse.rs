@@ -22,9 +22,14 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 
-use crate::device::{ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings};
+use crate::device::{
+    ButtonBinding, ButtonSlot, ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings,
+};
 use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver};
-use crate::models::{SensorKind, bitmouse_has_dpi_led, lookup_bitmouse_model, lookup_bitmouse_pid};
+use crate::models::{
+    LodMode, SensorKind, bitmouse_has_dpi_led, bitmouse_has_long_range, lookup_bitmouse_model,
+    lookup_bitmouse_pid,
+};
 
 const REPORT_ID: u8 = 0x08;
 const PAYLOAD_LEN: usize = 63;
@@ -44,6 +49,7 @@ const TARGET_WIRELESS_MOUSE: u8 = 1; // Wireless mouse through dongle
 const CMD_SET_REPORT_RATE: u8 = 1;
 const CMD_SET_DPI: u8 = 2;
 const CMD_SET_SILENT_HEIGHT: u8 = 3;
+const CMD_SET_BUTTON_KEY: u8 = 5;
 const CMD_GET_BATTERY_LEVEL: u8 = 7;
 const CMD_GET_CURRENT_MOUSE_CONFIG: u8 = 9;
 const CMD_SET_CURRENT_MOUSE_CONFIG: u8 = 10;
@@ -56,6 +62,7 @@ const CMD_SET_SENSOR_SLEEP_TIME: u8 = 21;
 const CMD_SET_STABILIZATION_TIME: u8 = 22;
 const CMD_GET_ADDRESS_DATA: u8 = 23;
 const CMD_GET_DEVICE_TYPE: u8 = 26;
+const CMD_SET_FAR_DISTANCE: u8 = 27;
 const CMD_GET_DEVICE_VERSION: u8 = 28;
 const CMD_SET_SENSOR_MODEL: u8 = 31;
 const CMD_GET_MOUSE_ONLINE_STATUS: u8 = 35;
@@ -68,7 +75,9 @@ const CMD_GET_MOUSE_FEATURE_SUPPORT: u8 = 177;
 
 const ADDR_DPI_START: u16 = 1;
 const ADDR_SENSOR_MODEL: u16 = 74;
+const ADDR_FAR_DISTANCE: u16 = 75;
 const ADDR_LIGHT_CONFIG: u16 = 76;
+const ADDR_KEY_MATRIX: u16 = 82;
 
 /// Known BITMOUSE wireless receiver PIDs (fallback if GetDeviceType returns unknown).
 fn is_known_receiver_pid(pid: u16) -> bool {
@@ -198,6 +207,77 @@ fn decode_dpi_block(raw: &[u8]) -> Option<(usize, usize, Vec<DpiStage>)> {
         });
     }
     Some((current_idx.min(stages.len().saturating_sub(1)), max_stages, stages))
+}
+
+fn decode_bitmouse_lod(sensor: SensorKind, offset_cal: u8) -> u8 {
+    let max_lvl = match sensor.lod_mode() {
+        LodMode::ElevenStep => 11,
+        LodMode::ThreeStep => 3,
+        _ => 2,
+    };
+    offset_cal.saturating_add(1).clamp(1, max_lvl)
+}
+
+fn encode_bitmouse_lod(sensor: SensorKind, level: u8) -> Option<(u8, [u8; 2])> {
+    let max_lvl = match sensor.lod_mode() {
+        LodMode::ElevenStep => 11,
+        LodMode::ThreeStep => 3,
+        LodMode::TwoStep => 2,
+        LodMode::None => return None,
+    };
+    let clamped = level.clamp(1, max_lvl);
+    Some((clamped, [0, clamped.saturating_sub(1)]))
+}
+
+fn decode_bitmouse_dpi_led(data: &[u8], prev_mode: u8) -> (bool, u8, u8, u8) {
+    let (enabled, mode) = match data.first().copied() {
+        Some(1) => (true, 2), // Breathing
+        Some(2) => (true, 1), // Steady
+        _ => (false, prev_mode),
+    };
+    let brightness = match data.get(1).copied() {
+        Some(85) => 0,
+        Some(170) => 1,
+        Some(255) => 2,
+        _ => 0,
+    };
+    let speed = match data.get(2).copied() {
+        Some(10) => 0,
+        Some(15) => 1,
+        Some(20) => 2,
+        _ => 0,
+    };
+    (enabled, mode, brightness, speed)
+}
+
+fn encode_bitmouse_dpi_led(
+    enabled: bool,
+    mode: u8,
+    brightness: u8,
+    speed: u8,
+) -> ([u8; 3], u8, u8, u8) {
+    let mode_val = if mode == 2 { 2 } else { 1 };
+    let bright_idx = brightness.min(2);
+    let speed_idx = speed.min(2);
+    // BITMOUSE LED modes: 0 = Off, 1 = Breathing, 2 = SteadyOn
+    let proto_mode = if !enabled {
+        0
+    } else if mode_val == 2 {
+        1
+    } else {
+        2
+    };
+    let proto_bright = match bright_idx {
+        0 => 85,
+        1 => 170,
+        _ => 255,
+    };
+    let proto_speed = match speed_idx {
+        0 => 10,
+        1 => 15,
+        _ => 20,
+    };
+    ([proto_mode, proto_bright, proto_speed], mode_val, bright_idx, speed_idx)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -410,6 +490,10 @@ impl BitMouseDriver {
                     if !self.state.has_dpi_led {
                         self.state.settings.dpi_led_enabled = false;
                     }
+                    self.state.has_long_range = bitmouse_has_long_range(cid, mid);
+                    if !self.state.has_long_range {
+                        self.state.settings.long_range_mode = false;
+                    }
                     if let Some(spec) = lookup_bitmouse_model(cid, mid) {
                         self.state.name = spec.name.to_string();
                         self.state.sensor = spec.sensor;
@@ -445,7 +529,7 @@ impl BitMouseDriver {
         self.state.settings.profile_index = reply[BASE_OFFSET].min(3);
         self.state.settings.polling_rate_hz = decode_report_rate(reply[BASE_OFFSET + 2]);
         let offset_cal = reply[BASE_OFFSET + 5];
-        self.state.settings.lod_level = (offset_cal + 1).clamp(1, 3);
+        self.state.settings.lod_level = decode_bitmouse_lod(self.state.sensor, offset_cal);
         self.state.settings.motion_sync = reply[BASE_OFFSET + 6] != 0;
         self.state.settings.angle_snapping = reply[BASE_OFFSET + 7] != 0;
         self.state.settings.ripple_control = reply[BASE_OFFSET + 8] != 0;
@@ -504,23 +588,48 @@ impl BitMouseDriver {
             return;
         }
         match self.get_address_data(ADDR_LIGHT_CONFIG, 3) {
-            Ok(data) => match data.first().copied() {
-                Some(1) => {
-                    self.state.settings.dpi_led_enabled = true;
-                    self.state.settings.dpi_led_mode = 2; // Breathing
-                }
-                Some(2) => {
-                    self.state.settings.dpi_led_enabled = true;
-                    self.state.settings.dpi_led_mode = 1; // Steady
-                }
-                _ => {
-                    // 0 = Off, 0xFF = uninitialized EEPROM / unsupported
-                    self.state.settings.dpi_led_enabled = false;
-                }
-            },
+            Ok(data) => {
+                let (enabled, mode, brightness, speed) =
+                    decode_bitmouse_dpi_led(&data, self.state.settings.dpi_led_mode);
+                self.state.settings.dpi_led_enabled = enabled;
+                self.state.settings.dpi_led_mode = mode;
+                self.state.settings.dpi_led_brightness = brightness;
+                self.state.settings.dpi_led_speed = speed;
+            }
             Err(_) => {
                 self.state.settings.dpi_led_enabled = false;
             }
+        }
+    }
+
+    fn read_long_range(&mut self) {
+        if !self.state.has_long_range {
+            self.state.settings.long_range_mode = false;
+            return;
+        }
+        if let Ok(data) = self.get_address_data(ADDR_FAR_DISTANCE, 1) {
+            if let Some(&val) = data.first() {
+                self.state.settings.long_range_mode = val != 0;
+            }
+        }
+    }
+
+    fn read_button_bindings(&mut self) {
+        let mut raw = Vec::with_capacity(30);
+        for chunk in 0..3u16 {
+            let Ok(part) = self.get_address_data(ADDR_KEY_MATRIX + chunk * 10, 10) else {
+                return;
+            };
+            raw.extend_from_slice(&part);
+        }
+        if raw.len() < 30 {
+            return;
+        }
+        for slot in ButtonSlot::ALL {
+            let off = slot.index() * 5;
+            let entry = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3], raw[off + 4]];
+            self.state.settings.button_bindings[slot.index()] =
+                decode_bitmouse_key_entry(slot, entry);
         }
     }
 
@@ -677,6 +786,8 @@ impl MouseDriver for BitMouseDriver {
         let _ = self.read_dpi_stages();
         self.read_sensor_mode();
         self.read_light_config();
+        self.read_long_range();
+        self.read_button_bindings();
         self.state.last_synced_label = "Live · NearLink HID".into();
         Ok(())
     }
@@ -711,6 +822,18 @@ impl MouseDriver for BitMouseDriver {
         Ok(rounded)
     }
 
+    fn set_stage_color(&mut self, stage_index: usize, color: (u8, u8, u8)) -> Result<(), String> {
+        if stage_index >= self.state.settings.dpi_stages.len() {
+            return Err("DPI stage index out of range".into());
+        }
+        let mut stage = self.state.settings.dpi_stages[stage_index];
+        stage.color = color;
+        let is_active = self.state.settings.active_dpi_index == stage_index;
+        self.write_dpi_stage(stage_index, stage, is_active)?;
+        self.state.settings.dpi_stages[stage_index] = stage;
+        Ok(())
+    }
+
     fn set_polling_rate(&mut self, hz: u32) -> Result<(), String> {
         let code = encode_report_rate(hz);
         let pkt = build_packet(CMD_SET_REPORT_RATE, 3, 1, self.mouse_target(), &[code]);
@@ -732,6 +855,7 @@ impl MouseDriver for BitMouseDriver {
         self.state.settings.profile_index = p;
         let _ = self.read_mouse_config();
         let _ = self.read_dpi_stages();
+        self.read_button_bindings();
         Ok(())
     }
 
@@ -801,13 +925,15 @@ impl MouseDriver for BitMouseDriver {
     }
 
     fn set_lod(&mut self, level: u8) -> Result<(), String> {
-        let clamped = level.clamp(1, 3);
+        let Some((clamped, payload)) = encode_bitmouse_lod(self.state.sensor, level) else {
+            return Ok(());
+        };
         let pkt = build_packet(
             CMD_SET_SILENT_HEIGHT,
             4,
             2,
             self.mouse_target(),
-            &[0, clamped.saturating_sub(1)],
+            &payload,
         );
         let reply = self.transfer(&pkt)?;
         if reply[2] == 0xFF {
@@ -864,30 +990,127 @@ impl MouseDriver for BitMouseDriver {
         Ok(())
     }
 
-    fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String> {
-        // BITMOUSE LED modes: 0 = Off, 1 = Breathing, 2 = SteadyOn
-        let proto_mode = if !enabled {
-            0
-        } else if mode == 2 {
-            1
-        } else {
-            2
-        };
+    fn set_long_range(&mut self, enabled: bool) -> Result<(), String> {
+        let pkt = build_packet(
+            CMD_SET_FAR_DISTANCE,
+            3,
+            1,
+            self.mouse_target(),
+            &[u8::from(enabled)],
+        );
+        let reply = self.transfer(&pkt)?;
+        if reply[2] == 0xFF {
+            return Err("Mouse rejected Ultra Long Range change".into());
+        }
+        self.state.settings.long_range_mode = enabled;
+        Ok(())
+    }
+
+    fn set_dpi_led(
+        &mut self,
+        enabled: bool,
+        mode: u8,
+        brightness: u8,
+        speed: u8,
+    ) -> Result<(), String> {
+        let (payload, mode_val, bright_idx, speed_idx) =
+            encode_bitmouse_dpi_led(enabled, mode, brightness, speed);
         let pkt = build_packet(
             CMD_SET_LED_LIGHT_EFFECT,
             6,
             3,
             self.mouse_target(),
-            &[proto_mode, 170, 15],
+            &payload,
         );
         let reply = self.transfer(&pkt)?;
         if reply[2] == 0xFF {
             return Err("Mouse rejected DPI LED change".into());
         }
         self.state.settings.dpi_led_enabled = enabled;
-        self.state.settings.dpi_led_mode = if mode == 2 { 2 } else { 1 };
+        self.state.settings.dpi_led_mode = mode_val;
+        self.state.settings.dpi_led_brightness = bright_idx;
+        self.state.settings.dpi_led_speed = speed_idx;
         Ok(())
     }
+
+    fn set_button_binding(&mut self, slot: ButtonSlot, binding: ButtonBinding) -> Result<(), String> {
+        let enc = encode_bitmouse_binding(binding)?;
+        let payload = [slot.index() as u8, enc[0], enc[1], enc[2], enc[3]];
+        let pkt = build_packet(CMD_SET_BUTTON_KEY, 8, 5, self.mouse_target(), &payload);
+        let reply = self.transfer(&pkt)?;
+        if reply[2] == 0xFF {
+            return Err("Mouse rejected button remap".into());
+        }
+        self.state.settings.button_bindings[slot.index()] = binding;
+        Ok(())
+    }
+}
+
+fn decode_bitmouse_key_entry(slot: ButtonSlot, b: [u8; 5]) -> ButtonBinding {
+    if b[0] == 0 {
+        return slot.default_binding();
+    }
+    match b[0] {
+        255 => ButtonBinding::Disabled,
+        1 => match b[2] {
+            0 => ButtonBinding::LeftClick,
+            1 => ButtonBinding::RightClick,
+            2 => ButtonBinding::MiddleClick,
+            3 => ButtonBinding::SideBack,
+            4 => ButtonBinding::SideForward,
+            5 => ButtonBinding::DpiCycle,
+            _ => slot.default_binding(),
+        },
+        2 => match u16::from_le_bytes([b[3], b[4]]) {
+            0x00CD => ButtonBinding::PlayPause,
+            0x00B5 => ButtonBinding::NextTrack,
+            0x00B6 => ButtonBinding::PrevTrack,
+            0x00E9 => ButtonBinding::VolumeUp,
+            0x00EA => ButtonBinding::VolumeDown,
+            0x00E2 => ButtonBinding::Mute,
+            _ => slot.default_binding(),
+        },
+        3 => ButtonBinding::KeyCombo {
+            modifiers: b[1],
+            keycode: b[3],
+        },
+        5 => ButtonBinding::DoubleClick,
+        10 => ButtonBinding::DpiCycle,
+        11 => ButtonBinding::DpiUp,
+        12 => ButtonBinding::DpiDown,
+        13 => ButtonBinding::ScrollUp,
+        14 => ButtonBinding::ScrollDown,
+        17..=21 => ButtonBinding::ProfileCycle,
+        _ => slot.default_binding(),
+    }
+}
+
+fn encode_bitmouse_binding(binding: ButtonBinding) -> Result<[u8; 4], String> {
+    Ok(match binding {
+        ButtonBinding::Disabled => [255, 0, 0, 0],
+        ButtonBinding::LeftClick => [1, 0, 0, 0],
+        ButtonBinding::RightClick => [1, 0, 1, 0],
+        ButtonBinding::MiddleClick => [1, 0, 2, 0],
+        ButtonBinding::SideBack => [1, 0, 3, 0],
+        ButtonBinding::SideForward => [1, 0, 4, 0],
+        ButtonBinding::DoubleClick => [5, 2, 30, 0],
+        ButtonBinding::ScrollUp => [13, 0, 0, 0],
+        ButtonBinding::ScrollDown => [14, 0, 0, 0],
+        ButtonBinding::DpiCycle => [10, 0, 0, 0],
+        ButtonBinding::DpiUp => [11, 0, 0, 0],
+        ButtonBinding::DpiDown => [12, 0, 0, 0],
+        ButtonBinding::PollingRateCycle => {
+            return Err("Polling rate cycle binding is not supported on this mouse".into());
+        }
+        ButtonBinding::ProfileCycle => [21, 0, 0, 0],
+        ButtonBinding::PlayPause => [2, 0, 0xCD, 0],
+        ButtonBinding::NextTrack => [2, 0, 0xB5, 0],
+        ButtonBinding::PrevTrack => [2, 0, 0xB6, 0],
+        ButtonBinding::VolumeUp => [2, 0, 0xE9, 0],
+        ButtonBinding::VolumeDown => [2, 0, 0xEA, 0],
+        ButtonBinding::Mute => [2, 0, 0xE2, 0],
+        ButtonBinding::KeyCombo { modifiers, keycode } => [3, modifiers, keycode, 0],
+    })
 }
 
 fn interface_priority(usage_page: u16, usage: u16) -> Option<u8> {
@@ -1002,6 +1225,7 @@ pub fn discover_bitmouse_devices(api: &HidApi) -> BitMouseDiscovery {
                 .unwrap_or("—")
                 .to_string(),
             has_dpi_led: false,
+            has_long_range: false,
             is_demo: false,
             settings: MouseSettings::default(),
             last_synced_label: "Connecting...".into(),
@@ -1114,5 +1338,77 @@ mod tests {
         assert!(!bitmouse_has_dpi_led(2, 1));
         assert!(!bitmouse_has_dpi_led(2, 14));
         assert!(bitmouse_has_dpi_led(2, 17));
+    }
+
+    #[test]
+    fn bitmouse_lod_and_dpi_led_encoding_match_atk_hub() {
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3950Ultra, 0), 1);
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3950Ultra, 10), 11);
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3950Ultra, 20), 11);
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3950, 2), 3);
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3950, 5), 3);
+        assert_eq!(decode_bitmouse_lod(SensorKind::Paw3395Ultra, 5), 2);
+
+        assert_eq!(encode_bitmouse_lod(SensorKind::Paw3950Ultra, 11), Some((11, [0, 10])));
+        assert_eq!(encode_bitmouse_lod(SensorKind::Paw3950Ultra, 15), Some((11, [0, 10])));
+        assert_eq!(encode_bitmouse_lod(SensorKind::Paw3950, 3), Some((3, [0, 2])));
+        assert_eq!(encode_bitmouse_lod(SensorKind::Paw3395Se, 3), Some((2, [0, 1])));
+        assert_eq!(encode_bitmouse_lod(SensorKind::Paw3311, 1), None);
+
+        // Breathing (2) -> proto 1, High (2) -> 255, Slow (0) -> 10
+        let (payload, mode, bright, speed) = encode_bitmouse_dpi_led(true, 2, 2, 0);
+        assert_eq!(payload, [1, 255, 10]);
+        assert_eq!((mode, bright, speed), (2, 2, 0));
+        assert_eq!(decode_bitmouse_dpi_led(&payload, 1), (true, 2, 2, 0));
+
+        // Steady (1) -> proto 2, Low (0) -> 85, Fast (2) -> 20
+        let (payload2, mode2, bright2, speed2) = encode_bitmouse_dpi_led(true, 1, 0, 2);
+        assert_eq!(payload2, [2, 85, 20]);
+        assert_eq!((mode2, bright2, speed2), (1, 0, 2));
+        assert_eq!(decode_bitmouse_dpi_led(&payload2, 2), (true, 1, 0, 2));
+
+        // Off -> proto 0, keeps prev_mode on decode
+        let (off_payload, _, _, _) = encode_bitmouse_dpi_led(false, 2, 1, 1);
+        assert_eq!(off_payload, [0, 170, 15]);
+        assert_eq!(decode_bitmouse_dpi_led(&off_payload, 2), (false, 2, 1, 1));
+
+        // FarDistance packet
+        let far_pkt = build_packet(CMD_SET_FAR_DISTANCE, 3, 1, TARGET_WIRELESS_MOUSE, &[1]);
+        assert_eq!(far_pkt[2], 3);
+        assert_eq!(far_pkt[4], TARGET_WIRELESS_MOUSE);
+        assert_eq!(far_pkt[5], 27);
+        assert_eq!(far_pkt[6], 1);
+        assert_eq!(far_pkt[BASE_OFFSET], 1);
+    }
+
+    #[test]
+    fn bitmouse_button_remapping_matches_atk_hub_v3() {
+        // Factory-default zero byte resolves per slot
+        assert_eq!(
+            decode_bitmouse_key_entry(ButtonSlot::Left, [0, 0, 0, 0, 0]),
+            ButtonBinding::LeftClick
+        );
+        assert_eq!(
+            decode_bitmouse_key_entry(ButtonSlot::Dpi, [0, 0, 0, 0, 0]),
+            ButtonBinding::DpiCycle
+        );
+        assert_eq!(
+            decode_bitmouse_key_entry(ButtonSlot::Back, [255, 0, 0, 0, 0]),
+            ButtonBinding::Disabled
+        );
+        // Ctrl+C read vs write layout
+        assert_eq!(
+            encode_bitmouse_binding(ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x06 }),
+            Ok([3, 0x01, 0x06, 0])
+        );
+        assert_eq!(
+            decode_bitmouse_key_entry(ButtonSlot::Forward, [3, 0x01, 0, 0x06, 0]),
+            ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x06 }
+        );
+        // Mouse button write puts mouseValue at p1 (byte 10)
+        assert_eq!(encode_bitmouse_binding(ButtonBinding::SideForward), Ok([1, 0, 4, 0]));
+        assert_eq!(encode_bitmouse_binding(ButtonBinding::DoubleClick), Ok([5, 2, 30, 0]));
+        assert_eq!(encode_bitmouse_binding(ButtonBinding::PlayPause), Ok([2, 0, 0xCD, 0]));
+        assert!(encode_bitmouse_binding(ButtonBinding::PollingRateCycle).is_err());
     }
 }

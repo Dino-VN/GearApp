@@ -1,0 +1,1383 @@
+{
+  "3": {
+    "1,2": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 34,
+        "max8k": 42
+      },
+      "highPerformance": {
+        "min1k": 152,
+        "max1k": 190,
+        "min8k": 33,
+        "max8k": 40
+      },
+      "corded": {
+        "min1k": 45,
+        "max1k": 56,
+        "min8k": 27,
+        "max8k": 34
+      }
+    },
+    "1,3": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,4": {
+      "lowPerformance": {
+        "min1k": 130,
+        "max1k": 150,
+        "min8k": 23,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 100,
+        "max1k": 120,
+        "min8k": 23,
+        "max8k": 30
+      },
+      "corded": {
+        "min1k": 32,
+        "max1k": 36,
+        "min8k": 20,
+        "max8k": 25
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,5": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,6": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,7": {
+      "lowPerformance": {
+        "min1k": 64,
+        "max1k": 80,
+        "min8k": 13,
+        "max8k": 17
+      },
+      "highPerformance": {
+        "min1k": 61,
+        "max1k": 76,
+        "min8k": 12,
+        "max8k": 16
+      },
+      "corded": {
+        "min1k": 19,
+        "max1k": 23,
+        "min8k": 11,
+        "max8k": 14
+      }
+    },
+    "1,8": {
+      "lowPerformance": {
+        "min1k": 200,
+        "max1k": 250,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 190,
+        "max1k": 238,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      },
+      "longBatterylife": {
+        "max1k": 300,
+        "min8k": 260
+      }
+    },
+    "1,9": {
+      "lowPerformance": {
+        "min1k": 265,
+        "max1k": 320,
+        "min8k": 53,
+        "max8k": 67
+      },
+      "highPerformance": {
+        "min1k": 252,
+        "max1k": 304,
+        "min8k": 51,
+        "max8k": 64
+      },
+      "corded": {
+        "min1k": 72,
+        "max1k": 90,
+        "min8k": 43,
+        "max8k": 54
+      }
+    },
+    "1,10": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,11": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 320,
+        "max1k": 400,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,12": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,13": {
+      "lowPerformance": {
+        "min1k": 64,
+        "max1k": 80,
+        "min8k": 13,
+        "max8k": 17
+      },
+      "highPerformance": {
+        "min1k": 61,
+        "max1k": 76,
+        "min8k": 12,
+        "max8k": 16
+      },
+      "corded": {
+        "min1k": 19,
+        "max1k": 23,
+        "min8k": 11,
+        "max8k": 14
+      }
+    },
+    "1,15": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,16": {
+      "lowPerformance": {
+        "min1k": 300,
+        "max1k": 375,
+        "min8k": 41,
+        "max8k": 50
+      },
+      "highPerformance": {
+        "min1k": 285,
+        "max1k": 356,
+        "min8k": 39,
+        "max8k": 48
+      },
+      "corded": {
+        "min1k": 50,
+        "max1k": 63,
+        "min8k": 31,
+        "max8k": 39
+      },
+      "longBatterylife": {
+        "max1k": 500,
+        "min8k": 475
+      }
+    },
+    "1,17": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 225,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 171,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      },
+      "longBatterylife": {
+        "max1k": 300,
+        "min8k": 260
+      }
+    },
+    "1,19": {
+      "lowPerformance": {
+        "min1k": 300,
+        "max1k": 375,
+        "min8k": 41,
+        "max8k": 50
+      },
+      "highPerformance": {
+        "min1k": 285,
+        "max1k": 356,
+        "min8k": 39,
+        "max8k": 48
+      },
+      "corded": {
+        "min1k": 50,
+        "max1k": 63,
+        "min8k": 31,
+        "max8k": 39
+      },
+      "longBatterylife": {
+        "max1k": 500,
+        "min8k": 475
+      }
+    },
+    "1,21": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 225,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 171,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      },
+      "longBatterylife": {
+        "max1k": 300,
+        "min8k": 260
+      }
+    },
+    "1,23": {
+      "lowPerformance": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 70,
+        "max1k": 80,
+        "min8k": 15,
+        "max8k": 16
+      },
+      "corded": {
+        "min1k": 24,
+        "max1k": 30,
+        "min8k": 12,
+        "max8k": 15
+      }
+    },
+    "1,24": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 210,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 120,
+        "max1k": 150,
+        "min8k": 22,
+        "max8k": 28
+      },
+      "corded": {
+        "min1k": 32,
+        "max1k": 40,
+        "min8k": 20,
+        "max8k": 25
+      }
+    },
+    "1,27": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,28": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,31": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,32": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 320,
+        "max1k": 400,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,33": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,35": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 225,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 171,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      },
+      "longBatterylife": {
+        "max1k": 300,
+        "min8k": 260
+      }
+    },
+    "1,37": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,38": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,39": {
+      "lowPerformance": {
+        "min1k": 640,
+        "max1k": 800,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      }
+    },
+    "1,42": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,45": {
+      "lowPerformance": {
+        "min1k": 265,
+        "max1k": 320,
+        "min8k": 53,
+        "max8k": 67
+      },
+      "highPerformance": {
+        "min1k": 252,
+        "max1k": 304,
+        "min8k": 51,
+        "max8k": 64
+      },
+      "corded": {
+        "min1k": 72,
+        "max1k": 90,
+        "min8k": 43,
+        "max8k": 54
+      }
+    },
+    "1,46": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,50": {
+      "lowPerformance": {
+        "min1k": 300,
+        "max1k": 375,
+        "min8k": 41,
+        "max8k": 50
+      },
+      "highPerformance": {
+        "min1k": 285,
+        "max1k": 356,
+        "min8k": 39,
+        "max8k": 48
+      },
+      "corded": {
+        "min1k": 50,
+        "max1k": 63,
+        "min8k": 31,
+        "max8k": 39
+      },
+      "longBatterylife": {
+        "max1k": 500,
+        "min8k": 475
+      }
+    },
+    "1,52": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,53": {
+      "lowPerformance": {
+        "min1k": 640,
+        "max1k": 800,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      }
+    },
+    "1,54": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,55": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 200,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 100,
+        "max1k": 120,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "corded": {
+        "min1k": 35,
+        "max1k": 40,
+        "min8k": 21,
+        "max8k": 25
+      }
+    },
+    "1,58": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,60": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,61": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,62": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,63": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,64": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,73": {
+      "lowPerformance": {
+        "min1k": 64,
+        "max1k": 80,
+        "min8k": 13,
+        "max8k": 17
+      },
+      "highPerformance": {
+        "min1k": 61,
+        "max1k": 76,
+        "min8k": 12,
+        "max8k": 16
+      },
+      "corded": {
+        "min1k": 19,
+        "max1k": 23,
+        "min8k": 11,
+        "max8k": 14
+      }
+    },
+    "1,80": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,86": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 34,
+        "max8k": 42
+      },
+      "highPerformance": {
+        "min1k": 152,
+        "max1k": 190,
+        "min8k": 33,
+        "max8k": 40
+      },
+      "corded": {
+        "min1k": 45,
+        "max1k": 56,
+        "min8k": 27,
+        "max8k": 34
+      }
+    },
+    "1,87": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 320,
+        "max1k": 400,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      },
+      "longBatterylife": {
+        "max1k": 800,
+        "min8k": 700
+      }
+    },
+    "1,88": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,90": {
+      "lowPerformance": {
+        "min1k": 240,
+        "max1k": 300,
+        "min8k": 24,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 170,
+        "max1k": 214,
+        "min8k": 23,
+        "max8k": 29
+      },
+      "corded": {
+        "min1k": 30,
+        "max1k": 38,
+        "min8k": 19,
+        "max8k": 23
+      }
+    },
+    "1,91": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "2,42": {
+      "lowPerformance": {
+        "min8k": 14,
+        "max1k": 78
+      },
+      "highPerformance": {
+        "min8k": 13,
+        "max1k": 50
+      },
+      "corded": {
+        "min8k": 12,
+        "max1k": 23
+      }
+    },
+    "2,43": {
+      "lowPerformance": {
+        "min8k": 28,
+        "max1k": 150
+      },
+      "highPerformance": {
+        "min8k": 26,
+        "max1k": 96
+      },
+      "corded": {
+        "min8k": 24,
+        "max1k": 43
+      }
+    },
+    "2,46": {
+      "lowPerformance": {
+        "min8k": 28,
+        "max1k": 150
+      },
+      "highPerformance": {
+        "min8k": 26,
+        "max1k": 96
+      },
+      "corded": {
+        "min8k": 24,
+        "max1k": 43
+      }
+    },
+    "2,50": {
+      "lowPerformance": {
+        "min8k": 12,
+        "max1k": 62
+      },
+      "highPerformance": {
+        "min8k": 11,
+        "max1k": 40
+      },
+      "corded": {
+        "min8k": 10,
+        "max1k": 18
+      }
+    },
+    "2,53": {
+      "lowPerformance": {
+        "min8k": 28,
+        "max1k": 150
+      },
+      "highPerformance": {
+        "min8k": 26,
+        "max1k": 96
+      },
+      "corded": {
+        "min8k": 24,
+        "max1k": 43
+      }
+    },
+    "2,56": {
+      "lowPerformance": {
+        "min8k": 28,
+        "max1k": 150
+      },
+      "highPerformance": {
+        "min8k": 26,
+        "max1k": 96
+      },
+      "corded": {
+        "min8k": 24,
+        "max1k": 43
+      }
+    },
+    "2,65": {
+      "lowPerformance": {
+        "min8k": 44,
+        "max1k": 250
+      },
+      "highPerformance": {
+        "min8k": 42,
+        "max1k": 163
+      },
+      "corded": {
+        "min8k": 40,
+        "max1k": 76
+      }
+    },
+    "2,99": {
+      "lowPerformance": {
+        "min8k": 44,
+        "max1k": 250
+      },
+      "highPerformance": {
+        "min8k": 42,
+        "max1k": 163
+      },
+      "corded": {
+        "min8k": 40,
+        "max1k": 76
+      }
+    },
+    "2,100": {
+      "lowPerformance": {
+        "min8k": 44,
+        "max1k": 250
+      },
+      "highPerformance": {
+        "min8k": 42,
+        "max1k": 163
+      },
+      "corded": {
+        "min8k": 40,
+        "max1k": 76
+      }
+    },
+    "2,109": {
+      "lowPerformance": {
+        "min8k": 44,
+        "max1k": 250
+      },
+      "highPerformance": {
+        "min8k": 42,
+        "max1k": 163
+      },
+      "corded": {
+        "min8k": 40,
+        "max1k": 76
+      }
+    },
+    "2,110": {
+      "lowPerformance": {
+        "min8k": 44,
+        "max1k": 250
+      },
+      "highPerformance": {
+        "min8k": 42,
+        "max1k": 163
+      },
+      "corded": {
+        "min8k": 40,
+        "max1k": 76
+      }
+    }
+  },
+  "11": {
+    "1,1": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 200,
+        "min8k": 30,
+        "max8k": 35
+      },
+      "highPerformance": {
+        "min1k": 160,
+        "max1k": 180,
+        "min8k": 30,
+        "max8k": 35
+      },
+      "corded": {
+        "min1k": 33,
+        "max1k": 37,
+        "min8k": 24,
+        "max8k": 30
+      }
+    },
+    "1,9": {
+      "lowPerformance": {
+        "min1k": 640,
+        "max1k": 800,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      }
+    },
+    "1,10": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 200,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 100,
+        "max1k": 120,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "corded": {
+        "min1k": 35,
+        "max1k": 40,
+        "min8k": 21,
+        "max8k": 25
+      }
+    },
+    "1,15": {
+      "lowPerformance": {
+        "min1k": 640,
+        "max1k": 800,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      }
+    },
+    "1,16": {
+      "lowPerformance": {
+        "min1k": 160,
+        "max1k": 200,
+        "min8k": 16,
+        "max8k": 20
+      },
+      "highPerformance": {
+        "min1k": 114,
+        "max1k": 142,
+        "min8k": 15,
+        "max8k": 20
+      },
+      "corded": {
+        "min1k": 20,
+        "max1k": 25,
+        "min8k": 13,
+        "max8k": 15
+      }
+    },
+    "1,19": {
+      "lowPerformance": {
+        "min1k": 480,
+        "max1k": 600,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 103,
+        "max1k": 130,
+        "min8k": 64,
+        "max8k": 80
+      }    },
+    "1,21": {
+      "lowPerformance": {
+        "min1k": 180,
+        "max1k": 200,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "highPerformance": {
+        "min1k": 100,
+        "max1k": 120,
+        "min8k": 25,
+        "max8k": 30
+      },
+      "corded": {
+        "min1k": 35,
+        "max1k": 40,
+        "min8k": 21,
+        "max8k": 25
+      }
+    },
+    "1,23": {
+      "lowPerformance": {
+        "min1k": 640,
+        "max1k": 800,
+        "min8k": 65,
+        "max8k": 80
+      },
+      "highPerformance": {
+        "min1k": 456,
+        "max1k": 570,
+        "min8k": 62,
+        "max8k": 76
+      },
+      "corded": {
+        "min1k": 80,
+        "max1k": 100,
+        "min8k": 50,
+        "max8k": 62
+      }
+    }
+  }
+}

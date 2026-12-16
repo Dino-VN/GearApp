@@ -13,6 +13,9 @@ pub enum TrayAction {
 pub struct GearTray {
     tray: TrayIcon,
     status_item: MenuItem,
+    open_item: MenuItem,
+    rescan_item: MenuItem,
+    quit_item: MenuItem,
     open_id: MenuId,
     rescan_id: MenuId,
     quit_id: MenuId,
@@ -20,12 +23,18 @@ pub struct GearTray {
 }
 
 impl GearTray {
-    pub fn create() -> Result<Self, String> {
+    pub fn create(
+        status_label: &str,
+        open_label: &str,
+        rescan_label: &str,
+        quit_label: &str,
+        tooltip: &str,
+    ) -> Result<Self, String> {
         let menu = Menu::new();
-        let status_item = MenuItem::new("GearApp · Scanning...", false, None);
-        let open_item = MenuItem::new("Open GearApp", true, None);
-        let rescan_item = MenuItem::new("Rescan Devices", true, None);
-        let quit_item = MenuItem::new("Quit GearApp", true, None);
+        let status_item = MenuItem::new(status_label, false, None);
+        let open_item = MenuItem::new(open_label, true, None);
+        let rescan_item = MenuItem::new(rescan_label, true, None);
+        let quit_item = MenuItem::new(quit_label, true, None);
 
         let open_id = open_item.id().clone();
         let rescan_id = rescan_item.id().clone();
@@ -42,7 +51,7 @@ impl GearTray {
 
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("GearApp · ATK Control Center");
+            .with_tooltip(tooltip);
 
         #[cfg(target_os = "macos")]
         let builder = builder
@@ -59,11 +68,20 @@ impl GearTray {
         Ok(Self {
             tray,
             status_item,
+            open_item,
+            rescan_item,
+            quit_item,
             open_id,
             rescan_id,
             quit_id,
-            last_status_text: "GearApp · Scanning...".into(),
+            last_status_text: status_label.to_string(),
         })
+    }
+
+    pub fn set_labels(&mut self, open_label: &str, rescan_label: &str, quit_label: &str) {
+        self.open_item.set_text(open_label);
+        self.rescan_item.set_text(rescan_label);
+        self.quit_item.set_text(quit_label);
     }
 
     pub fn update_status(&mut self, summary: &str) {

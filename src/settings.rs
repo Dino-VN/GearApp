@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    /// Active UI language code (e.g. `"vi"`, `"en"`, or any custom `<code>.json` in `locales/`).
+    pub language: String,
     /// Launch GearApp automatically when the user logs in / boots the OS.
     pub launch_at_login: bool,
     /// Keep GearApp running in the Menu Bar / System Tray when the window is closed.
@@ -37,6 +39,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            language: crate::i18n::DEFAULT_LANG.to_string(),
             launch_at_login: false,
             run_in_background: true,
             start_minimized: true,

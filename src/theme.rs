@@ -5,13 +5,19 @@
 //! filled pills (accent blue reserved strictly for primary actions, switches,
 //! and the active DPI stage), exact concentric corner radii, and clean vector SVGs.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Image,
-    LineCap, LineJoin, ObjectFit, PathBuilder, PathStyle, Pixels, Rgba, SharedString, Size,
-    SpringAnimation, SpringConfig, Stateful, StrokeOptions, canvas, div, img, point, prelude::*,
-    pulsating_between, px, relative, svg,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, LineCap,
+    LineJoin, ObjectFit, PathBuilder, PathStyle, Pixels, RenderImage, Rgba, ScrollHandle,
+    SharedString, Size, SpringAnimation, SpringConfig, Stateful, StrokeOptions, canvas, div, img,
+    point, prelude::*, pulsating_between, px, relative, svg,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +53,7 @@ pub const CANVAS: Rgba = color(0x0b, 0x0c, 0x0f);
 pub const CHROME: Rgba = color(0x0f, 0x11, 0x15);
 pub const SURFACE: Rgba = color(0x14, 0x17, 0x1d);
 pub const RAISED: Rgba = color(0x1d, 0x21, 0x2a);
-pub const SELECTED_PILL: Rgba = color(0x27, 0x2c, 0x37);
+pub const SELECTED_PILL: Rgba = color(0x2d, 0x34, 0x43);
 pub const HOVER: Rgba = color(0x24, 0x29, 0x34);
 pub const WELL: Rgba = color(0x0d, 0x0f, 0x13);
 
@@ -63,7 +69,9 @@ pub const TEXT_DISABLED: Rgba = color(0x7c, 0x83, 0x91);
 
 // ── Signal colors ────────────────────────────────────────────────────────────
 pub const ACCENT: Rgba = color(0x3b, 0x8b, 0xff);
-pub const ACCENT_HOVER: Rgba = color(0x59, 0x9e, 0xff);
+/// Deeper blue for filled primary CTA buttons so white text clears WCAG AA (>= 4.5:1).
+pub const ACCENT_SOLID: Rgba = color(0x1f, 0x6f, 0xeb);
+pub const ACCENT_SOLID_HOVER: Rgba = color(0x28, 0x7b, 0xf2);
 pub const ON_ACCENT: Rgba = color(0xff, 0xff, 0xff);
 pub const POSITIVE: Rgba = color(0x32, 0xc9, 0x7e);
 pub const WARNING: Rgba = color(0xf2, 0xaa, 0x3c);
@@ -143,6 +151,11 @@ pub fn section_heading(text: impl Into<SharedString>) -> Div {
 
 // ── Structure ────────────────────────────────────────────────────────────────
 
+/// Exact concentric inner corner radius for edge rows inside a [`panel`]
+/// (`12.0px` outer radius − `1.0px` border = `11.0px`), preventing square hover
+/// backgrounds from bleeding outside rounded panel corners.
+pub const PANEL_INNER_RADIUS: f32 = 11.0;
+
 pub fn panel() -> Div {
     div()
         .bg(SURFACE)
@@ -193,10 +206,10 @@ pub fn button(
         .child(text.into());
     match kind {
         ButtonKind::Primary => base
-            .bg(ACCENT)
+            .bg(ACCENT_SOLID)
             .text_color(ON_ACCENT)
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.bg(ACCENT_HOVER)),
+            .hover(|s| s.bg(ACCENT_SOLID_HOVER)),
         ButtonKind::Secondary => base
             .bg(RAISED)
             .border_1()
@@ -204,8 +217,10 @@ pub fn button(
             .text_color(TEXT)
             .hover(|s| s.bg(HOVER)),
         ButtonKind::Ghost => base
+            .border_1()
+            .border_color(HAIRLINE)
             .text_color(TEXT_2)
-            .hover(|s| s.bg(HOVER).text_color(TEXT)),
+            .hover(|s| s.bg(HOVER).border_color(HAIRLINE_STRONG).text_color(TEXT)),
     }
 }
 
@@ -247,19 +262,15 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
     let off_track = if enabled {
         color(0x30, 0x35, 0x41)
     } else {
-        color(0x23, 0x27, 0x30)
+        WELL
     };
-    let on_track = if enabled {
-        ACCENT
-    } else {
-        color(0x23, 0x27, 0x30)
-    };
+    let on_track = if enabled { ACCENT } else { WELL };
     let off_thumb = if enabled {
         color(0xac, 0xb2, 0xbe)
     } else {
-        TEXT_DISABLED
+        color(0x52, 0x58, 0x66)
     };
-    let on_thumb = if enabled { WHITE } else { TEXT_DISABLED };
+    let on_thumb = if enabled { WHITE } else { color(0x52, 0x58, 0x66) };
     let target = on && enabled;
 
     div()
@@ -270,6 +281,11 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
         .p(px(2.0))
         .flex()
         .items_center()
+        .when(!enabled, |d| {
+            d.border_1()
+                .border_color(HAIRLINE)
+                .cursor_not_allowed()
+        })
         .with_spring(
             id,
             SpringAnimation::new(critical_spring(520.0)).to(target),
@@ -283,10 +299,12 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> AnyElement {
                         .size(px(16.0))
                         .rounded_full()
                         .bg(thumb)
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into())
-                                .blur_radius(px(2.0)),
-                        ]),
+                        .when(enabled, |d| {
+                            d.shadow(vec![
+                                BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into())
+                                    .blur_radius(px(2.0)),
+                            ])
+                        }),
                 )
             },
         )
@@ -318,7 +336,7 @@ pub fn segmented_spring(
                     .rounded(px(6.0))
                     .bg(SELECTED_PILL)
                     .border_1()
-                    .border_color(HAIRLINE_STRONG)
+                    .border_color(ACCENT.alpha(0.38))
                     .shadow(vec![
                         BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.35).into())
                             .blur_radius(px(2.0)),
@@ -374,14 +392,18 @@ pub fn segment(
             d.text_color(TEXT).font_weight(FontWeight::SEMIBOLD)
         })
         .when(active && !enabled, |d| {
-            d.text_color(TEXT_DISABLED).font_weight(FontWeight::MEDIUM)
+            d.text_color(TEXT_DISABLED)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_not_allowed()
         })
         .when(!active && enabled, |d| {
             d.text_color(TEXT_2)
                 .cursor_pointer()
                 .hover(|s| s.bg(WHITE.alpha(0.04)).text_color(TEXT))
         })
-        .when(!active && !enabled, |d| d.text_color(TEXT_DISABLED))
+        .when(!active && !enabled, |d| {
+            d.text_color(TEXT_DISABLED).cursor_not_allowed()
+        })
         .child(text.into())
 }
 
@@ -397,7 +419,7 @@ pub fn stage_dot(led: Rgba, size: f32, active: bool) -> Div {
 
 pub fn toggle_row(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     desc: Option<SharedString>,
     on: bool,
     enabled: bool,
@@ -414,6 +436,7 @@ pub fn toggle_row(
         .justify_between()
         .gap(px(18.0))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(RAISED)))
+        .when(!enabled, |d| d.cursor_not_allowed())
         .child(
             div()
                 .flex_1()
@@ -484,7 +507,7 @@ pub fn magsafe_battery_ring(
             let total_sweep = 270.0_f32;
 
             let build_arc = |sweep_deg: f32, width: f32| {
-                let steps = ((sweep_deg / 3.5).ceil() as usize).max(6);
+                let steps = ((sweep_deg / 6.0).ceil() as usize).max(6);
                 let mut pb = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
                     StrokeOptions {
                         line_width: width,
@@ -510,23 +533,16 @@ pub fn magsafe_battery_ring(
                 window.paint_path(track, WHITE.alpha(0.075));
             }
 
-            // 2. Active luminous MagSafe battery arc
+            // 2. Active luminous MagSafe battery arc (3 strokes for smooth live resize)
             if pct > 0.005 {
                 let active_sweep = (total_sweep * pct).max(4.0);
-                // Soft outer MagSafe aura
-                if let Some(aura) = build_arc(active_sweep, stroke * 3.0) {
-                    window.paint_path(aura, ring_col.alpha(0.11));
+                // Soft outer MagSafe glow
+                if let Some(glow) = build_arc(active_sweep, stroke * 2.35) {
+                    window.paint_path(glow, ring_col.alpha(0.18));
                 }
-                if let Some(glow) = build_arc(active_sweep, stroke * 1.75) {
-                    window.paint_path(glow, ring_col.alpha(0.22));
-                }
-                // Crisp solid core arc
+                // Crisp luminous core arc
                 if let Some(core) = build_arc(active_sweep, stroke) {
-                    window.paint_path(core, ring_col.alpha(0.95));
-                }
-                // Subtle bright specular highlight along center of the arc
-                if let Some(hi) = build_arc(active_sweep, (stroke * 0.36).max(1.4)) {
-                    window.paint_path(hi, WHITE.alpha(0.32));
+                    window.paint_path(core, ring_col.alpha(0.96));
                 }
             }
         },
@@ -545,14 +561,94 @@ pub fn dpi_bar_ratio(dpi: u32, min_dpi: u32, max_dpi: u32) -> f32 {
     ((cur_l - min_l) / (max_l - min_l)).clamp(0.0, 1.0)
 }
 
-/// Logarithmic DPI track with physics-spring animated fill & thumb, stage-colored
-/// markers along the track, and well-spaced static scale ticks.
-pub fn dpi_scale_bar(
+/// Inverse of [`dpi_bar_ratio`]: maps a `[0.0, 1.0]` slider ratio back to a
+/// step-quantized DPI within `[min_dpi, max_dpi]`.
+pub fn dpi_ratio_to_value(ratio: f32, min_dpi: u32, max_dpi: u32, step: u32) -> u32 {
+    let min_v = min_dpi.max(50);
+    let max_v = max_dpi.max(min_v);
+    let min_l = (min_v as f32).ln();
+    let max_l = (max_v as f32).ln();
+    let raw = (min_l + ratio.clamp(0.0, 1.0) * (max_l - min_l)).exp();
+    let step_f = step.max(1) as f32;
+    let snapped = ((raw / step_f).round() * step_f) as u32;
+    snapped.clamp(min_v, max_v)
+}
+
+/// Smooth multi-step radial spotlight backdrop behind dark 3D/2D mouse renders
+/// so black shells separate cleanly from obsidian card surfaces without banding.
+pub fn mouse_stage_spotlight(diameter: f32) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let max_r = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.49)
+                .max(12.0);
+            let steps = 9usize;
+            for i in 0..steps {
+                let frac = 1.0 - (i as f32 / steps as f32);
+                let r = max_r * frac;
+                let alpha = 0.017 + 0.012 * (1.0 - frac);
+                let rect = Bounds::new(
+                    point(px(cx - r), px(cy - r)),
+                    Size::new(px(r * 2.0), px(r * 2.0)),
+                );
+                window.paint_quad(
+                    gpui::fill(rect, color(0x8a, 0x9e, 0xc4).alpha(alpha)).corner_radii(px(r)),
+                );
+            }
+        },
+    )
+    .w(px(diameter))
+    .h(px(diameter))
+    .flex_none()
+    .into_any_element()
+}
+
+/// Thin macOS-style overlay vertical scrollbar indicator rendered automatically
+/// whenever a scrollable container's content exceeds its viewport height.
+pub fn vertical_scrollbar(handle: ScrollHandle) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let max_y = f32::from(handle.max_offset().y);
+            if max_y <= 1.0 {
+                return;
+            }
+            let view_h = f32::from(bounds.size.height).max(1.0);
+            let total_h = view_h + max_y;
+            let track_pad = 6.0_f32;
+            let track_h = (view_h - track_pad * 2.0).max(20.0);
+            let thumb_h = ((view_h / total_h) * track_h).clamp(32.0, track_h);
+            let scrolled = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
+            let ratio = (scrolled / max_y).clamp(0.0, 1.0);
+            let thumb_y = f32::from(bounds.origin.y) + track_pad + ratio * (track_h - thumb_h);
+            let thumb_w = 5.0_f32;
+            let thumb_x =
+                f32::from(bounds.origin.x) + f32::from(bounds.size.width) - thumb_w - 4.0;
+            let thumb_bounds = Bounds::new(
+                point(px(thumb_x), px(thumb_y)),
+                Size::new(px(thumb_w), px(thumb_h)),
+            );
+            window.paint_quad(
+                gpui::fill(thumb_bounds, WHITE.alpha(0.32)).corner_radii(px(thumb_w * 0.5)),
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Interactive logarithmic DPI slider track + tick row. Caller attaches click &
+/// drag handlers to the returned `track` and mounts `tick_row` below it.
+pub fn dpi_scale_bar_parts(
     dpi: u32,
     min_dpi: u32,
     max_dpi: u32,
     stage_markers: &[(u32, Rgba)],
-) -> Div {
+    bounds_ref: Rc<RefCell<Option<Bounds<Pixels>>>>,
+) -> (Stateful<Div>, Div) {
     let target_r = dpi_bar_ratio(dpi, min_dpi, max_dpi).clamp(0.015, 0.985);
     let mid_ticks: &[u32] = &[400, 1_600, 6_400];
     let markers: Vec<(f32, Rgba)> = stage_markers
@@ -561,68 +657,86 @@ pub fn dpi_scale_bar(
         .map(|&(sv, col)| (dpi_bar_ratio(sv, min_dpi, max_dpi).clamp(0.015, 0.985), col))
         .collect();
 
-    // Well, fill, markers and thumb all share the same 0..W coordinate space,
-    // so the fill's leading edge always lands exactly under the thumb's center.
     let track = div()
+        .id("dpi-scale-slider")
         .relative()
         .w_full()
-        .h(px(14.0))
+        .h(px(22.0))
+        .cursor_pointer()
         .flex()
         .items_center()
-        .with_spring(
-            "dpi-scale-spring",
-            SpringAnimation::new(critical_spring(420.0)).to(target_r),
-            move |el, r| {
-                let r = r.clamp(0.015, 0.985);
-                let mut t = el
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(WELL)
-                            .border_1()
-                            .border_color(HAIRLINE),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(5.5))
-                            .h(px(3.0))
-                            .w(relative(r))
-                            .rounded_full()
-                            .bg(ACCENT),
-                    );
-                for &(sr, col) in &markers {
-                    t = t.child(
-                        div()
-                            .absolute()
-                            .left(relative(sr))
-                            .ml(px(-3.5))
-                            .size(px(7.0))
-                            .rounded_full()
-                            .bg(col)
-                            .border_1()
-                            .border_color(CANVAS),
-                    );
-                }
-                t.child(
-                    div()
-                        .absolute()
-                        .left(relative(r))
-                        .ml(px(-6.5))
-                        .size(px(13.0))
-                        .rounded_full()
-                        .bg(TEXT)
-                        .border_2()
-                        .border_color(ACCENT)
-                        .shadow(vec![
-                            BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.5).into())
-                                .blur_radius(px(3.0)),
-                        ]),
-                )
-            },
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .with_spring(
+                    "dpi-scale-spring",
+                    SpringAnimation::new(critical_spring(460.0)).to(target_r),
+                    move |el, r| {
+                        let r = r.clamp(0.015, 0.985);
+                        let mut t = el
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(5.0))
+                                    .rounded_full()
+                                    .bg(WELL)
+                                    .border_1()
+                                    .border_color(HAIRLINE),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(5.5))
+                                    .h(px(3.0))
+                                    .w(relative(r))
+                                    .rounded_full()
+                                    .bg(ACCENT),
+                            );
+                        for &(sr, col) in &markers {
+                            t = t.child(
+                                div()
+                                    .absolute()
+                                    .left(relative(sr))
+                                    .ml(px(-3.5))
+                                    .size(px(7.0))
+                                    .rounded_full()
+                                    .bg(col)
+                                    .border_1()
+                                    .border_color(CANVAS),
+                            );
+                        }
+                        t.child(
+                            div()
+                                .absolute()
+                                .left(relative(r))
+                                .ml(px(-7.0))
+                                .size(px(14.0))
+                                .rounded_full()
+                                .bg(TEXT)
+                                .border_2()
+                                .border_color(ACCENT)
+                                .shadow(vec![
+                                    BoxShadow::new(px(0.0), px(1.0), BLACK.alpha(0.5).into())
+                                        .blur_radius(px(3.0)),
+                                ]),
+                        )
+                    },
+                ),
+        )
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    *bounds_ref.borrow_mut() = Some(bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
         );
 
     let mut tick_row = div().relative().w_full().h(px(15.0));
@@ -657,13 +771,7 @@ pub fn dpi_scale_bar(
             .child(label(fmt_num(max_dpi), 11.0, TEXT_3)),
     );
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .child(track)
-        .child(tick_row)
+    (track, tick_row)
 }
 
 // ── Motion system ────────────────────────────────────────────────────────────
@@ -718,11 +826,35 @@ pub struct Reveal {
     pub dy: f32,
 }
 
+/// Returns true when entrance animations are disabled (e.g. deterministic visual snapshots).
+pub fn motion_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        #[cfg(debug_assertions)]
+        {
+            std::env::var("GEARAPP_NO_MOTION").is_ok()
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
+    })
+}
+
 impl Reveal {
     pub const fn new(delay_ms: u64, dur_ms: u64) -> Self {
         Self {
             delay_ms,
             dur_ms,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
+
+    pub const fn instant() -> Self {
+        Self {
+            delay_ms: 0,
+            dur_ms: 0,
             dx: 0.0,
             dy: 0.0,
         }
@@ -734,12 +866,12 @@ impl Reveal {
         self
     }
 
-    /// Directional arrival for page/tab content: a short horizontal glide
-    /// along the navigation direction plus a light upward float.
+    /// Directional arrival for page/tab content: snappy desktop glide.
     pub fn nav(dir: NavDir, delay_ms: u64) -> Self {
+        let clamped_delay = delay_ms.min(60);
         match dir {
-            NavDir::Up => Self::new(delay_ms, 440).offset(0.0, 12.0),
-            _ => Self::new(delay_ms, 420).offset(16.0 * dir.sign(), 5.0),
+            NavDir::Up => Self::new(clamped_delay, 200).offset(0.0, 6.0),
+            _ => Self::new(clamped_delay, 190).offset(8.0 * dir.sign(), 2.0),
         }
     }
 }
@@ -750,6 +882,9 @@ pub fn reveal<E>(id: impl Into<ElementId>, r: Reveal, el: E) -> AnyElement
 where
     E: Styled + IntoElement + 'static,
 {
+    if motion_disabled() || r.dur_ms == 0 {
+        return el.into_any_element();
+    }
     el.with_animation(id, motion(r.delay_ms, r.dur_ms), move |el, t| {
         let rem = 1.0 - t;
         el.relative()
@@ -770,6 +905,9 @@ pub fn settle_surface(
     inset: f32,
     surface: Div,
 ) -> AnyElement {
+    if motion_disabled() || dur_ms == 0 {
+        return surface.absolute().inset_0().into_any_element();
+    }
     surface
         .absolute()
         .with_animation(id, motion(delay_ms, dur_ms), move |d, t| {
@@ -779,9 +917,325 @@ pub fn settle_surface(
         .into_any_element()
 }
 
-/// Smooth fade + glide when revealing inline controls.
-pub fn animate_reveal(id: impl Into<ElementId>, el: Div) -> AnyElement {
-    reveal(id, Reveal::new(0, 300).offset(10.0, 0.0), el)
+// ── Rolling odometer / NumberFlow numeric transition ─────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberRoll {
+    pub from: u32,
+    pub to: u32,
+    pub epoch: usize,
+}
+
+impl NumberRoll {
+    pub const fn steady(value: u32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            epoch: 0,
+        }
+    }
+}
+
+/// Tracks previous → current DPI values for the active readout and each stage
+/// so discrete changes (+ / − stepper, typing, stage switch, mouse DPI button)
+/// trigger smooth per-digit rolling animations without replaying on tab switches.
+#[derive(Clone, Debug, Default)]
+pub struct NumberRollTracker {
+    device_id: Option<String>,
+    active: Option<NumberRoll>,
+    stages: Vec<NumberRoll>,
+    lod_tenths: Option<NumberRoll>,
+}
+
+impl NumberRollTracker {
+    pub fn sync(
+        &mut self,
+        device_id: &str,
+        active_dpi: u32,
+        stage_dpis: &[u32],
+        lod_tenths: Option<u16>,
+    ) {
+        let lod_u32 = lod_tenths.map(u32::from);
+        if self.device_id.as_deref() != Some(device_id) {
+            self.device_id = Some(device_id.to_string());
+            self.active = Some(NumberRoll::steady(active_dpi));
+            self.stages = stage_dpis.iter().copied().map(NumberRoll::steady).collect();
+            self.lod_tenths = lod_u32.map(NumberRoll::steady);
+            return;
+        }
+        match &mut self.active {
+            Some(r) if r.to != active_dpi => {
+                r.from = r.to;
+                r.to = active_dpi;
+                r.epoch = r.epoch.wrapping_add(1);
+            }
+            None => self.active = Some(NumberRoll::steady(active_dpi)),
+            _ => {}
+        }
+        if self.stages.len() != stage_dpis.len() {
+            self.stages = stage_dpis.iter().copied().map(NumberRoll::steady).collect();
+        } else {
+            for (r, &v) in self.stages.iter_mut().zip(stage_dpis.iter()) {
+                if r.to != v {
+                    r.from = r.to;
+                    r.to = v;
+                    r.epoch = r.epoch.wrapping_add(1);
+                }
+            }
+        }
+        match (&mut self.lod_tenths, lod_u32) {
+            (Some(r), Some(v)) if r.to != v => {
+                r.from = r.to;
+                r.to = v;
+                r.epoch = r.epoch.wrapping_add(1);
+            }
+            (None, Some(v)) => self.lod_tenths = Some(NumberRoll::steady(v)),
+            (_, None) => self.lod_tenths = None,
+            _ => {}
+        }
+    }
+
+    pub fn settle(&mut self) {
+        if let Some(r) = &mut self.active {
+            r.from = r.to;
+        }
+        for r in &mut self.stages {
+            r.from = r.to;
+        }
+        if let Some(r) = &mut self.lod_tenths {
+            r.from = r.to;
+        }
+    }
+
+    pub fn active_or(&self, fallback: u32) -> NumberRoll {
+        self.active
+            .filter(|r| r.to == fallback)
+            .unwrap_or_else(|| NumberRoll::steady(fallback))
+    }
+
+    pub fn stage_or(&self, index: usize, fallback: u32) -> NumberRoll {
+        self.stages
+            .get(index)
+            .copied()
+            .filter(|r| r.to == fallback)
+            .unwrap_or_else(|| NumberRoll::steady(fallback))
+    }
+
+    pub fn lod_or(&self, fallback_tenths: u16) -> NumberRoll {
+        let fb = fallback_tenths as u32;
+        self.lod_tenths
+            .filter(|r| r.to == fb)
+            .unwrap_or_else(|| NumberRoll::steady(fb))
+    }
+}
+
+/// Format tenths of a millimeter (`7` → `"0.7"`, `10` → `"1.0"`, `17` → `"1.7"`).
+fn fmt_tenths(tenths: u32) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// Odometer / NumberFlow-style animated integer readout: only digits whose
+/// value changed slide vertically (up when increasing, down when decreasing)
+/// with a subtle right-to-left stagger and soft opacity crossfade inside a
+/// clipped line box. Digits share a consistent tabular cell width so values
+/// never jitter horizontally while rolling.
+pub fn rolling_number(
+    id_tag: &'static str,
+    id_salt: usize,
+    roll: NumberRoll,
+    size: f32,
+    weight: FontWeight,
+    text_col: Rgba,
+) -> Div {
+    rolling_formatted(id_tag, id_salt, roll, fmt_num, size, weight, text_col)
+}
+
+/// Odometer / NumberFlow-style animated decimal readout for tenths (e.g. LOD `0.7` → `0.8` → `1.7`).
+pub fn rolling_tenths(
+    id_tag: &'static str,
+    id_salt: usize,
+    roll: NumberRoll,
+    size: f32,
+    weight: FontWeight,
+    text_col: Rgba,
+) -> Div {
+    rolling_formatted(id_tag, id_salt, roll, fmt_tenths, size, weight, text_col)
+}
+
+fn rolling_formatted(
+    id_tag: &'static str,
+    id_salt: usize,
+    roll: NumberRoll,
+    fmt: fn(u32) -> String,
+    size: f32,
+    weight: FontWeight,
+    text_col: Rgba,
+) -> Div {
+    let to_str = fmt(roll.to);
+    let to_chars: Vec<char> = to_str.chars().collect();
+    let slot_h = (size * 1.34).ceil();
+    let digit_w = (size * 0.62).ceil();
+    let travel = slot_h * 0.94;
+
+    let make_glyph = move |ch: char| -> Div {
+        let mut d = div()
+            .h(px(slot_h))
+            .line_height(px(slot_h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(size))
+            .font_weight(weight)
+            .text_color(text_col);
+        if ch.is_ascii_digit() {
+            d = d.min_w(px(digit_w));
+        }
+        d.child(ch.to_string())
+    };
+
+    if roll.from == roll.to || roll.epoch == 0 {
+        return div()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(slot_h))
+            .children(to_chars.into_iter().map(make_glyph));
+    }
+
+    let from_str = fmt(roll.from);
+    let from_chars: Vec<char> = from_str.chars().collect();
+    // +1.0 when increasing (old slides UP out, new rises UP from bottom);
+    // -1.0 when decreasing (old slides DOWN out, new drops DOWN from top).
+    let dir: f32 = if roll.to > roll.from { 1.0 } else { -1.0 };
+
+    // Right-to-left stagger order among digits that actually changed.
+    let mut stagger_order = vec![0usize; to_chars.len()];
+    let mut changed_count = 0usize;
+    for idx in (0..to_chars.len()).rev() {
+        let place = to_chars.len() - 1 - idx;
+        let old_ch = from_chars.len().checked_sub(1 + place).map(|j| from_chars[j]);
+        if old_ch != Some(to_chars[idx]) {
+            stagger_order[idx] = changed_count;
+            changed_count += 1;
+        }
+    }
+
+    let mut row = div().relative().flex().items_center().h(px(slot_h));
+
+    // If digit count shrank (e.g. 1,000 → 950), roll the dropped leading prefix
+    // out smoothly to the left without shifting horizontal centering.
+    if from_chars.len() > to_chars.len() {
+        let dropped: String = from_chars[..from_chars.len() - to_chars.len()]
+            .iter()
+            .collect();
+        let anim_key = ((id_salt & 0xF) << 24) | ((roll.epoch & 0xFFFF) << 8) | 0xFE;
+        let delay_ms = ((changed_count as u64) * 16).min(48);
+        row = row.child(
+            div()
+                .absolute()
+                .right(relative(1.0))
+                .top_0()
+                .h(px(slot_h))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .relative()
+                        .h(px(slot_h))
+                        .line_height(px(slot_h))
+                        .text_size(px(size))
+                        .font_weight(weight)
+                        .text_color(text_col)
+                        .child(dropped)
+                        .with_animation(
+                            (id_tag, anim_key),
+                            motion(delay_ms, 220),
+                            move |el, t| {
+                                el.top(px(-dir * travel * t))
+                                    .opacity((1.0 - t * 1.45).clamp(0.0, 1.0))
+                            },
+                        ),
+                ),
+        );
+    }
+
+    for (idx, &new_ch) in to_chars.iter().enumerate() {
+        let place = to_chars.len() - 1 - idx;
+        let old_ch = from_chars.len().checked_sub(1 + place).map(|j| from_chars[j]);
+
+        if old_ch == Some(new_ch) {
+            row = row.child(make_glyph(new_ch));
+            continue;
+        }
+
+        let delay_ms = ((stagger_order[idx] as u64) * 16).min(48);
+        let anim_key = ((id_salt & 0xF) << 24) | ((roll.epoch & 0xFFFF) << 8) | (place & 0x7F);
+
+        let mut sizer = div()
+            .h(px(slot_h))
+            .line_height(px(slot_h))
+            .text_size(px(size))
+            .font_weight(weight)
+            .opacity(0.0)
+            .child(new_ch.to_string());
+        if new_ch.is_ascii_digit() {
+            sizer = sizer.min_w(px(digit_w));
+        }
+
+        let slot = div()
+            .relative()
+            .h(px(slot_h))
+            .overflow_hidden()
+            .child(sizer)
+            .child(div().absolute().inset_0().with_animation(
+                (id_tag, anim_key),
+                motion(delay_ms, 230),
+                move |layer, t| {
+                    let out_alpha = (1.0 - t * 1.45).clamp(0.0, 1.0);
+                    let in_alpha = (t * 1.35).clamp(0.0, 1.0);
+                    layer
+                        .when_some(old_ch.filter(|_| out_alpha > 0.005), |d, oc| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(px(-dir * travel * t))
+                                    .h(px(slot_h))
+                                    .line_height(px(slot_h))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(size))
+                                    .font_weight(weight)
+                                    .text_color(text_col)
+                                    .opacity(out_alpha)
+                                    .child(oc.to_string()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(dir * travel * (1.0 - t)))
+                                .h(px(slot_h))
+                                .line_height(px(slot_h))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(size))
+                                .font_weight(weight)
+                                .text_color(text_col)
+                                .opacity(in_alpha)
+                                .child(new_ch.to_string()),
+                        )
+                },
+            ));
+
+        row = row.child(slot);
+    }
+
+    row
 }
 
 // ── Shared-element (hero) mouse transition ───────────────────────────────────
@@ -823,7 +1277,7 @@ pub struct MouseLook {
     pub led: Rgba,
     pub lit: bool,
     pub breathing: bool,
-    pub image: Option<Arc<Image>>,
+    pub image: Option<Arc<RenderImage>>,
 }
 
 const HERO_MS: u64 = 580;
@@ -869,7 +1323,7 @@ pub fn hero_mouse(
             .size_full(),
         );
 
-    let Some(flight) = flight.filter(|f| f.from.viewport == viewport) else {
+    let Some(flight) = flight.filter(|f| !motion_disabled() && f.from.viewport == viewport) else {
         return slot.child(mouse_visual(scale, &look));
     };
 

@@ -37,14 +37,9 @@ const MAX_ENVELOPE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VERTICES: usize = 65_535;
 const MAX_TRIANGLES: usize = 120_000;
 
-pub const PART_BOTTOM_BASE: u8 = 0;
-#[allow(dead_code)]
-pub const PART_TOP_SHELL: u8 = 1;
-pub const PART_SCROLL_WHEEL: u8 = 2;
-pub const PART_LEFT_CLICK: u8 = 3;
-pub const PART_RIGHT_CLICK: u8 = 4;
-pub const PART_SIDE_FORWARD: u8 = 5;
-pub const PART_SIDE_BACK: u8 = 6;
+#[path = "mouse_parts.rs"]
+mod mouse_parts;
+pub use mouse_parts::*;
 
 const GITHUB_MODEL_BASE: &str =
     "https://raw.githubusercontent.com/Dino-VN/GearApp/main/assets/models";
@@ -53,9 +48,31 @@ const GITHUB_MODEL_BASE: &str =
 /// Models without a packed 3D asset return `None` and fall back seamlessly to 2D renders.
 pub fn resolve_model_slug(model_name: &str) -> Option<&'static str> {
     let lower = model_name.to_ascii_lowercase();
-    let is_v2 = lower.contains("2.0") || lower.contains("v2") || lower.contains("v3");
-    if lower.contains("x1") && (is_v2 || lower.contains("extreme") || lower.contains("gt") || lower.contains("air")) {
-        Some("x1-v2")
+    let has = |token: &str| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == token)
+    };
+    if has("a9") {
+        Some("a9")
+    } else if has("f1") || has("f1s") {
+        Some(if has("v3") || lower.contains("3.0") {
+            "f1-v3"
+        } else {
+            "f1"
+        })
+    } else if has("r1") || has("r1s") || has("r1se") {
+        Some("r1")
+    } else if has("x1") || has("x1e") {
+        // The original x1-v2 asset was packed from the Ultra Max scan.
+        if lower.contains("ultra max") || has("ultramax") {
+            Some("x1-v2")
+        } else if lower.contains("2.0") || ["v2", "v3", "gt", "air"].iter().any(|token| has(token))
+        {
+            Some("x1-v2-standard")
+        } else {
+            Some("x1")
+        }
     } else {
         None
     }
@@ -70,9 +87,11 @@ pub fn is_3d_vault_available() -> bool {
 pub struct MouseMesh3D {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
-    pub parts: Vec<u8>,
     pub indices: Vec<u32>,
     pub radius: f32,
+    /// Conversion from centered model coordinates to reference millimetres.
+    scale: [f32; 3],
+    shape: Shape,
 }
 
 #[derive(Clone)]
@@ -132,7 +151,7 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 fn disk_cache_path(slug: &str) -> Option<PathBuf> {
-    Some(cache_dir()?.join(format!("{slug}.gm3d.enc")))
+    Some(cache_dir()?.join(format!("{slug}-v2.gm3d.enc")))
 }
 
 /// Also check local repo/bundle `assets/models/<slug>.gm3d.enc` for local dev & offline bundles.
@@ -256,9 +275,8 @@ pub fn open_encrypted_model(envelope: &[u8], slug: &str) -> Option<Arc<MouseMesh
         return None;
     }
 
-    let read_f32 = |off: usize| -> f32 {
-        f32::from_le_bytes(raw[off..off + 4].try_into().unwrap())
-    };
+    let read_f32 =
+        |off: usize| -> f32 { f32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) };
     let mn = [read_f32(8), read_f32(12), read_f32(16)];
     let mx = [read_f32(20), read_f32(24), read_f32(28)];
     let span = [
@@ -275,7 +293,6 @@ pub fn open_encrypted_model(envelope: &[u8], slug: &str) -> Option<Arc<MouseMesh
 
     let mut positions = Vec::with_capacity(vcount);
     let mut normals = Vec::with_capacity(vcount);
-    let mut parts = Vec::with_capacity(vcount);
     let mut max_r2 = 0.0f32;
 
     for i in 0..vcount {
@@ -289,7 +306,7 @@ pub fn open_encrypted_model(envelope: &[u8], slug: &str) -> Option<Arc<MouseMesh
         max_r2 = max_r2.max(px * px + py * py + pz * pz);
         positions.push([px, py, pz]);
         normals.push(decode_oct_normal(raw[off + 6] as i8, raw[off + 7] as i8));
-        parts.push(raw[off + 8].min(6));
+        // Byte 8 is the v1 vertex part hint. Resolve parts per sample instead.
     }
 
     let icount = tcount.checked_mul(3)?;
@@ -309,9 +326,10 @@ pub fn open_encrypted_model(envelope: &[u8], slug: &str) -> Option<Arc<MouseMesh
     Some(Arc::new(MouseMesh3D {
         positions,
         normals,
-        parts,
         indices,
         radius: max_r2.sqrt().max(1.0),
+        scale: reference_scale(mn, mx),
+        shape: Shape::from_slug(slug)?,
     }))
 }
 
@@ -376,7 +394,7 @@ fn save_encrypted_cache(slug: &str, bytes: &[u8]) {
     }
 }
 
-fn load_or_download_encrypted(slug: &str) -> Option<Arc<MouseMesh3D>> {
+fn load_local_encrypted(slug: &str) -> Option<Arc<MouseMesh3D>> {
     // 1. Encrypted disk cache (never plaintext!)
     if let Some(path) = disk_cache_path(slug)
         && let Ok(bytes) = fs::read(&path)
@@ -393,6 +411,13 @@ fn load_or_download_encrypted(slug: &str) -> Option<Arc<MouseMesh3D>> {
             save_encrypted_cache(slug, &bytes);
             return Some(mesh);
         }
+    }
+    None
+}
+
+fn load_or_download_encrypted(slug: &str) -> Option<Arc<MouseMesh3D>> {
+    if let Some(mesh) = load_local_encrypted(slug) {
+        return Some(mesh);
     }
 
     // 3. Download encrypted `.gm3d.enc` from GitHub, verify+decrypt in RAM, cache encrypted blob.
@@ -443,6 +468,12 @@ impl MouseModelCache {
         if let Some(&(until, attempts)) = self.retry_after.get(slug)
             && (attempts >= MAX_RETRIES || Instant::now() < until)
         {
+            return;
+        }
+
+        if let Some(mesh) = load_local_encrypted(slug) {
+            self.retry_after.remove(slug);
+            self.loaded.insert(slug.to_string(), mesh);
             return;
         }
 
@@ -527,120 +558,125 @@ fn rotate_yx(v: [f32; 3], cy: f32, sy: f32, cp: f32, sp: f32) -> [f32; 3] {
     [x2, y2, z2]
 }
 
-#[inline]
-fn shade_part(
-    part: u8,
-    n: [f32; 3],
-    top_rgb: [f32; 3],
-    hovered_part: Option<u8>,
-    pressed_mask: u8,
-) -> [f32; 3] {
-    let is_hovered = hovered_part == Some(part);
-    let is_pressed = match part {
-        PART_LEFT_CLICK => (pressed_mask & (1 << 0)) != 0,
-        PART_RIGHT_CLICK => (pressed_mask & (1 << 1)) != 0,
-        PART_SCROLL_WHEEL => (pressed_mask & (1 << 2)) != 0,
-        PART_SIDE_BACK => (pressed_mask & (1 << 3)) != 0,
-        PART_SIDE_FORWARD => (pressed_mask & (1 << 4)) != 0,
-        _ => false,
-    };
-
-    // Base albedo & specular profile per material zone.
-    let top_luma = 0.299 * top_rgb[0] + 0.587 * top_rgb[1] + 0.114 * top_rgb[2];
-    let (mut base, spec_strength, shininess, rim_boost) = match part {
-        PART_BOTTOM_BASE => ([0.075, 0.082, 0.100], 0.18, 22.0, 0.20),
-        PART_SCROLL_WHEEL => ([0.135, 0.148, 0.175], 0.42, 42.0, 0.35),
-        PART_SIDE_FORWARD | PART_SIDE_BACK => {
-            // Side thumb buttons match the shell colorway with a subtle glossy machined accent.
-            let accent = if top_luma > 0.72 {
-                [top_rgb[0] * 0.74, top_rgb[1] * 0.74, top_rgb[2] * 0.76]
-            } else if top_luma < 0.18 {
-                [0.14, 0.155, 0.185]
-            } else {
-                [top_rgb[0] * 0.85, top_rgb[1] * 0.85, top_rgb[2] * 0.85]
-            };
-            (accent, 0.45, 48.0, 0.32)
-        }
-        _ => {
-            // TopShell / LeftClick / RightClick take the selected colorway!
-            // Keep bright whites softly sculpted (never clipped flat) and lift matte black
-            // slightly so studio contours read crisply against dark surfaces.
-            let calibrated = if top_luma > 0.72 {
-                [top_rgb[0] * 0.78, top_rgb[1] * 0.78, top_rgb[2] * 0.80]
-            } else if top_luma < 0.18 {
-                [
-                    (top_rgb[0] * 1.12 + 0.032).min(1.0),
-                    (top_rgb[1] * 1.12 + 0.035).min(1.0),
-                    (top_rgb[2] * 1.15 + 0.042).min(1.0),
-                ]
-            } else {
-                [top_rgb[0] * 0.92, top_rgb[1] * 0.92, top_rgb[2] * 0.92]
-            };
-            let spec = if top_luma > 0.72 { 0.20 } else { 0.36 };
-            let shin = if top_luma > 0.72 { 28.0 } else { 36.0 };
-            (calibrated, spec, shin, if top_luma > 0.72 { 0.16 } else { 0.34 })
-        }
-    };
-
-    // Luminous electric-blue highlight when interactive button is hovered or pressed!
-    let mut emissive = [0.0f32; 3];
-    if is_pressed {
-        base = [
-            base[0] * 0.35 + 0.23 * 0.65,
-            base[1] * 0.35 + 0.58 * 0.65,
-            base[2] * 0.35 + 1.00 * 0.65,
-        ];
-        emissive = [0.12, 0.32, 0.62];
-    } else if is_hovered {
-        base = [
-            base[0] * 0.62 + 0.23 * 0.38,
-            base[1] * 0.62 + 0.55 * 0.38,
-            base[2] * 0.62 + 0.98 * 0.38,
-        ];
-        emissive = [0.05, 0.14, 0.30];
-    }
-
-    // 3-point studio lighting in view space (+Z points toward camera)
-    let key_l = normalize3([-0.42, 0.76, 0.50]);
-    let fill_l = normalize3([0.68, 0.25, 0.68]);
-    let rim_l = normalize3([0.05, 0.62, -0.78]);
-    let view = [0.0, 0.0, 1.0];
-
-    let ndl_key = dot3(n, key_l).max(0.0);
-    let ndl_fill = dot3(n, fill_l).max(0.0);
-    let ndl_rim = dot3(n, rim_l).max(0.0);
-
-    // Soft hemisphere ambient + subtle lower-shell occlusion
-    let hemi = (n[1] * 0.5 + 0.5).clamp(0.0, 1.0);
-    let amb = 0.20 + 0.22 * hemi;
-
-    // Blinn-Phong specular from key & fill
-    let h_key = normalize3([key_l[0] + view[0], key_l[1] + view[1], key_l[2] + view[2]]);
-    let spec_key = dot3(n, h_key).max(0.0).powf(shininess) * spec_strength;
-
-    let h_fill = normalize3([fill_l[0] + view[0], fill_l[1] + view[1], fill_l[2] + view[2]]);
-    let spec_fill = dot3(n, h_fill).max(0.0).powf(shininess * 0.65) * (spec_strength * 0.38);
-
-    // Fresnel studio rim light so even matte-black mice gleam sharply against dark cards
-    let fresnel = (1.0 - dot3(n, view).clamp(0.0, 1.0)).powf(2.6) * rim_boost;
-
-    let diff_r = amb + 0.78 * ndl_key + 0.28 * ndl_fill;
-    let diff_g = amb + 0.78 * ndl_key + 0.29 * ndl_fill;
-    let diff_b = amb * 1.04 + 0.76 * ndl_key + 0.34 * ndl_fill;
-
-    let spec = spec_key + spec_fill;
-    let rim = fresnel * (0.55 + 0.45 * hemi) + ndl_rim * 0.08;
-
-    let r_raw = base[0] * diff_r + spec + rim * 0.85 + emissive[0];
-    let g_raw = base[1] * diff_g + spec + rim * 0.92 + emissive[1];
-    let b_raw = base[2] * diff_b + spec * 1.04 + rim * 1.05 + emissive[2];
-    // Gentle filmic shoulder so bright white shells preserve smooth sculpted highlights.
-    let tone = |x: f32| (x / (1.0 + 0.22 * x.max(0.0))).clamp(0.0, 1.0);
-    [tone(r_raw), tone(g_raw), tone(b_raw)]
+#[derive(Clone, Copy)]
+struct Finish {
+    diffuse: [f32; 3],
+    reflection: [f32; 3],
+    roughness: f32,
 }
 
-/// Render `mesh` to a BGRA `gpui::RenderImage` + per-pixel `pick_map` for 3D button hit-testing.
-/// `pressed_mask`: bit 0=Left, 1=Right, 2=Middle/Scroll, 3=Back, 4=Forward.
+impl Finish {
+    fn new(color: u32, roughness: f32, specular: f32, metal: f32) -> Self {
+        // Work in approximately linear light (gamma 2), including the tinted
+        // reflection from brushed finishes. Decode swatches once per frame.
+        let diffuse = hex_to_rgb_f32(color).map(|c| c * c);
+        let reflection = diffuse.map(|c| specular + c * metal);
+        Self {
+            diffuse,
+            reflection,
+            roughness,
+        }
+    }
+
+    fn palette(shape: Shape, color: u32, hover: Option<u8>, pressed: u8) -> [Self; 7] {
+        use crate::mouse_images::{paint, x1};
+        let shell = match color {
+            x1::BLACK => Self::new(color, 0.48, 0.024, 0.0),
+            x1::WHITE => Self::new(color, 0.65, 0.095, 0.0),
+            x1::RED | x1::PURPLE | x1::V1_RED | x1::V1_PURPLE => {
+                Self::new(color, 0.52, 0.047, 1.42)
+            }
+            x1::SILVER => Self::new(color, 0.56, 0.10, 0.81),
+            _ => Self::new(color, 0.64, 0.043, 0.0),
+        };
+        let mut finishes = [shell; 7];
+        finishes[PART_BOTTOM_BASE as usize] = Self::new(0x151515, 0.66, 0.016, 0.0);
+        finishes[PART_SCROLL_WHEEL as usize] = Self::new(0x141414, 0.55, 0.032, 0.0);
+        // Match the shell unless the product view shows separate button trim.
+        // Apply interaction colors afterwards, so releasing restores the finish.
+        let thumb = match (shape, color) {
+            (Shape::A9, paint::A9_BLACK_GOLD | paint::A9_WHITE_GOLD) => {
+                Self::new(0xc5ac69, 0.49, 0.10, 0.64)
+            }
+            (Shape::A9, paint::A9_SPRIGATITO) => Self::new(0x89bb65, 0.6, 0.04, 0.0),
+            (Shape::A9, x1::WHITE | paint::A9_ORANGE)
+            | (Shape::F1, x1::WHITE | paint::F1_BLUE | paint::F1_LEV)
+            | (
+                Shape::R1,
+                x1::WHITE | paint::R1_ORANGE | paint::R1_PURPLE | paint::R1_PINK | paint::R1_YELLOW,
+            )
+            | (Shape::X1, x1::WHITE | x1::SILVER | x1::ORANGE | x1::V1_RED | x1::V1_PURPLE) => {
+                Self::new(0x202020, 0.52, 0.043, 0.0)
+            }
+            (Shape::X1, x1::RED) => Self::new(0x371414, 0.52, 0.04, 0.12),
+            (Shape::X1, x1::PURPLE) => Self::new(0x241c32, 0.52, 0.04, 0.12),
+            _ => shell,
+        };
+        finishes[PART_SIDE_FORWARD as usize] = thumb;
+        finishes[PART_SIDE_BACK as usize] = thumb;
+        for (bit, id) in [
+            PART_LEFT_CLICK,
+            PART_RIGHT_CLICK,
+            PART_SCROLL_WHEEL,
+            PART_SIDE_BACK,
+            PART_SIDE_FORWARD,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let f = &mut finishes[id as usize];
+            if pressed & (1 << bit) != 0 {
+                *f = Self::new(0x329eff, 0.51, 0.17, 0.0);
+            } else if hover == Some(id) {
+                let blue = Self::new(0x4eacff, 0.56, 0.1, 0.0);
+                for (c, b) in f.diffuse.iter_mut().zip(blue.diffuse) {
+                    *c = 0.5 * (*c + b);
+                }
+            }
+        }
+        finishes
+    }
+
+    #[inline]
+    fn shade(self, n: [f32; 3], v: [f32; 3], ao: f32) -> [f32; 3] {
+        let nv = dot3(n, v).clamp(0.0, 1.0);
+        let a2 = self.roughness.powi(4);
+        // Peak-normalized GGX lobes for a large overhead key and side fill.
+        // Fold source size into roughness and intensity into the material.
+        let light = |l| {
+            let nl = dot3(n, l).max(0.0);
+            let nh2 = ((nl + nv).powi(2) / (2.0 + 2.0 * dot3(l, v))).min(1.0);
+            let d = a2 / (1.0 + (a2 - 1.0) * nh2);
+            (nl, nl * d * d)
+        };
+        let (key, ks) = light([-0.56, 0.76, 0.33]);
+        let (fill, fs) = light([0.86, 0.32, 0.395]);
+        let diffuse = 0.33 + 0.12 * n[1] + 0.54 * key + 0.25 * fill;
+        let rx = 2.0 * nv * n[0] - v[0];
+        let ry = 2.0 * nv * n[1] - v[1];
+        let strip = (1.0 - 7.5 * (rx.abs() - 0.88).powi(2)).max(0.0).powi(3);
+        let spec = ks + 0.94 * fs + 0.32 * strip * (0.6 + 0.4 * ry);
+        let rim = (1.0 - nv).powi(5) * (0.045 + 0.19 * (0.5 + 0.5 * n[1]));
+        std::array::from_fn(|i| {
+            let c = (self.diffuse[i] * diffuse + self.reflection[i] * spec + rim) * ao;
+            // Soft shoulder keeps the brightest white and metallic panels sculpted.
+            if c > 0.79 {
+                1.0 - 0.0441 / (c - 0.58)
+            } else {
+                c
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    depth: f32,
+    rgb: [f32; 3],
+    part: u8,
+}
+
+/// Render to straight-alpha BGRA and a matching per-pixel button pick map.
 pub fn render_mouse_3d(
     mesh: &MouseMesh3D,
     yaw: f32,
@@ -651,148 +687,102 @@ pub fn render_mouse_3d(
     size: u32,
 ) -> RenderedMouse3D {
     let w = size as usize;
-    let h = size as usize;
-    let top_rgb = hex_to_rgb_f32(top_color_hex);
+    let materials = Finish::palette(mesh.shape, top_color_hex, hovered_part, pressed_mask);
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let rotate = |v| rotate_yx(v, cy, sy, cp, sp);
+    let dist = mesh.radius * 3.95;
+    let focal = size as f32 * 1.79;
+    let center = size as f32 * 0.5;
+    let projected: Vec<_> = mesh
+        .positions
+        .iter()
+        .map(|&p| {
+            let [x, y, z] = rotate(p);
+            let q = focal / (dist - z);
+            [center + x * q, center - y * q, q]
+        })
+        .collect();
 
-    let (cy, sy) = (yaw.cos(), yaw.sin());
-    let (cp, sp) = (pitch.cos(), pitch.sin());
-
-    let cam_dist = mesh.radius * 3.15;
-    let focal = (size as f32) * 1.24;
-    let cx = size as f32 * 0.5;
-    let cy_scr = size as f32 * 0.5;
-
-    // Transform & shade all vertices once per frame (Gouraud + smooth normals on 8k verts is <0.4ms!).
-    let vlen = mesh.positions.len();
-    let mut sx = vec![0.0f32; vlen];
-    let mut sy_arr = vec![0.0f32; vlen];
-    let mut sz = vec![0.0f32; vlen];
-    let mut vcol = vec![[0.0f32; 3]; vlen];
-
-    for i in 0..vlen {
-        let vp = rotate_yx(mesh.positions[i], cy, sy, cp, sp);
-        let vn = normalize3(rotate_yx(mesh.normals[i], cy, sy, cp, sp));
-        let depth = (cam_dist - vp[2]).max(1.0);
-        let inv_d = focal / depth;
-        sx[i] = cx + vp[0] * inv_d;
-        sy_arr[i] = cy_scr - vp[1] * inv_d;
-        sz[i] = vp[2];
-        vcol[i] = shade_part(mesh.parts[i], vn, top_rgb, hovered_part, pressed_mask);
-    }
-
-    let mut zbuf = vec![f32::NEG_INFINITY; w * h];
-    let mut pick_map = vec![0xFFu8; w * h];
-    // GPUI RenderImage expects premultiplied/straight BGRA8 (swap R & B).
-    let mut bgra = vec![0u8; w * h * 4];
-
+    // Two staggered samples per pixel cover silhouettes and internal seams.
+    // Each row of the sample grid has one point per pixel, alternating X phase.
+    let mut samples = vec![Sample::default(); 2 * w * w];
     for tri in mesh.indices.chunks_exact(3) {
-        let i0 = tri[0] as usize;
-        let i1 = tri[1] as usize;
-        let i2 = tri[2] as usize;
-
-        let (x0, y0, z0) = (sx[i0], sy_arr[i0], sz[i0]);
-        let (x1, y1, z1) = (sx[i1], sy_arr[i1], sz[i1]);
-        let (x2, y2, z2) = (sx[i2], sy_arr[i2], sz[i2]);
-
-        // Screen-space signed area (backface culling).
+        let [i, j, k] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let [x0, y0, q0] = projected[i];
+        let [x1, y1, q1] = projected[j];
+        let [x2, y2, q2] = projected[k];
         let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-        if area.abs() < 0.05 {
+        if area >= -1e-6 {
             continue;
         }
-        // Keep front faces (in screen coords with Y down, CCW world triangles have negative area).
-        if area > 0.0 {
-            continue;
-        }
-        let inv_area = 1.0 / area;
-
-        let min_x = x0.min(x1).min(x2).floor().max(0.0) as usize;
-        let max_x = x0.max(x1).max(x2).ceil().min((w - 1) as f32) as usize;
-        let min_y = y0.min(y1).min(y2).floor().max(0.0) as usize;
-        let max_y = y0.max(y1).max(y2).ceil().min((h - 1) as f32) as usize;
-        if min_x > max_x || min_y > max_y {
-            continue;
-        }
-
-        let c0 = vcol[i0];
-        let c1 = vcol[i1];
-        let c2 = vcol[i2];
-        // Pick majority part ID of the triangle (preferring interactive buttons/wheel).
-        let p0 = mesh.parts[i0];
-        let p1 = mesh.parts[i1];
-        let p2 = mesh.parts[i2];
-        let tri_part = if p0 == p1 || p0 == p2 {
-            p0
-        } else if p1 == p2 {
-            p1
-        } else {
-            p0.max(p1).max(p2)
-        };
-
-        for py in min_y..=max_y {
-            let fy = py as f32 + 0.5;
-            let row = py * w;
-            for px in min_x..=max_x {
-                let fx = px as f32 + 0.5;
-                let w0 = ((x1 - fx) * (y2 - fy) - (y1 - fy) * (x2 - fx)) * inv_area;
-                let w1 = ((x2 - fx) * (y0 - fy) - (y2 - fy) * (x0 - fx)) * inv_area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+        let inv = area.recip();
+        let left = x0.min(x1).min(x2) as usize;
+        let right = (x0.max(x1).max(x2).ceil() as usize).min(w);
+        let top = (2.0 * y0.min(y1).min(y2)) as usize;
+        let bottom = ((2.0 * y0.max(y1).max(y2)).ceil() as usize).min(w * 2);
+        for row in top..bottom {
+            let y = (row as f32 + 0.5) * 0.5;
+            let offset = if row % 2 == 0 { 0.75 } else { 0.25 };
+            for col in left..right {
+                let x = col as f32 + offset;
+                let a = ((x1 - x) * (y2 - y) - (y1 - y) * (x2 - x)) * inv;
+                let b = ((x2 - x) * (y0 - y) - (y2 - y) * (x0 - x)) * inv;
+                let c = 1.0 - a - b;
+                if a.min(b).min(c) < -1e-5 {
                     continue;
                 }
-                let z = w0 * z0 + w1 * z1 + w2 * z2;
-                let idx = row + px;
-                if z > zbuf[idx] {
-                    zbuf[idx] = z;
-                    pick_map[idx] = tri_part;
-                    let r = ((w0 * c0[0] + w1 * c1[0] + w2 * c2[0]) * 255.0)
-                        .clamp(0.0, 255.0) as u8;
-                    let g = ((w0 * c0[1] + w1 * c1[1] + w2 * c2[1]) * 255.0)
-                        .clamp(0.0, 255.0) as u8;
-                    let b = ((w0 * c0[2] + w1 * c1[2] + w2 * c2[2]) * 255.0)
-                        .clamp(0.0, 255.0) as u8;
-                    let off = idx * 4;
-                    // BGRA byte order for GPUI RenderImage
-                    bgra[off] = b;
-                    bgra[off + 1] = g;
-                    bgra[off + 2] = r;
-                    bgra[off + 3] = 255;
+                let sample = &mut samples[row * w + col];
+                let (a, b, c) = (a * q0, b * q1, c * q2);
+                let depth = a + b + c;
+                if depth <= sample.depth {
+                    continue;
                 }
+                // Perspective-correct interpolation keeps a constant object-space
+                // height perfectly level even across long oblique triangles.
+                let inv_depth = depth.recip();
+                let interpolate = |values: &[[f32; 3]]| -> [f32; 3] {
+                    std::array::from_fn(|axis| {
+                        (a * values[i][axis] + b * values[j][axis] + c * values[k][axis])
+                            * inv_depth
+                    })
+                };
+                let p = reference_point(interpolate(&mesh.positions), mesh.scale);
+                let n = normalize3(interpolate(&mesh.normals));
+                let (part, ao) = mesh.shape.surface(p, n);
+                let v = normalize3([center - x, y - center, focal]);
+                *sample = Sample {
+                    depth,
+                    part,
+                    rgb: materials[part as usize].shade(rotate(n), v, ao),
+                };
             }
         }
     }
 
-    // Subtle 1-pixel edge anti-aliasing pass on silhouette boundary for silky smooth contour!
-    let mut alpha_edge = vec![0u8; w * h];
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
+    let mut pick_map = vec![0xff; w * w];
+    let mut bgra = vec![0; 4 * w * w];
+    for y in 0..w {
+        for x in 0..w {
             let idx = y * w + x;
-            if pick_map[idx] != 0xFF {
-                let mut empty_n = 0u8;
-                if pick_map[idx - 1] == 0xFF { empty_n += 1; }
-                if pick_map[idx + 1] == 0xFF { empty_n += 1; }
-                if pick_map[idx - w] == 0xFF { empty_n += 1; }
-                if pick_map[idx + w] == 0xFF { empty_n += 1; }
-                if empty_n > 0 {
-                    alpha_edge[idx] = match empty_n {
-                        1 => 210,
-                        2 => 155,
-                        _ => 95,
-                    };
-                }
+            let a = samples[2 * y * w + x];
+            let b = samples[2 * y * w + x + w];
+            if a.depth == 0.0 && b.depth == 0.0 {
+                continue;
             }
+            let full = a.depth > 0.0 && b.depth > 0.0;
+            let scale = if full { 0.5 } else { 1.0 };
+            pick_map[idx] = if a.depth >= b.depth { a.part } else { b.part };
+            for ch in 0..3 {
+                bgra[4 * idx + 2 - ch] =
+                    (((a.rgb[ch] + b.rgb[ch]) * scale).sqrt() * 255.0 + 0.5) as u8;
+            }
+            bgra[4 * idx + 3] = if full { 255 } else { 128 };
         }
     }
-    for (idx, &ea) in alpha_edge.iter().enumerate() {
-        if ea > 0 {
-            bgra[idx * 4 + 3] = ea;
-        }
-    }
-
     let img_buf = RgbaImage::from_raw(size, size, bgra).expect("valid BGRA dimensions");
-    let render_img = Arc::new(RenderImage::new([Frame::new(img_buf)]));
-
     RenderedMouse3D {
-        image: render_img,
+        image: Arc::new(RenderImage::new([Frame::new(img_buf)])),
         pick_map,
         width: size,
         height: size,
@@ -802,73 +792,248 @@ pub fn render_mouse_3d(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mouse_images::x1;
 
     #[test]
-    fn encrypted_x1_v2_model_verifies_decrypts_and_renders() {
-        if !is_3d_vault_available() {
-            // Open-source builds without secret key gracefully skip 3D decryption.
-            return;
+    fn black_is_neutral_and_fixed_parts_ignore_shell_paint() {
+        let black = Finish::palette(Shape::X1, x1::BLACK, None, 0);
+        let white = Finish::palette(Shape::X1, x1::WHITE, None, 0);
+        let view = [0.0, 0.0, 1.0];
+        let [r, g, b] = black[PART_TOP_SHELL as usize].shade(view, view, 1.0);
+        assert_eq!(r, g);
+        assert_eq!(g, b);
+        assert!(r.sqrt() * 255.0 < 24.0);
+        let paint = black[PART_TOP_SHELL as usize];
+        assert_eq!(paint.diffuse, black[PART_SCROLL_WHEEL as usize].diffuse);
+        let base = black[PART_BOTTOM_BASE as usize];
+        assert!((paint.diffuse[0].sqrt() - base.diffuse[0].sqrt()).abs() < 2.0 / 255.0);
+        for part in [PART_BOTTOM_BASE, PART_SCROLL_WHEEL] {
+            let i = part as usize;
+            assert_eq!(
+                black[i].shade(view, view, 1.0),
+                white[i].shade(view, view, 1.0)
+            );
         }
-        let path = PathBuf::from("assets/models/x1-v2.gm3d.enc");
-        if !path.exists() {
-            return;
+    }
+
+    #[test]
+    fn thumb_buttons_follow_colorway_and_press_independently() {
+        for (name, variant, matching) in [
+            ("ATK A9", "scarlet", true),
+            ("ATK A9", "green", true),
+            ("ATK A9 MAG", "rose-red", true),
+            ("ATK A9", "orange", false),
+            ("ATK A9 Wireless Charging", "white-gold", false),
+            ("ATK F1 V3", "green", true),
+            ("ATK F1 Ultimate", "pink", true),
+            ("ATK F1 Ultimate", "blue", false),
+            ("ATK X1 2.0", "metal-red", false),
+            ("VXE R1", "purple", false),
+            ("VXE R1", "black", true),
+        ] {
+            let color = crate::mouse_images::resolve_variant(name, Some(variant))
+                .unwrap()
+                .1;
+            assert_eq!(color.id, variant);
+            let shape = Shape::from_slug(resolve_model_slug(name).unwrap()).unwrap();
+            let normal = Finish::palette(shape, color.swatch, None, 0);
+            let pressed = Finish::palette(shape, color.swatch, None, 1 << 4);
+            let back = PART_SIDE_BACK as usize;
+            let forward = PART_SIDE_FORWARD as usize;
+            assert_eq!(normal[back].diffuse, normal[forward].diffuse);
+            assert_eq!(
+                normal[back].diffuse == normal[PART_TOP_SHELL as usize].diffuse,
+                matching,
+                "{name} {variant}"
+            );
+            assert_eq!(normal[back].diffuse, pressed[back].diffuse);
+            assert_ne!(normal[forward].diffuse, pressed[forward].diffuse);
         }
-        let bytes = fs::read(&path).expect("read encrypted model");
-        let mesh = open_encrypted_model(&bytes, "x1-v2").expect("verify & decrypt x1-v2");
-        assert!(mesh.positions.len() > 1000);
-        assert!(mesh.indices.len() / 3 > 1000);
+    }
 
-        // Tampering with a single byte must fail signature verification!
-        let mut tampered = bytes.clone();
-        let last = tampered.len() - 1;
-        tampered[last] ^= 0x01;
-        assert!(open_encrypted_model(&tampered, "x1-v2").is_none());
+    const MODELS: [(&str, &str, &str); 7] = [
+        ("ATK A9 Pro Max 2.0 NK", "a9", "scarlet"),
+        ("ATK F1 Ultimate 2.0", "f1", "blue"),
+        ("ATK F1 V3 ULTIMATE+", "f1-v3", "green"),
+        ("VXE R1 PRO MAX", "r1", "purple"),
+        ("ATK X1 PRO MAX", "x1", "metal-purple"),
+        ("ATK X1 Ultimate 2.0", "x1-v2-standard", "metal-red"),
+        ("ATK X1 Ultra Max 2.0", "x1-v2", "orange"),
+    ];
 
-        // Swapping model slug must fail Ed25519 + AEAD AAD verification!
-        assert!(open_encrypted_model(&bytes, "a9").is_none());
-
-        let t0 = Instant::now();
-        let rendered = render_mouse_3d(&mesh, -0.45, 0.58, 0xeceef2, Some(PART_SIDE_FORWARD), 0, 320);
-        let ms = t0.elapsed().as_millis();
-        let lit_pixels = rendered.pick_map.iter().filter(|&&p| p != 0xFF).count();
-        assert!(
-            lit_pixels > 5000,
-            "rendered mouse should cover >5000 pixels, got {lit_pixels} ({ms}ms)"
+    #[test]
+    fn model_catalog_uses_matching_shapes_and_preserves_fallbacks() {
+        for (name, slug, _) in MODELS {
+            assert_eq!(resolve_model_slug(name), Some(slug));
+            assert!(Shape::from_slug(slug).is_some());
+            assert!(PathBuf::from(format!("assets/models/{slug}.gm3d.enc")).is_file());
+            let black = crate::mouse_images::resolve_variant(name, Some("black"))
+                .unwrap()
+                .1;
+            assert_eq!(black.swatch, x1::BLACK);
+        }
+        assert_eq!(resolve_model_slug("ATK Dragonfly F1 PRO"), Some("f1"));
+        assert_eq!(resolve_model_slug("ATK Dragonfly F1S"), Some("f1"));
+        assert_eq!(resolve_model_slug("VXE R1 SE+"), Some("r1"));
+        assert_eq!(resolve_model_slug("VXE R1SE+"), Some("r1"));
+        assert_eq!(resolve_model_slug("VXE R1S+"), Some("r1"));
+        assert_eq!(resolve_model_slug("ATK X1E"), Some("x1"));
+        assert_eq!(resolve_model_slug("ATK X1 EXTREME"), Some("x1"));
+        assert_eq!(
+            resolve_model_slug("ATK X1 EXTREME 2.0"),
+            Some("x1-v2-standard")
         );
+        assert_eq!(resolve_model_slug("ATK Z1"), None);
+        assert_eq!(resolve_model_slug("Other R10"), None);
+    }
 
-        if std::env::var("GEARAPP_DUMP_3D_SHEET").is_ok() {
-            let cell = 280u32;
-            let mut sheet = RgbaImage::from_pixel(cell * 3, cell * 2, image::Rgba([18, 21, 27, 255]));
-            let views: [(f32, f32, u32, Option<u8>, u8); 6] = [
-                (-0.46, 0.56, 0x1e222b, None, 0),
-                (-0.46, 0.56, 0xeceef2, None, 0),
-                (0.55, 0.48, 0x93322c, None, 0),
-                (-0.55, -0.52, 0xe66b2d, None, 0),
-                (-0.35, 0.85, 0x1e222b, Some(PART_SIDE_FORWARD), 1 << 4),
-                (-0.30, 0.72, 0xeceef2, Some(PART_LEFT_CLICK), 1 << 0),
-            ];
-            for (idx, &(yaw, pitch, col, hov, pmask)) in views.iter().enumerate() {
-                let r = render_mouse_3d(&mesh, yaw, pitch, col, hov, pmask, cell);
-                let gx = (idx as u32 % 3) * cell;
-                let gy = (idx as u32 / 3) * cell;
-                let src = r.image.as_bytes(0).unwrap();
-                for y in 0..cell {
-                    for x in 0..cell {
-                        let off = ((y * cell + x) * 4) as usize;
-                        // Convert BGRA -> RGBA and alpha-blend over dark card (#12151B)
-                        let b = src[off] as f32;
-                        let g = src[off + 1] as f32;
-                        let red = src[off + 2] as f32;
-                        let a = src[off + 3] as f32 / 255.0;
-                        let bg = sheet.get_pixel(gx + x, gy + y);
-                        let out_r = (red * a + bg[0] as f32 * (1.0 - a)) as u8;
-                        let out_g = (g * a + bg[1] as f32 * (1.0 - a)) as u8;
-                        let out_b = (b * a + bg[2] as f32 * (1.0 - a)) as u8;
-                        sheet.put_pixel(gx + x, gy + y, image::Rgba([out_r, out_g, out_b, 255]));
-                    }
+    #[test]
+    fn encrypted_models_verify_decrypt_and_render() {
+        if !is_3d_vault_available() {
+            return;
+        }
+        let dump = std::env::var_os("GEARAPP_DUMP_3D_SHEET").is_some();
+        let cell = 420;
+        let mut gallery = dump.then(|| {
+            RgbaImage::from_pixel(
+                cell * 5,
+                cell * MODELS.len() as u32,
+                image::Rgba([18, 21, 27, 255]),
+            )
+        });
+        for (row, (name, slug, color_id)) in MODELS.into_iter().enumerate() {
+            let bytes = fs::read(format!("assets/models/{slug}.gm3d.enc")).unwrap();
+            let mesh = open_encrypted_model(&bytes, slug).expect("verify and decrypt");
+            assert!((24_000..=32_000).contains(&(mesh.indices.len() / 3)));
+            assert!(open_encrypted_model(&bytes, "wrong-slug").is_none());
+            let mut tampered = bytes;
+            *tampered.last_mut().unwrap() ^= 1;
+            assert!(open_encrypted_model(&tampered, slug).is_none());
+            let rendered = render_mouse_3d(&mesh, -0.62, 0.76, x1::WHITE, None, 0, 320);
+            assert!(rendered.pick_map.iter().filter(|&&p| p != 0xff).count() > 5000);
+            for part in [
+                PART_LEFT_CLICK,
+                PART_RIGHT_CLICK,
+                PART_SCROLL_WHEEL,
+                PART_SIDE_BACK,
+                PART_SIDE_FORWARD,
+            ] {
+                let count = rendered.pick_map.iter().filter(|&&p| p == part).count();
+                assert!(
+                    count > 12,
+                    "{slug} missing pick target {part}, {count} pixels"
+                );
+            }
+            assert!(
+                rendered
+                    .image
+                    .as_bytes(0)
+                    .unwrap()
+                    .chunks_exact(4)
+                    .any(|p| p[3] == 128)
+            );
+            if let Some(sheet) = &mut gallery {
+                let color = crate::mouse_images::resolve_variant(name, Some(color_id))
+                    .unwrap()
+                    .1
+                    .swatch;
+                for (col, (yaw, pitch, paint, mask)) in [
+                    (-0.62, 0.76, x1::BLACK, 0),
+                    (-0.62, 0.76, color, 0),
+                    (-1.43, 0.17, color, 0),
+                    (-1.43, 0.17, x1::WHITE, 24),
+                    (-std::f32::consts::PI, 1.45, x1::WHITE, 5),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = render_mouse_3d(&mesh, yaw, pitch, paint, None, mask, cell);
+                    composite(sheet, &r, col as u32, row as u32);
+                }
+                if slug == "x1-v2" {
+                    dump_x1(&mesh);
                 }
             }
-            sheet.save("/tmp/x1-v2-3d-sheet.png").expect("save 3d sheet");
+            if std::env::var_os("GEARAPP_BENCH_3D").is_some() {
+                benchmark(slug, &mesh);
+            }
+        }
+        if let Some(sheet) = gallery {
+            sheet.save("/tmp/gearapp-mice-3d.png").unwrap();
+        }
+    }
+
+    fn benchmark(slug: &str, mesh: &MouseMesh3D) {
+        let mut times = Vec::new();
+        for i in 0..120 {
+            let now = Instant::now();
+            let frame = render_mouse_3d(
+                mesh,
+                i as f32 * std::f32::consts::TAU / 120.0,
+                0.76,
+                x1::RED,
+                None,
+                0,
+                480,
+            );
+            std::hint::black_box(frame);
+            times.push(now.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{slug} 480px orbit mean {:.2} ms median {:.2} ms p95 {:.2} ms",
+            times.iter().sum::<f64>() / 120.,
+            times[60],
+            times[113]
+        );
+    }
+    fn dump_x1(mesh: &MouseMesh3D) {
+        let cell = 540u32;
+        let mut sheet = RgbaImage::from_pixel(cell * 3, cell * 3, image::Rgba([18, 21, 27, 255]));
+        let views = [
+            (-0.62, 0.76, x1::BLACK, None, 0),
+            (-0.62, 0.76, x1::WHITE, None, 0),
+            (-0.62, 0.76, x1::RED, None, 0),
+            (-0.62, 0.76, x1::SILVER, None, 0),
+            (-0.62, 0.76, x1::PURPLE, None, 0),
+            (-0.62, 0.76, x1::ORANGE, None, 0),
+            (-1.12, -0.24, x1::ORANGE, None, 0),
+            (-1.36, 0.35, x1::BLACK, Some(PART_SIDE_BACK), 1 << 4),
+            (
+                -std::f32::consts::PI,
+                1.45,
+                x1::WHITE,
+                Some(PART_LEFT_CLICK),
+                1,
+            ),
+        ];
+        for (idx, &(yaw, pitch, col, hov, pmask)) in views.iter().enumerate() {
+            let r = render_mouse_3d(mesh, yaw, pitch, col, hov, pmask, cell);
+            composite(&mut sheet, &r, idx as u32 % 3, idx as u32 / 3);
+        }
+        sheet
+            .save("/tmp/x1-v2-3d-sheet.png")
+            .expect("save 3d sheet");
+    }
+
+    fn composite(sheet: &mut RgbaImage, r: &RenderedMouse3D, col: u32, row: u32) {
+        let cell = r.width;
+        let (gx, gy) = (col * cell, row * cell);
+        let src = r.image.as_bytes(0).unwrap();
+        for y in 0..cell {
+            for x in 0..cell {
+                let off = ((y * cell + x) * 4) as usize;
+                // Convert BGRA -> RGBA and alpha-blend over dark card (#12151B)
+                let b = src[off] as f32;
+                let g = src[off + 1] as f32;
+                let red = src[off + 2] as f32;
+                let a = src[off + 3] as f32 / 255.0;
+                let bg = sheet.get_pixel(gx + x, gy + y);
+                let out_r = (red * a + bg[0] as f32 * (1.0 - a)) as u8;
+                let out_g = (g * a + bg[1] as f32 * (1.0 - a)) as u8;
+                let out_b = (b * a + bg[2] as f32 * (1.0 - a)) as u8;
+                sheet.put_pixel(gx + x, gy + y, image::Rgba([out_r, out_g, out_b, 255]));
+            }
         }
     }
 }

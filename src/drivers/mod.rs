@@ -7,7 +7,7 @@
 pub mod bitmouse;
 pub mod compx;
 
-use crate::device::DeviceState;
+use crate::device::{ButtonBinding, ButtonSlot, DeviceState};
 use hidapi::HidApi;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub trait MouseDriver: Send {
 
     fn set_active_dpi_stage(&mut self, stage_index: usize) -> Result<u32, String>;
     fn set_stage_dpi(&mut self, stage_index: usize, dpi: u32) -> Result<u32, String>;
+    fn set_stage_color(&mut self, stage_index: usize, color: (u8, u8, u8)) -> Result<(), String>;
     fn set_polling_rate(&mut self, hz: u32) -> Result<(), String>;
     fn set_profile(&mut self, profile: u8) -> Result<(), String>;
     fn set_motion_sync(&mut self, enabled: bool) -> Result<(), String>;
@@ -64,7 +65,15 @@ pub trait MouseDriver: Send {
     fn set_lod(&mut self, level: u8) -> Result<(), String>;
     fn set_sleep(&mut self, enabled: bool, secs: u16) -> Result<(), String>;
     fn set_sensor_mode(&mut self, mode: u8) -> Result<(), String>;
-    fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String>;
+    fn set_long_range(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_dpi_led(
+        &mut self,
+        enabled: bool,
+        mode: u8,
+        brightness: u8,
+        speed: u8,
+    ) -> Result<(), String>;
+    fn set_button_binding(&mut self, slot: ButtonSlot, binding: ButtonBinding) -> Result<(), String>;
 }
 
 /// Discover all supported real HID devices using registered protocol drivers.

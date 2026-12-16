@@ -3,6 +3,61 @@
 //! Extracted from the ATK Hub v3 COMPX device definitions so connected dongles
 //! and wired mice resolve to their exact model name, sensor, and DPI math.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LodMode {
+    None,
+    TwoStep,
+    ThreeStep,
+    ElevenStep,
+}
+
+impl LodMode {
+    /// Returns `(proto_value, tenths_mm)` pairs ordered in ascending height.
+    #[allow(dead_code)]
+    pub fn ordered_levels(self) -> &'static [(u8, u16)] {
+        match self {
+            Self::ElevenStep => &[
+                (1, 7),
+                (2, 8),
+                (3, 9),
+                (4, 10),
+                (5, 11),
+                (6, 12),
+                (7, 13),
+                (8, 14),
+                (9, 15),
+                (10, 16),
+                (11, 17),
+            ],
+            Self::ThreeStep => &[(3, 7), (1, 10), (2, 20)],
+            Self::TwoStep => &[(1, 10), (2, 20)],
+            Self::None => &[],
+        }
+    }
+
+    pub fn max_level(self) -> u8 {
+        match self {
+            Self::ElevenStep => 11,
+            Self::ThreeStep => 3,
+            Self::TwoStep => 2,
+            Self::None => 0,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn tenths_mm_for(self, proto_level: u8) -> Option<u16> {
+        self.ordered_levels()
+            .iter()
+            .find(|&&(p, _)| p == proto_level)
+            .map(|&(_, tenths)| tenths)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SensorKind {
     Paw3955Master,
@@ -57,6 +112,17 @@ impl SensorKind {
 
     pub fn is_paw3955_master(self) -> bool {
         matches!(self, Self::Paw3955Master)
+    }
+
+    pub fn lod_mode(self) -> LodMode {
+        match self {
+            Self::Paw3950Ultra | Self::Paw3955Master => LodMode::ElevenStep,
+            Self::Paw3950 | Self::Paw3950Dm => LodMode::ThreeStep,
+            Self::Paw3395Se | Self::Core26K | Self::Paw3395 | Self::Paw3395Ultra => {
+                LodMode::TwoStep
+            }
+            Self::Paw3311 | Self::Paw3315 | Self::Paw3320 => LodMode::None,
+        }
     }
 
     /// Decode a classic 3-byte EEPROM DPI triplet `(x_raw, y_raw, dpi_ex)` into logical `(x, y)` DPI.
@@ -215,6 +281,215 @@ pub fn bitmouse_has_dpi_led(cid: u8, mid: u32) -> bool {
         (cid, mid),
         (2, 8 | 9 | 16 | 17 | 18 | 19 | 20 | 22 | 23 | 25 | 28 | 31 | 44 | 47 | 50)
     )
+}
+
+/// Whether a COMPX mouse model supports Ultra Long Range Mode (`FarDistanceMode` in ATK Hub v3).
+pub fn compx_has_long_range(cid: u8, mid: u8) -> bool {
+    !matches!(
+        (cid, mid),
+        (
+            2,
+            57 | 67
+                | 72
+                | 73
+                | 76
+                | 77
+                | 78
+                | 79
+                | 83
+                | 84
+                | 88
+                | 89
+                | 92
+                | 93
+                | 94
+                | 95
+                | 96
+                | 97
+                | 98
+                | 117
+                | 124
+                | 130
+                | 132
+        )
+    )
+}
+
+/// Whether a BITMOUSE (NearLink / NK) mouse model supports Ultra Long Range Mode (`FarDistance` in ATK Hub v3).
+pub fn bitmouse_has_long_range(cid: u8, mid: u32) -> bool {
+    matches!((cid, mid), (1, m) if m != 27 && m != 28)
+        || matches!((cid, mid), (2, 36 | 37) | (5, 3) | (8, 1))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[allow(dead_code)]
+pub struct EnduranceRange {
+    #[serde(rename = "min1k")]
+    pub min_1k: Option<u16>,
+    #[serde(rename = "max1k")]
+    pub max_1k: u16,
+    #[serde(rename = "min8k")]
+    pub min_8k: u16,
+    #[serde(rename = "max8k")]
+    pub max_8k: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct EnduranceEntry {
+    #[serde(rename = "lowPerformance")]
+    low_performance: EnduranceRange,
+    #[serde(rename = "highPerformance")]
+    high_performance: EnduranceRange,
+    corded: EnduranceRange,
+    #[serde(rename = "longBatterylife")]
+    long_battery_life: Option<EnduranceRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct BatteryLifeEstimate {
+    pub headline_min_h: u16,
+    pub headline_max_h: u16,
+    pub rate_1k: Option<(u16, u16)>,
+    pub rate_8k: Option<(u16, u16)>,
+    /// Progress ratio 0.0..=1.0 (e.g. 1.0 Standard, 0.67 Competitive, 0.33 Max), or None in long-battery-life-only mode.
+    pub bar_ratio: Option<f32>,
+    pub is_long_battery_firmware: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct RemainingBatteryEstimate {
+    /// Estimated remaining hours `(min, max)` at the current battery % & polling rate.
+    pub min_hours: f32,
+    pub max_hours: f32,
+    /// Full-charge (100%) estimated hours `(min, max)` at the current polling rate.
+    pub full_min_hours: f32,
+    pub full_max_hours: f32,
+}
+
+impl RemainingBatteryEstimate {
+    /// Midpoint remaining hours for compact readouts.
+    pub fn mid_hours(&self) -> f32 {
+        (self.min_hours + self.max_hours) * 0.5
+    }
+}
+
+impl BatteryLifeEstimate {
+    /// Full-charge runtime `(min_h, max_h)` at `polling_rate_hz`, using
+    /// inverse-power (harmonic) interpolation between 1K Hz and 8K Hz so
+    /// intermediate rates (2K / 4K) reflect linear wireless RF power draw `P(f)`.
+    pub fn full_charge_hours_for_polling(&self, polling_rate_hz: u32) -> (f32, f32) {
+        let hz = polling_rate_hz.clamp(1000, 8000) as f32;
+        let t = (hz - 1000.0) / 7000.0;
+        let interp_harmonic = |h_1k: u16, h_8k: u16| -> f32 {
+            let a = h_1k.max(1) as f32;
+            let b = h_8k.max(1) as f32;
+            if (a - b).abs() < 1e-3 || t <= 0.0 {
+                return a;
+            }
+            if t >= 1.0 {
+                return b;
+            }
+            let inv = (1.0 / a) + t * ((1.0 / b) - (1.0 / a));
+            (1.0 / inv).max(0.5)
+        };
+
+        if let (Some((min_1k, max_1k)), Some((min_8k, max_8k))) = (self.rate_1k, self.rate_8k) {
+            let lo = interp_harmonic(min_1k, min_8k);
+            let hi = interp_harmonic(max_1k, max_8k);
+            (lo.min(hi), lo.max(hi))
+        } else {
+            let lo = self.headline_min_h.max(1) as f32;
+            let hi = self.headline_max_h.max(self.headline_min_h.max(1)) as f32;
+            if t <= 0.0 || (hi - lo).abs() < 1e-3 {
+                (lo, hi)
+            } else {
+                let mid = interp_harmonic(self.headline_max_h, self.headline_min_h);
+                let half_band = ((hi - lo) * 0.12).min(mid * 0.15);
+                ((mid - half_band).max(lo), (mid + half_band).min(hi))
+            }
+        }
+    }
+
+    /// Estimate remaining runtime at the current `battery_pct` (`0..=100`) and `polling_rate_hz`.
+    pub fn estimate_remaining(
+        &self,
+        battery_pct: u8,
+        polling_rate_hz: u32,
+    ) -> RemainingBatteryEstimate {
+        let frac = (battery_pct.min(100) as f32) / 100.0;
+        let (full_min, full_max) = self.full_charge_hours_for_polling(polling_rate_hz);
+        RemainingBatteryEstimate {
+            min_hours: full_min * frac,
+            max_hours: full_max * frac,
+            full_min_hours: full_min,
+            full_max_hours: full_max,
+        }
+    }
+}
+
+const ENDURANCE_JSON: &str = include_str!("../assets/endurance.json");
+
+type EnduranceTable = HashMap<String, HashMap<String, EnduranceEntry>>;
+
+fn endurance_table() -> &'static EnduranceTable {
+    static TABLE: OnceLock<EnduranceTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        serde_json::from_str(ENDURANCE_JSON).expect("embedded assets/endurance.json must be valid")
+    })
+}
+
+/// Look up ATK Hub v3 battery life estimate for a device's protocol, `(cid, mid)`, firmware, and sensor mode.
+#[allow(dead_code)]
+pub fn lookup_battery_life(
+    protocol: &str,
+    cid: u8,
+    mid: u8,
+    firmware: &str,
+    sensor_mode: u8,
+) -> Option<BatteryLifeEstimate> {
+    let provider = if protocol.contains("BitMouse") || protocol.contains("NearLink") {
+        "11"
+    } else {
+        "3"
+    };
+    let key = format!("{cid},{mid}");
+    let entry = endurance_table().get(provider)?.get(&key)?;
+
+    if let Some(lb) = entry.long_battery_life {
+        if firmware.split('.').next() == Some("1") {
+            return Some(BatteryLifeEstimate {
+                headline_min_h: lb.min_8k,
+                headline_max_h: lb.max_1k,
+                rate_1k: None,
+                rate_8k: None,
+                bar_ratio: None,
+                is_long_battery_firmware: true,
+            });
+        }
+    }
+
+    let mode = match sensor_mode {
+        0 => entry.low_performance,
+        1 => entry.high_performance,
+        _ => entry.corded,
+    };
+    let rate_1k = mode.min_1k.map(|min| (min, mode.max_1k));
+    let rate_8k = if mode.min_1k.is_some() {
+        mode.max_8k.map(|max| (mode.min_8k, max))
+    } else {
+        None
+    };
+
+    Some(BatteryLifeEstimate {
+        headline_min_h: mode.min_8k,
+        headline_max_h: mode.max_1k,
+        rate_1k,
+        rate_8k,
+        bar_ratio: Some((3.0 - sensor_mode.min(2) as f32) / 3.0),
+        is_long_battery_firmware: false,
+    })
 }
 
 pub fn lookup_bitmouse_model(cid: u8, mid: u32) -> Option<&'static ModelSpec> {
@@ -870,3 +1145,160 @@ const PAW3395SE_TABLE: &[(u8, u16, bool)] = &[
     (232, 9900, false),
     (234, 9950, false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::MouseSettings;
+
+    #[test]
+    fn sensor_lod_modes_and_labels_match_atk_hub_v3() {
+        assert_eq!(SensorKind::Paw3950Ultra.lod_mode(), LodMode::ElevenStep);
+        assert_eq!(SensorKind::Paw3955Master.lod_mode(), LodMode::ElevenStep);
+        assert_eq!(SensorKind::Paw3950.lod_mode(), LodMode::ThreeStep);
+        assert_eq!(SensorKind::Paw3950Dm.lod_mode(), LodMode::ThreeStep);
+        assert_eq!(SensorKind::Paw3395Se.lod_mode(), LodMode::TwoStep);
+        assert_eq!(SensorKind::Core26K.lod_mode(), LodMode::TwoStep);
+        assert_eq!(SensorKind::Paw3395.lod_mode(), LodMode::TwoStep);
+        assert_eq!(SensorKind::Paw3395Ultra.lod_mode(), LodMode::TwoStep);
+        assert_eq!(SensorKind::Paw3311.lod_mode(), LodMode::None);
+        assert_eq!(SensorKind::Paw3315.lod_mode(), LodMode::None);
+        assert_eq!(SensorKind::Paw3320.lod_mode(), LodMode::None);
+
+        assert_eq!(LodMode::ElevenStep.ordered_levels().len(), 11);
+        assert_eq!(LodMode::ElevenStep.ordered_levels()[0], (1, 7));
+        assert_eq!(LodMode::ElevenStep.ordered_levels()[3], (4, 10));
+        assert_eq!(LodMode::ElevenStep.ordered_levels()[10], (11, 17));
+        assert_eq!(LodMode::ThreeStep.ordered_levels(), &[(3, 7), (1, 10), (2, 20)]);
+        assert_eq!(LodMode::TwoStep.ordered_levels(), &[(1, 10), (2, 20)]);
+        assert!(LodMode::None.ordered_levels().is_empty());
+
+        let mut s = MouseSettings::default();
+        s.lod_level = 1;
+        assert_eq!(s.lod_tenths_mm(SensorKind::Paw3950Ultra), Some(7));
+        assert_eq!(s.lod_label_for(SensorKind::Paw3950Ultra), "0.7 mm");
+        s.lod_level = 8;
+        assert_eq!(s.lod_tenths_mm(SensorKind::Paw3950Ultra), Some(14));
+        assert_eq!(s.lod_label_for(SensorKind::Paw3950Ultra), "1.4 mm");
+        s.lod_level = 3;
+        assert_eq!(s.lod_tenths_mm(SensorKind::Paw3950), Some(7));
+        assert_eq!(s.lod_label_for(SensorKind::Paw3950), "0.7 mm");
+        s.lod_level = 2;
+        assert_eq!(s.lod_tenths_mm(SensorKind::Paw3395), Some(20));
+        assert_eq!(s.lod_label_for(SensorKind::Paw3395), "2.0 mm");
+        assert_eq!(s.lod_tenths_mm(SensorKind::Paw3311), None);
+    }
+
+    #[test]
+    fn long_range_capability_tables_match_atk_hub_v3() {
+        // COMPX defaults to true except the 23 excluded (2, mid) entries.
+        assert!(compx_has_long_range(1, 8));
+        assert!(compx_has_long_range(2, 40));
+        assert!(compx_has_long_range(2, 42));
+        for excluded_mid in [
+            57, 67, 72, 73, 76, 77, 78, 79, 83, 84, 88, 89, 92, 93, 94, 95, 96, 97, 98, 117, 124,
+            130, 132,
+        ] {
+            assert!(
+                !compx_has_long_range(2, excluded_mid),
+                "expected compx (2, {excluded_mid}) to lack long range"
+            );
+        }
+        assert!(compx_has_long_range(2, 85));
+        assert!(compx_has_long_range(2, 131));
+
+        // BITMOUSE: (1, m != 27 && m != 28), (2, 36|37), (5, 3), (8, 1)
+        assert!(bitmouse_has_long_range(1, 1));
+        assert!(bitmouse_has_long_range(1, 9));
+        assert!(!bitmouse_has_long_range(1, 27));
+        assert!(!bitmouse_has_long_range(1, 28));
+        assert!(bitmouse_has_long_range(2, 36));
+        assert!(bitmouse_has_long_range(2, 37));
+        assert!(!bitmouse_has_long_range(2, 1));
+        assert!(!bitmouse_has_long_range(2, 35));
+        assert!(bitmouse_has_long_range(5, 3));
+        assert!(!bitmouse_has_long_range(5, 2));
+        assert!(bitmouse_has_long_range(8, 1));
+        assert!(!bitmouse_has_long_range(8, 2));
+    }
+
+    #[test]
+    fn endurance_lookup_matches_atk_hub_v3() {
+        // COMPX 1,8 (ATK F1 Ultimate 2.0): firmware "1.27" activates longBatterylife
+        let f1_v2_fw1 = lookup_battery_life("ATK COMPX HID", 1, 8, "1.27", 0).expect("1,8");
+        assert!(f1_v2_fw1.is_long_battery_firmware);
+        assert_eq!(f1_v2_fw1.headline_min_h, 260);
+        assert_eq!(f1_v2_fw1.headline_max_h, 300);
+        assert_eq!(f1_v2_fw1.rate_1k, None);
+        assert_eq!(f1_v2_fw1.rate_8k, None);
+        assert_eq!(f1_v2_fw1.bar_ratio, None);
+
+        // COMPX 1,8 with firmware "2.00": standard mode uses lowPerformance
+        let f1_v2_fw2 = lookup_battery_life("ATK COMPX HID", 1, 8, "2.00", 0).expect("1,8 fw2");
+        assert!(!f1_v2_fw2.is_long_battery_firmware);
+        assert_eq!(f1_v2_fw2.headline_min_h, 24);
+        assert_eq!(f1_v2_fw2.headline_max_h, 250);
+        assert_eq!(f1_v2_fw2.rate_1k, Some((200, 250)));
+        assert_eq!(f1_v2_fw2.rate_8k, Some((24, 30)));
+        assert_eq!(f1_v2_fw2.bar_ratio, Some(1.0));
+
+        // Demo protocol maps to provider "3" as well.
+        let demo_f1 = lookup_battery_life("Demo", 1, 8, "2.00", 1).expect("demo 1,8");
+        assert_eq!(demo_f1.headline_min_h, 23);
+        assert_eq!(demo_f1.headline_max_h, 238);
+        assert_eq!(demo_f1.rate_1k, Some((190, 238)));
+        assert_eq!(demo_f1.rate_8k, Some((23, 29)));
+        assert!((demo_f1.bar_ratio.unwrap() - (2.0 / 3.0)).abs() < 1e-6);
+
+        // COMPX 1,32 (ATK X1 Ultra Max 2.0): corded mode on fw 2.x
+        let x1_max = lookup_battery_life("ATK COMPX HID", 1, 32, "2.10", 2).expect("1,32");
+        assert!(!x1_max.is_long_battery_firmware);
+        assert_eq!(x1_max.headline_min_h, 64);
+        assert_eq!(x1_max.headline_max_h, 130);
+        assert_eq!(x1_max.rate_1k, Some((103, 130)));
+        assert_eq!(x1_max.rate_8k, Some((64, 80)));
+        assert!((x1_max.bar_ratio.unwrap() - (1.0 / 3.0)).abs() < 1e-6);
+
+        // COMPX 1,32 with firmware "1.05" activates longBatterylife
+        let x1_fw1 = lookup_battery_life("ATK COMPX HID", 1, 32, "1.05", 0).expect("1,32 fw1");
+        assert!(x1_fw1.is_long_battery_firmware);
+        assert_eq!(x1_fw1.headline_min_h, 700);
+        assert_eq!(x1_fw1.headline_max_h, 800);
+
+        // COMPX 2,42 (ATK F1 Ultimate): no min1k/max8k fields
+        let f1_v1 = lookup_battery_life("ATK COMPX HID", 2, 42, "1.12", 1).expect("2,42");
+        assert!(!f1_v1.is_long_battery_firmware);
+        assert_eq!(f1_v1.headline_min_h, 13);
+        assert_eq!(f1_v1.headline_max_h, 50);
+        assert_eq!(f1_v1.rate_1k, None);
+        assert_eq!(f1_v1.rate_8k, None);
+
+        // BITMOUSE 1,9 (provider "11")
+        let bm = lookup_battery_life("ATK BitMouse HID", 1, 9, "1.0.4", 0).expect("bm 1,9");
+        assert!(!bm.is_long_battery_firmware);
+        assert_eq!(bm.headline_min_h, 65);
+        assert_eq!(bm.headline_max_h, 800);
+        assert_eq!(bm.rate_1k, Some((640, 800)));
+        assert_eq!(bm.rate_8k, Some((65, 80)));
+        assert_eq!(bm.bar_ratio, Some(1.0));
+
+        // Unknown model returns None
+        assert_eq!(lookup_battery_life("ATK COMPX HID", 99, 99, "1.00", 0), None);
+    }
+
+    #[test]
+    fn remaining_battery_estimate_scales_with_polling_and_charge() {
+        let est = lookup_battery_life("ATK COMPX HID", 1, 8, "2.00", 0).expect("1,8 fw2");
+        let rem_1k_100 = est.estimate_remaining(100, 1000);
+        let rem_4k_100 = est.estimate_remaining(100, 4000);
+        let rem_8k_100 = est.estimate_remaining(100, 8000);
+        let rem_4k_50 = est.estimate_remaining(50, 4000);
+
+        // Higher polling rate draws more power -> shorter runtime.
+        assert!(rem_1k_100.mid_hours() > rem_4k_100.mid_hours());
+        assert!(rem_4k_100.mid_hours() > rem_8k_100.mid_hours());
+        // 50% battery is exactly half the 100% remaining time at the same polling rate.
+        assert!((rem_4k_50.mid_hours() - rem_4k_100.mid_hours() * 0.5).abs() < 1e-3);
+        assert_eq!(est.estimate_remaining(0, 1000).mid_hours(), 0.0);
+    }
+}

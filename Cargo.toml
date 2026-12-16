@@ -1,6 +1,6 @@
 [package]
 name = "gearapp"
-version = "0.0.9"
+version = "0.1.0"
 edition = "2024"
 description = "GearApp — Cross-platform native HID control center for ATK gaming mice"
 license = "MIT"
@@ -9,6 +9,9 @@ repository = "https://github.com/Dino-VN/GearApp"
 [[bin]]
 name = "gearapp"
 path = "src/main.rs"
+
+[features]
+visual-snap = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 gpui = "0.3.0"

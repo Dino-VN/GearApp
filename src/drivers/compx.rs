@@ -19,9 +19,11 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 
-use crate::device::{ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings};
+use crate::device::{
+    ButtonBinding, ButtonSlot, ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings,
+};
 use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver};
-use crate::models::{SensorKind, compx_has_dpi_led, lookup_compx_model};
+use crate::models::{SensorKind, compx_has_dpi_led, compx_has_long_range, lookup_compx_model};
 
 const REPORT_ID: u8 = 0x08;
 const PACKET_LEN: usize = 16;
@@ -41,6 +43,8 @@ const CMD_GET_CURRENT_CONFIG: u8 = 0x0E;
 const CMD_SET_CURRENT_CONFIG: u8 = 0x0F;
 const CMD_GET_MOUSE_CID_MID: u8 = 0x10;
 const CMD_GET_MOUSE_VERSION: u8 = 0x12;
+const CMD_SET_FAR_DISTANCE_MODE: u8 = 0x16;
+const CMD_GET_FAR_DISTANCE_MODE: u8 = 0x17;
 const CMD_GET_DONGLE_VERSION: u8 = 0x1D;
 
 // EEPROM Addresses (`i.Address` enum in ATK Hub)
@@ -49,6 +53,9 @@ const ADDR_SILENT_HEIGHT: u16 = 10;
 const ADDR_DPI_CLASSIC: [u16; 4] = [12, 20, 28, 36];
 const ADDR_DPI_COLOR: [u16; 4] = [44, 52, 60, 68];
 const ADDR_DPI_RGB_EFFECT: u16 = 76;
+const ADDR_KEY_BLOCKS: [u16; 3] = [96, 104, 112];
+const ADDR_KEY_BASE: u16 = 96;
+const ADDR_SHORTCUT_BASE: u16 = 256;
 const ADDR_STABILIZATION_TIME: u16 = 169;
 const ADDR_SENSOR_ENABLE: u16 = 181;
 const ADDR_PAW3955_DPI: [u16; 8] = [6912, 6918, 6924, 6930, 6936, 6942, 6948, 6954];
@@ -109,6 +116,84 @@ fn encode_report_rate(hz: u32) -> u8 {
 
 fn format_bcd_version(major: u8, minor: u8) -> String {
     format!("{:x}.{:02x}", major, minor)
+}
+
+fn encode_lod_level(sensor: SensorKind, level: u8) -> Option<u8> {
+    let max_lvl = sensor.lod_mode().max_level();
+    if max_lvl == 0 {
+        return None;
+    }
+    Some(level.clamp(1, max_lvl))
+}
+
+fn decode_dpi_led_block(block: &[u8; 8]) -> (bool, u8, u8, u8) {
+    let mode = if block[0] == 2 { 2 } else { 1 };
+    let brightness = if block[2] <= 64 {
+        0
+    } else if block[2] <= 192 {
+        1
+    } else {
+        2
+    };
+    let speed = if block[4] <= 2 {
+        0
+    } else if block[4] <= 4 {
+        1
+    } else {
+        2
+    };
+    let enabled = block[6] == 1;
+    (enabled, mode, brightness, speed)
+}
+
+fn encode_dpi_led_block(
+    enabled: bool,
+    mode: u8,
+    brightness: u8,
+    speed: u8,
+) -> ([u8; 8], u8, u8, u8) {
+    let mode_val = if mode == 2 { 2 } else { 1 };
+    let bright_idx = brightness.min(2);
+    let speed_idx = speed.min(2);
+    let bright_raw = match bright_idx {
+        0 => 16,
+        1 => 128,
+        _ => 255,
+    };
+    let speed_raw = match speed_idx {
+        0 => 1,
+        1 => 3,
+        _ => 5,
+    };
+    let en_val = u8::from(enabled);
+    let mut block = [0u8; 8];
+    if enabled {
+        block[0] = mode_val;
+        block[1] = eeprom_crc(mode_val);
+    } else {
+        block[0] = 0;
+        block[1] = 0;
+    }
+    block[2] = bright_raw;
+    block[3] = eeprom_crc(bright_raw);
+    block[4] = speed_raw;
+    block[5] = eeprom_crc(speed_raw);
+    block[6] = en_val;
+    block[7] = eeprom_crc(en_val);
+    (block, mode_val, bright_idx, speed_idx)
+}
+
+fn encode_dpi_color_pair(c0: (u8, u8, u8), c1: (u8, u8, u8)) -> [u8; 8] {
+    let mut block = [0u8; 8];
+    for (slot, (r, g, b)) in [c0, c1].into_iter().enumerate() {
+        let crc = 0x55u8.wrapping_sub(r.wrapping_add(g).wrapping_add(b));
+        let off = slot * 4;
+        block[off] = r;
+        block[off + 1] = g;
+        block[off + 2] = b;
+        block[off + 3] = crc;
+    }
+    block
 }
 
 pub struct CompxDriver {
@@ -264,6 +349,10 @@ impl CompxDriver {
         self.state.has_dpi_led = compx_has_dpi_led(cid, mid);
         if !self.state.has_dpi_led {
             self.state.settings.dpi_led_enabled = false;
+        }
+        self.state.has_long_range = compx_has_long_range(cid, mid);
+        if !self.state.has_long_range {
+            self.state.settings.long_range_mode = false;
         }
         if let Some(spec) = lookup_compx_model(cid, mid) {
             self.state.name = spec.name.to_string();
@@ -440,13 +529,27 @@ impl CompxDriver {
                 if reply[1] == STATUS_SUCCESS {
                     self.raw_dpi_led_block
                         .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
-                    self.state.settings.dpi_led_mode =
-                        if self.raw_dpi_led_block[0] == 2 { 2 } else { 1 };
-                    self.state.settings.dpi_led_enabled = self.raw_dpi_led_block[6] == 1;
+                    let (enabled, mode, brightness, speed) =
+                        decode_dpi_led_block(&self.raw_dpi_led_block);
+                    self.state.settings.dpi_led_enabled = enabled;
+                    self.state.settings.dpi_led_mode = mode;
+                    self.state.settings.dpi_led_brightness = brightness;
+                    self.state.settings.dpi_led_speed = speed;
                 }
             }
         } else {
             self.state.settings.dpi_led_enabled = false;
+        }
+
+        if self.state.has_long_range {
+            let pkt = build_packet(CMD_GET_FAR_DISTANCE_MODE, 0, 0, &[]);
+            if let Ok(reply) = self.transfer_fast(&pkt) {
+                if reply[1] == STATUS_SUCCESS {
+                    self.state.settings.long_range_mode = reply[BASE_OFFSET] != 0;
+                }
+            }
+        } else {
+            self.state.settings.long_range_mode = false;
         }
     }
 
@@ -463,6 +566,52 @@ impl CompxDriver {
     fn write_sensor_block(&mut self) -> Result<(), String> {
         let block = self.raw_sensor_block;
         self.set_eeprom(ADDR_SENSOR_ENABLE, &block)
+    }
+
+    fn read_button_bindings(&mut self) {
+        for (pair_idx, &addr) in ADDR_KEY_BLOCKS.iter().enumerate() {
+            let Ok(reply) = self.get_eeprom(addr, 8) else {
+                continue;
+            };
+            if reply[1] != STATUS_SUCCESS {
+                continue;
+            }
+            for sub in 0..2 {
+                let slot_idx = pair_idx * 2 + sub;
+                let slot = ButtonSlot::ALL[slot_idx];
+                let off = BASE_OFFSET + sub * 4;
+                let entry = [reply[off], reply[off + 1], reply[off + 2]];
+                let binding = if entry[0] == 5 {
+                    self.read_shortcut_binding(slot_idx)
+                        .unwrap_or_else(|| slot.default_binding())
+                } else {
+                    decode_compx_key_entry(entry).unwrap_or_else(|| slot.default_binding())
+                };
+                self.state.settings.button_bindings[slot_idx] = binding;
+            }
+        }
+    }
+
+    fn read_shortcut_binding(&mut self, slot_idx: usize) -> Option<ButtonBinding> {
+        let base = ADDR_SHORTCUT_BASE + (slot_idx as u16) * 32;
+        let p0 = self.get_eeprom(base, 10).ok()?;
+        if p0[1] != STATUS_SUCCESS {
+            return None;
+        }
+        let count = p0[BASE_OFFSET] as usize;
+        if count == 0 || count > 6 {
+            return None;
+        }
+        let mut buf = [0u8; 19];
+        buf[..9].copy_from_slice(&p0[BASE_OFFSET + 1..BASE_OFFSET + 10]);
+        if count >= 3 {
+            if let Ok(p1) = self.get_eeprom(base + 10, 10) {
+                if p1[1] == STATUS_SUCCESS {
+                    buf[9..19].copy_from_slice(&p1[BASE_OFFSET..BASE_OFFSET + 10]);
+                }
+            }
+        }
+        decode_compx_shortcut_events(count, &buf)
     }
 
     fn handle_status_flag(&mut self, flags: u8, out: &mut Vec<HardwareEvent>) {
@@ -581,6 +730,7 @@ impl MouseDriver for CompxDriver {
         let _ = self.read_report_rate_and_dpi_meta();
         let _ = self.read_dpi_stages();
         self.read_motion_and_sensor();
+        self.read_button_bindings();
         self.state.last_synced_label = "Live · HID".into();
         Ok(())
     }
@@ -652,6 +802,36 @@ impl MouseDriver for CompxDriver {
         Ok(rounded)
     }
 
+    fn set_stage_color(&mut self, stage_index: usize, color: (u8, u8, u8)) -> Result<(), String> {
+        if stage_index >= 8 || stage_index >= self.state.settings.dpi_stages.len() {
+            return Err("DPI stage index out of range".into());
+        }
+        let pair_idx = stage_index / 2;
+        let first_idx = pair_idx * 2;
+        let second_idx = first_idx + 1;
+
+        let mut pair = [
+            self.state
+                .settings
+                .dpi_stages
+                .get(first_idx)
+                .map(|s| s.color)
+                .unwrap_or((139, 242, 46)),
+            self.state
+                .settings
+                .dpi_stages
+                .get(second_idx)
+                .map(|s| s.color)
+                .unwrap_or((139, 242, 46)),
+        ];
+        pair[stage_index % 2] = color;
+
+        let block = encode_dpi_color_pair(pair[0], pair[1]);
+        self.set_eeprom(ADDR_DPI_COLOR[pair_idx], &block)?;
+        self.state.settings.dpi_stages[stage_index].color = color;
+        Ok(())
+    }
+
     fn set_polling_rate(&mut self, hz: u32) -> Result<(), String> {
         let code = encode_report_rate(hz);
         self.raw_report_block[0] = code;
@@ -673,6 +853,7 @@ impl MouseDriver for CompxDriver {
         let _ = self.read_report_rate_and_dpi_meta();
         let _ = self.read_dpi_stages();
         self.read_motion_and_sensor();
+        self.read_button_bindings();
         Ok(())
     }
 
@@ -713,7 +894,9 @@ impl MouseDriver for CompxDriver {
     }
 
     fn set_lod(&mut self, level: u8) -> Result<(), String> {
-        let clamped = level.clamp(1, 3);
+        let Some(clamped) = encode_lod_level(self.state.sensor, level) else {
+            return Ok(());
+        };
         let data = [clamped, eeprom_crc(clamped)];
         self.set_eeprom(ADDR_SILENT_HEIGHT, &data)?;
         self.state.settings.lod_level = clamped;
@@ -748,18 +931,191 @@ impl MouseDriver for CompxDriver {
         Ok(())
     }
 
-    fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String> {
-        let mode_val = if mode == 2 { 2 } else { 1 };
-        let en_val = u8::from(enabled);
-        self.raw_dpi_led_block[0] = mode_val;
-        self.raw_dpi_led_block[1] = eeprom_crc(mode_val);
-        self.raw_dpi_led_block[6] = en_val;
-        self.raw_dpi_led_block[7] = eeprom_crc(en_val);
-        let block = self.raw_dpi_led_block;
+    fn set_long_range(&mut self, enabled: bool) -> Result<(), String> {
+        let pkt = build_packet(CMD_SET_FAR_DISTANCE_MODE, 0, 10, &[u8::from(enabled)]);
+        let reply = self.transfer(&pkt)?;
+        if reply[1] != STATUS_SUCCESS {
+            return Err(format!(
+                "Mouse rejected Ultra Long Range change (status={})",
+                reply[1]
+            ));
+        }
+        self.state.settings.long_range_mode = enabled;
+        Ok(())
+    }
+
+    fn set_dpi_led(
+        &mut self,
+        enabled: bool,
+        mode: u8,
+        brightness: u8,
+        speed: u8,
+    ) -> Result<(), String> {
+        let (block, mode_val, bright_idx, speed_idx) =
+            encode_dpi_led_block(enabled, mode, brightness, speed);
+        self.raw_dpi_led_block = block;
         self.set_eeprom(ADDR_DPI_RGB_EFFECT, &block)?;
         self.state.settings.dpi_led_enabled = enabled;
         self.state.settings.dpi_led_mode = mode_val;
+        self.state.settings.dpi_led_brightness = bright_idx;
+        self.state.settings.dpi_led_speed = speed_idx;
         Ok(())
+    }
+
+    fn set_button_binding(&mut self, slot: ButtonSlot, binding: ButtonBinding) -> Result<(), String> {
+        let (entry, shortcut) = encode_compx_binding(binding);
+        if let Some(events) = shortcut {
+            let count = events.len().min(6) as u8;
+            let mut payload = Vec::with_capacity((count as usize) * 3 + 1);
+            for ev in events.iter().take(count as usize) {
+                payload.extend_from_slice(ev);
+            }
+            let sum = payload.iter().copied().fold(count, |a, b| a.wrapping_add(b));
+            payload.push(0x55u8.wrapping_sub(sum));
+
+            let base = ADDR_SHORTCUT_BASE + (slot.index() as u16) * 32;
+            let mut pkt0 = [0u8; 10];
+            pkt0[0] = count;
+            let first_len = payload.len().min(9);
+            pkt0[1..1 + first_len].copy_from_slice(&payload[..first_len]);
+            self.set_eeprom(base, &pkt0)?;
+
+            if payload.len() > 9 {
+                let mut pkt1 = [0u8; 10];
+                let rest = &payload[9..];
+                let second_len = rest.len().min(10);
+                pkt1[..second_len].copy_from_slice(&rest[..second_len]);
+                self.set_eeprom(base + 10, &pkt1)?;
+            }
+        }
+        let crc = 0x55u8.wrapping_sub(
+            entry[0]
+                .wrapping_add(entry[1])
+                .wrapping_add(entry[2]),
+        );
+        let addr = ADDR_KEY_BASE + (slot.index() as u16) * 4;
+        self.set_eeprom(addr, &[entry[0], entry[1], entry[2], crc])?;
+        self.state.settings.button_bindings[slot.index()] = binding;
+        Ok(())
+    }
+}
+
+fn decode_compx_key_entry(entry: [u8; 3]) -> Option<ButtonBinding> {
+    match (entry[0], entry[1], entry[2]) {
+        (0, 0, _) | (1, 0, _) => Some(ButtonBinding::Disabled),
+        (1, 1, _) => Some(ButtonBinding::LeftClick),
+        (1, 2, _) => Some(ButtonBinding::RightClick),
+        (1, 4, _) => Some(ButtonBinding::MiddleClick),
+        (1, 8, _) => Some(ButtonBinding::SideBack),
+        (1, 16, _) => Some(ButtonBinding::SideForward),
+        (4, _, _) => Some(ButtonBinding::DoubleClick),
+        (11, 1, _) => Some(ButtonBinding::ScrollUp),
+        (11, 2, _) => Some(ButtonBinding::ScrollDown),
+        (2, 1, _) => Some(ButtonBinding::DpiCycle),
+        (2, 2, _) => Some(ButtonBinding::DpiUp),
+        (2, 3, _) => Some(ButtonBinding::DpiDown),
+        (7, _, _) => Some(ButtonBinding::PollingRateCycle),
+        (9, _, _) => Some(ButtonBinding::ProfileCycle),
+        _ => None,
+    }
+}
+
+fn decode_compx_shortcut_events(count: usize, buf: &[u8]) -> Option<ButtonBinding> {
+    let mut modifiers = 0u8;
+    let mut keycode = 0u8;
+    for i in 0..count.min(6) {
+        let off = i * 3;
+        if off + 2 >= buf.len() {
+            break;
+        }
+        let head = buf[off];
+        let v1 = buf[off + 1];
+        let v2 = buf[off + 2];
+        let is_down = (head & 0x80) != 0;
+        let key_type = head & 0x07;
+        if !is_down {
+            continue;
+        }
+        match key_type {
+            2 => {
+                let usage = u16::from_le_bytes([v1, v2]);
+                return match usage {
+                    0x00CD => Some(ButtonBinding::PlayPause),
+                    0x00B5 => Some(ButtonBinding::NextTrack),
+                    0x00B6 => Some(ButtonBinding::PrevTrack),
+                    0x00E9 => Some(ButtonBinding::VolumeUp),
+                    0x00EA => Some(ButtonBinding::VolumeDown),
+                    0x00E2 => Some(ButtonBinding::Mute),
+                    _ => None,
+                };
+            }
+            0 => modifiers |= v1,
+            1 => keycode = v1,
+            _ => {}
+        }
+    }
+    if modifiers != 0 || keycode != 0 {
+        Some(ButtonBinding::KeyCombo { modifiers, keycode })
+    } else {
+        None
+    }
+}
+
+fn encode_compx_binding(binding: ButtonBinding) -> ([u8; 3], Option<Vec<[u8; 3]>>) {
+    let media = |usage: u16| -> ([u8; 3], Option<Vec<[u8; 3]>>) {
+        let [lo, hi] = usage.to_le_bytes();
+        ([5, 0, 0], Some(vec![[0x82, lo, hi], [0x42, lo, hi]]))
+    };
+    match binding {
+        ButtonBinding::Disabled => ([1, 0, 0], None),
+        ButtonBinding::LeftClick => ([1, 1, 0], None),
+        ButtonBinding::RightClick => ([1, 2, 0], None),
+        ButtonBinding::MiddleClick => ([1, 4, 0], None),
+        ButtonBinding::SideBack => ([1, 8, 0], None),
+        ButtonBinding::SideForward => ([1, 16, 0], None),
+        ButtonBinding::DoubleClick => ([4, 30, 2], None),
+        ButtonBinding::ScrollUp => ([11, 1, 0], None),
+        ButtonBinding::ScrollDown => ([11, 2, 0], None),
+        ButtonBinding::DpiCycle => ([2, 1, 0], None),
+        ButtonBinding::DpiUp => ([2, 2, 0], None),
+        ButtonBinding::DpiDown => ([2, 3, 0], None),
+        ButtonBinding::PollingRateCycle => ([7, 0, 0], None),
+        ButtonBinding::ProfileCycle => ([9, 255, 0], None),
+        ButtonBinding::PlayPause => media(0x00CD),
+        ButtonBinding::NextTrack => media(0x00B5),
+        ButtonBinding::PrevTrack => media(0x00B6),
+        ButtonBinding::VolumeUp => media(0x00E9),
+        ButtonBinding::VolumeDown => media(0x00EA),
+        ButtonBinding::Mute => media(0x00E2),
+        ButtonBinding::KeyCombo { modifiers, keycode } => {
+            let mut mod_bits = Vec::new();
+            for bit in 0..8 {
+                let m = 1u8 << bit;
+                if (modifiers & m) != 0 {
+                    mod_bits.push(m);
+                }
+            }
+            let max_sep_mods = if keycode != 0 { 2 } else { 3 };
+            let mods_to_emit: Vec<u8> = if mod_bits.len() > max_sep_mods {
+                vec![modifiers]
+            } else {
+                mod_bits
+            };
+            let mut events = Vec::with_capacity(6);
+            for &m in &mods_to_emit {
+                events.push([0x80, m, 0]);
+            }
+            if keycode != 0 {
+                events.push([0x81, keycode, 0]);
+            }
+            for &m in &mods_to_emit {
+                events.push([0x40, m, 0]);
+            }
+            if keycode != 0 {
+                events.push([0x41, keycode, 0]);
+            }
+            ([5, 0, 0], Some(events))
+        }
     }
 }
 
@@ -893,6 +1249,7 @@ pub fn discover_compx_devices(api: &HidApi) -> CompxDiscovery {
                 .unwrap_or("—")
                 .to_string(),
             has_dpi_led: true,
+            has_long_range: true,
             is_demo: false,
             settings: MouseSettings::default(),
             last_synced_label: "Connecting...".into(),
@@ -1004,5 +1361,115 @@ mod tests {
 
         let f1 = lookup_compx_model(2, 42).expect("ATK F1 Ultimate");
         assert_eq!(f1.name, "ATK F1 Ultimate");
+    }
+
+    #[test]
+    fn compx_lod_clamping_respects_sensor_mode() {
+        assert_eq!(encode_lod_level(SensorKind::Paw3950Ultra, 11), Some(11));
+        assert_eq!(encode_lod_level(SensorKind::Paw3950Ultra, 15), Some(11));
+        assert_eq!(encode_lod_level(SensorKind::Paw3950Ultra, 0), Some(1));
+        assert_eq!(encode_lod_level(SensorKind::Paw3950, 3), Some(3));
+        assert_eq!(encode_lod_level(SensorKind::Paw3950, 8), Some(3));
+        assert_eq!(encode_lod_level(SensorKind::Paw3395, 3), Some(2));
+        assert_eq!(encode_lod_level(SensorKind::Paw3311, 1), None);
+    }
+
+    #[test]
+    fn compx_dpi_led_and_color_encoding_match_atk_hub() {
+        let (block, mode, bright, speed) = encode_dpi_led_block(true, 2, 0, 2);
+        assert_eq!((mode, bright, speed), (2, 0, 2));
+        assert_eq!(
+            block,
+            [
+                2,
+                eeprom_crc(2),
+                16,
+                eeprom_crc(16),
+                5,
+                eeprom_crc(5),
+                1,
+                eeprom_crc(1)
+            ]
+        );
+        assert_eq!(decode_dpi_led_block(&block), (true, 2, 0, 2));
+
+        // Disabled LED leaves mode bytes zeroed (matches ATK Hub v3).
+        let (off_block, _, _, _) = encode_dpi_led_block(false, 2, 2, 0);
+        assert_eq!(off_block[0], 0);
+        assert_eq!(off_block[1], 0);
+        assert_eq!(off_block[2], 255);
+        assert_eq!(off_block[4], 1);
+        assert_eq!(off_block[6], 0);
+        assert_eq!(off_block[7], eeprom_crc(0));
+        assert_eq!(decode_dpi_led_block(&off_block), (false, 1, 2, 0));
+
+        // Per-stage DPI color pair checksums: 0x55 - (r + g + b)
+        let pair = encode_dpi_color_pair((255, 72, 72), (16, 128, 240));
+        assert_eq!(
+            pair,
+            [
+                255,
+                72,
+                72,
+                0x55u8.wrapping_sub(255u8.wrapping_add(72).wrapping_add(72)),
+                16,
+                128,
+                240,
+                0x55u8.wrapping_sub(16u8.wrapping_add(128).wrapping_add(240)),
+            ]
+        );
+
+        // FarDistanceMode commands
+        let get_pkt = build_packet(CMD_GET_FAR_DISTANCE_MODE, 0, 0, &[]);
+        assert_eq!(get_pkt[0], 0x17);
+        let set_pkt = build_packet(CMD_SET_FAR_DISTANCE_MODE, 0, 10, &[1]);
+        assert_eq!(set_pkt[0], 0x16);
+        assert_eq!(set_pkt[4], 10);
+        assert_eq!(set_pkt[BASE_OFFSET], 1);
+    }
+
+    #[test]
+    fn compx_button_remapping_roundtrips_mouse_media_and_combos() {
+        for binding in [
+            ButtonBinding::LeftClick,
+            ButtonBinding::RightClick,
+            ButtonBinding::MiddleClick,
+            ButtonBinding::SideBack,
+            ButtonBinding::SideForward,
+            ButtonBinding::DoubleClick,
+            ButtonBinding::ScrollUp,
+            ButtonBinding::ScrollDown,
+            ButtonBinding::DpiCycle,
+            ButtonBinding::DpiUp,
+            ButtonBinding::DpiDown,
+            ButtonBinding::PollingRateCycle,
+            ButtonBinding::ProfileCycle,
+            ButtonBinding::Disabled,
+        ] {
+            let (entry, shortcut) = encode_compx_binding(binding);
+            assert!(shortcut.is_none());
+            assert_eq!(decode_compx_key_entry(entry), Some(binding));
+        }
+
+        for shortcut_binding in [
+            ButtonBinding::PlayPause,
+            ButtonBinding::VolumeUp,
+            ButtonBinding::Mute,
+            ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x06 }, // Ctrl+C
+            ButtonBinding::KeyCombo { modifiers: 0x04, keycode: 0x2B }, // Alt+Tab
+            ButtonBinding::KeyCombo { modifiers: 0x00, keycode: 0x28 }, // Enter
+        ] {
+            let (entry, shortcut) = encode_compx_binding(shortcut_binding);
+            assert_eq!(entry, [5, 0, 0]);
+            let events = shortcut.expect("shortcut events expected");
+            let mut flat = Vec::new();
+            for ev in &events {
+                flat.extend_from_slice(ev);
+            }
+            assert_eq!(
+                decode_compx_shortcut_events(events.len(), &flat),
+                Some(shortcut_binding)
+            );
+        }
     }
 }

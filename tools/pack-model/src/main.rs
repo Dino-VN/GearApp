@@ -1,13 +1,13 @@
 //! Offline 3D mouse asset compiler for GearApp:
 //! Decodes `.glb` (including `EXT_meshopt_compression` + `KHR_mesh_quantization`),
-//! decimates to a crisp ~16k-triangle mesh, auto-segments shell/base/wheel/buttons,
+//! decimates to a crisp ~30k-triangle mesh, auto-segments shell/base/wheel/buttons,
 //! packs into GearApp's private `.gm3d` format, compresses, encrypts with
 //! XChaCha20-Poly1305 (keyed via BLAKE3 KDF + versioned AAD), and signs with Ed25519.
 //!
 //! Usage:
 //!   pack-model --generate-keys
 //!   GEARAPP_MODEL_KEY=<64-hex> GEARAPP_MODEL_SIGN_KEY=<64-hex> \
-//!     pack-model --input mouse.glb --slug x1-v2 --output assets/models/x1-v2.gm3d.enc [--target-tris 16000]
+//!     pack-model --input mouse.glb --slug x1-v2 --output assets/models/x1-v2.gm3d.enc [--target-tris 30000]
 
 use std::env;
 use std::fs;
@@ -25,14 +25,8 @@ use serde::Deserialize;
 const GM3D_MAGIC: &[u8; 4] = b"GM3D";
 const GM3D_FORMAT_VER: u8 = 1;
 
-// Part IDs shared with GearApp's runtime 3D renderer (`src/mouse_3d.rs`).
-const PART_BOTTOM_BASE: u8 = 0;
-const PART_TOP_SHELL: u8 = 1;
-const PART_SCROLL_WHEEL: u8 = 2;
-const PART_LEFT_CLICK: u8 = 3;
-const PART_RIGHT_CLICK: u8 = 4;
-const PART_SIDE_FORWARD: u8 = 5;
-const PART_SIDE_BACK: u8 = 6;
+#[path = "../../../src/mouse_parts.rs"]
+mod mouse_parts;
 
 #[derive(Deserialize)]
 struct GltfRoot {
@@ -223,7 +217,13 @@ fn decode_buffer_view(bv: &GltfBufferView, bin: &[u8]) -> Result<(Vec<u8>, usize
     }
 }
 
-fn load_glb_mesh(path: &PathBuf) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
+struct Mesh {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+}
+
+fn load_glb_mesh(path: &PathBuf) -> Result<Mesh, String> {
     let raw = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
     let (root, bin) = parse_glb(&raw)?;
     let mesh = root.meshes.first().ok_or("No mesh in GLB")?;
@@ -241,7 +241,12 @@ fn load_glb_mesh(path: &PathBuf) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         .nodes
         .iter()
         .find(|n| n.mesh == Some(0))
-        .map(|n| (n.scale.unwrap_or([1.0; 3]), n.translation.unwrap_or([0.0; 3])))
+        .map(|n| {
+            (
+                n.scale.unwrap_or([1.0; 3]),
+                n.translation.unwrap_or([0.0; 3]),
+            )
+        })
         .unwrap_or(([1.0; 3], [0.0; 3]));
 
     let mut positions = Vec::with_capacity(pos_acc.count);
@@ -304,19 +309,54 @@ fn load_glb_mesh(path: &PathBuf) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
         5125 => {
             for i in 0..idx_acc.count {
                 let off = idx_acc.byte_offset + i * 4;
-                indices.push(u32::from_le_bytes(idx_bytes[off..off + 4].try_into().unwrap()));
+                indices.push(u32::from_le_bytes(
+                    idx_bytes[off..off + 4].try_into().unwrap(),
+                ));
             }
         }
         5123 => {
             for i in 0..idx_acc.count {
                 let off = idx_acc.byte_offset + i * 2;
-                indices.push(u16::from_le_bytes(idx_bytes[off..off + 2].try_into().unwrap()) as u32);
+                indices
+                    .push(u16::from_le_bytes(idx_bytes[off..off + 2].try_into().unwrap()) as u32);
             }
         }
         other => return Err(format!("Unsupported index componentType: {other}")),
     }
 
-    Ok((positions, indices))
+    // The X1 source stores signed octahedral normals. decode_buffer_view already
+    // unfolded them. Preserve these split normals through simplification.
+    let mut normals = Vec::new();
+    if let Some(&index) = prim.attributes.get("NORMAL") {
+        let acc = &root.accessors[index];
+        if acc.count == positions.len() && matches!(acc.component_type, 5120 | 5126) {
+            let (bytes, stride) = decode_buffer_view(&root.buffer_views[acc.buffer_view], &bin)?;
+            let width = if acc.component_type == 5120 { 1 } else { 4 };
+            for i in 0..acc.count {
+                let start = acc.byte_offset + i * stride.max(3 * width);
+                let mut n = [0.0; 3];
+                for k in 0..3 {
+                    let off = start + k * width;
+                    let v = if width == 1 {
+                        bytes[off] as i8 as f32 / 127.0
+                    } else {
+                        f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+                    };
+                    n[k] = v / scale[k];
+                }
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-8);
+                normals.push(n.map(|v| v / len));
+            }
+        }
+    }
+    if normals.is_empty() {
+        normals = compute_smooth_normals(&positions, &indices);
+    }
+    Ok(Mesh {
+        positions,
+        normals,
+        indices,
+    })
 }
 
 fn compute_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
@@ -336,7 +376,7 @@ fn compute_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
 /// - `Y`: up (`-Y` = bottom base, `+Y` = top hump)
 /// - `Z`: front nose = `+Z`, rear palm = `-Z`
 /// - `X`: mouse's LEFT flank (thumb buttons & LMB) = `+X`, RIGHT flank (RMB) = `-X`
-fn canonicalize_orientation(positions: &mut [[f32; 3]], _indices: &mut [u32]) {
+fn canonicalize_orientation(positions: &mut [[f32; 3]], normals: &mut [[f32; 3]]) {
     let (mn, mx) = compute_bounds(positions);
     let cx = (mn[0] + mx[0]) * 0.5;
     let cy = (mn[1] + mx[1]) * 0.5;
@@ -347,34 +387,16 @@ fn canonicalize_orientation(positions: &mut [[f32; 3]], _indices: &mut [u32]) {
         p[2] -= cz;
     }
 
-    let (mn, mx) = compute_bounds(positions);
-    let len_z = (mx[2] - mn[2]).max(1.0);
-    let mut neg_y_sum = 0.0f64;
-    let mut neg_cnt = 0u64;
-    let mut pos_y_sum = 0.0f64;
-    let mut pos_cnt = 0u64;
-    let z_thresh = len_z * 0.28;
-    for p in positions.iter() {
-        if p[2] < -z_thresh {
-            neg_y_sum += (p[1] - mn[1]) as f64;
-            neg_cnt += 1;
-        } else if p[2] > z_thresh {
-            pos_y_sum += (p[1] - mn[1]) as f64;
-            pos_cnt += 1;
-        }
-    }
-    let avg_neg = neg_y_sum / neg_cnt.max(1) as f64;
-    let avg_pos = pos_y_sum / pos_cnt.max(1) as f64;
-    eprintln!(
-        "Orientation check: avg_y(-Z)={avg_neg:.2}mm vs avg_y(+Z)={avg_pos:.2}mm (bounds X={:.1}, Y={:.1}, Z={:.1} mm)",
-        mx[0] - mn[0],
-        mx[1] - mn[1],
-        mx[2] - mn[2]
-    );
-    // Front nose points toward +Z (towards camera in default 3/4 hero view).
-    if avg_pos < avg_neg {
+    // The highest point is on the rear palm rest for all supported shapes.
+    // Vertex density varies with wheel detail and bottom engraving, so the
+    // average height at each end can flip even between two F1 revisions.
+    let peak = positions
+        .iter()
+        .max_by(|a, b| a[1].total_cmp(&b[1]))
+        .expect("empty GLB");
+    if peak[2] > 0.0 {
         eprintln!("Rotating 180° around Y so front nose points toward +Z");
-        for p in positions.iter_mut() {
+        for p in positions.iter_mut().chain(normals) {
             p[0] = -p[0];
             p[2] = -p[2];
         }
@@ -414,52 +436,81 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 
     accum
 }
 
-/// Auto-classify each vertex into semantic gaming-mouse parts
-/// (canonical coords: nose = +Z, rear = -Z, up = +Y, mouse-left/thumb side = +X):
-/// - `PART_BOTTOM_BASE`: underside & lower matte-black base chassis
-/// - `PART_SCROLL_WHEEL`: center front scroll wheel
-/// - `PART_SIDE_FORWARD` / `PART_SIDE_BACK`: left-flank thumb buttons (+X)
-/// - `PART_LEFT_CLICK` / `PART_RIGHT_CLICK`: primary LMB (+X) & RMB (-X) paddles
-/// - `PART_TOP_SHELL`: main sculpted upper shell (colored dynamically!)
-fn classify_part(p: [f32; 3], n: [f32; 3], mn: [f32; 3], mx: [f32; 3]) -> u8 {
-    let hw = ((mx[0] - mn[0]) * 0.5).max(1.0);
-    let h = (mx[1] - mn[1]).max(1.0);
-    let hl = ((mx[2] - mn[2]) * 0.5).max(1.0);
-
-    let xn = p[0] / hw; // [-1 (right) .. +1 (left/thumb)]
-    let yn = (p[1] - mn[1]) / h; // [0 (bottom) .. 1 (top)]
-    let zn = p[2] / hl; // [-1 (rear palm) .. +1 (front nose)]
-
-    // 1. Clean flat bottom base plate & underside (always matte black!)
-    if yn < 0.095 || (yn < 0.16 && n[1] < -0.55) || n[1] < -0.78 {
-        return PART_BOTTOM_BASE;
+/// Smooth broad reflections using neighbours in the full-resolution scan.
+/// Fitting the local slope compensates for the very uneven density of samples
+/// near edges. Reject points across folds or on the other side of a thin wall.
+fn filter_normals(
+    shape: mouse_parts::Shape,
+    vertices: &[([f32; 3], [f32; 3])],
+    positions: &[[f32; 3]],
+    normals: &mut [[f32; 3]],
+) {
+    use std::collections::HashMap;
+    let (min, max) = compute_bounds(positions);
+    let scale = mouse_parts::reference_scale(min, max);
+    let reference = |p| mouse_parts::reference_point(p, scale);
+    let cell = |p: [f32; 3]| p.map(|v| (v / 4.0).floor() as i32);
+    let mut grid = HashMap::<_, Vec<_>>::new();
+    for &(p, n) in vertices {
+        let p = reference(p);
+        grid.entry(cell(p)).or_default().push((p, n));
     }
-
-    // 2. Scroll wheel (tight center front wheel crown: +0.45 <= zn <= +0.74, |xn| <= 0.098)
-    if xn.abs() < 0.098 && (0.45..=0.74).contains(&zn) && yn > 0.32 {
-        return PART_SCROLL_WHEEL;
-    }
-
-    // 3. Left-flank thumb side buttons (+X side, protruding mid-flank)
-    if xn > 0.87 && (0.38..=0.64).contains(&yn) {
-        if (0.04..=0.33).contains(&zn) {
-            return PART_SIDE_FORWARD;
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for (&p, n) in positions.iter().zip(normals) {
+        let p = reference(p);
+        if shape.surface(p, *n).0 == mouse_parts::PART_SCROLL_WHEEL {
+            continue;
         }
-        if (-0.27..=0.01).contains(&zn) {
-            return PART_SIDE_BACK;
+        let [x, y, z] = cell(p);
+        let mut sum = [0.0; 3];
+        let mut weight = 0.0;
+        // Drop the dominant normal axis to obtain two surface coordinates.
+        let axis = (0..3)
+            .max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs()))
+            .unwrap();
+        let (mut u, mut v, mut uu, mut vv, mut uv) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut un, mut vn) = ([0.0; 3], [0.0; 3]);
+        for i in x - 1..=x + 1 {
+            for j in y - 1..=y + 1 {
+                for k in z - 1..=z + 1 {
+                    let Some(neighbours) = grid.get(&[i, j, k]) else {
+                        continue;
+                    };
+                    for &(q, m) in neighbours {
+                        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                        let r2 = dot(d, d);
+                        if r2 >= 16.0 || dot(d, *n).abs() > 0.45 || dot(m, *n) < 0.978 {
+                            continue;
+                        }
+                        let w = (1.0 - r2 / 16.0).powi(2);
+                        let (a, b) = (d[(axis + 1) % 3], d[(axis + 2) % 3]);
+                        weight += w;
+                        u += w * a;
+                        v += w * b;
+                        uu += w * a * a;
+                        vv += w * b * b;
+                        uv += w * a * b;
+                        for l in 0..3 {
+                            sum[l] += w * m[l];
+                            un[l] += w * a * m[l];
+                            vn[l] += w * b * m[l];
+                        }
+                    }
+                }
+            }
+        }
+        // Intercept of the weighted least-squares plane for each component.
+        let det = uu * vv - uv * uv;
+        let a = u * vv - v * uv;
+        let b = v * uu - u * uv;
+        if weight * det - a * u - b * v > 1e-4 {
+            let fitted = std::array::from_fn(|i| sum[i] * det - un[i] * a - vn[i] * b);
+            let len = dot(fitted, fitted).sqrt();
+            if dot(fitted, *n) > 0.99 * len {
+                *n = fitted.map(|v| v / len);
+            }
         }
     }
-
-    // 4. Primary Left (+X) & Right (-X) click paddles (front upper surface)
-    if zn > 0.16 && yn >= 0.24 && n[1] > 0.15 {
-        if xn > 0.04 {
-            return PART_LEFT_CLICK;
-        } else if xn < -0.04 {
-            return PART_RIGHT_CLICK;
-        }
-    }
-
-    PART_TOP_SHELL
 }
 
 /// Octahedral encode unit normal to 2 signed bytes (`[-127..127]`).
@@ -595,7 +646,7 @@ fn main() {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut slug: Option<String> = None;
-    let mut target_tris: usize = 16_000;
+    let mut target_tris: usize = 30_000;
     let mut key_id: u8 = 1;
 
     let mut i = 1;
@@ -641,14 +692,27 @@ fn main() {
     let sign_seed = parse_hex32(&sign_hex, "GEARAPP_MODEL_SIGN_KEY").unwrap();
     let signing_key = SigningKey::from_bytes(&sign_seed);
 
-    let (mut positions, mut indices) = load_glb_mesh(&input).expect("Failed loading GLB");
+    let Mesh {
+        mut positions,
+        mut normals,
+        mut indices,
+    } = load_glb_mesh(&input).expect("Failed loading GLB");
     eprintln!(
         "Loaded raw mesh: {} verts, {} tris",
         positions.len(),
         indices.len() / 3
     );
 
-    canonicalize_orientation(&mut positions, &mut indices);
+    let shape = mouse_parts::Shape::from_slug(&slug).expect("missing shape profile");
+    if shape == mouse_parts::Shape::R1 {
+        // The R1 GLB stores per-face corner normals with over a million
+        // disconnected vertices. Weld identical positions before simplification.
+        let (count, remap) = meshopt::generate_vertex_remap(&positions, Some(&indices));
+        positions = meshopt::remap_vertex_buffer(&positions, count, &remap);
+        indices = meshopt::remap_index_buffer(Some(&indices), count, &remap);
+        normals = compute_smooth_normals(&positions, &indices);
+    }
+    canonicalize_orientation(&mut positions, &mut normals);
 
     // Decimate with meshopt::simplify to target triangle budget while keeping clean silhouettes.
     let target_index_count = (target_tris * 3).min(indices.len());
@@ -659,35 +723,41 @@ fn main() {
         0,
     )
     .expect("vertex adapter");
-    let mut simp_indices = meshopt::simplify(
+    // Include changes in normal direction in the collapse cost. A modest
+    // weight protects the wheel ribs and paddle lips without spending the
+    // triangle budget on quantization noise in the broad satin surfaces.
+    let mut simp_indices = meshopt::simplify_with_attributes_and_locks(
         &indices,
         &adapter,
+        normals.as_flattened(),
+        &[0.012; 3],
+        std::mem::size_of::<[f32; 3]>(),
+        &vec![false; positions.len()],
         target_index_count,
         0.02,
         meshopt::SimplifyOptions::None,
         None,
     );
 
-    // Compact vertex buffer to only vertices referenced by simplified triangles.
-    let (remap_count, remap) =
-        meshopt::generate_vertex_remap(&pos_verts, Some(&simp_indices));
-    let mut final_positions = vec![[0.0f32; 3]; remap_count];
-    for (old_idx, &new_idx) in remap.iter().enumerate() {
-        if (new_idx as usize) < remap_count {
-            final_positions[new_idx as usize] = positions[old_idx];
-        }
-    }
-    for idx in &mut simp_indices {
-        *idx = remap[*idx as usize];
-    }
-    meshopt::optimize_vertex_cache_in_place(&mut simp_indices, remap_count);
-
+    // Compact by source index, never by position alone. Coincident vertices
+    // at hard edges carry distinct normals. Fetch order also shrinks index deltas.
+    meshopt::optimize_vertex_cache_in_place(&mut simp_indices, positions.len());
+    let vertices: Vec<_> = positions.into_iter().zip(normals).collect();
+    let (final_positions, mut normals): (Vec<_>, Vec<_>) =
+        meshopt::optimize_vertex_fetch(&mut simp_indices, &vertices)
+            .into_iter()
+            .unzip();
+    assert!(
+        final_positions.len() <= 65_535 && simp_indices.len() <= 3 * 120_000,
+        "mesh exceeds the GM3D runtime limits"
+    );
+    filter_normals(shape, &vertices, &final_positions, &mut normals);
     let (mn, mx) = compute_bounds(&final_positions);
-    let normals = compute_smooth_normals(&final_positions, &simp_indices);
+    let scale = mouse_parts::reference_scale(mn, mx);
     let parts: Vec<u8> = final_positions
         .iter()
-        .zip(normals.iter())
-        .map(|(&p, &n)| classify_part(p, n, mn, mx))
+        .zip(&normals)
+        .map(|(&p, &n)| shape.surface(mouse_parts::reference_point(p, scale), n).0)
         .collect();
 
     let mut part_counts = [0usize; 7];
@@ -707,14 +777,7 @@ fn main() {
         part_counts[6],
     );
 
-    let compressed = pack_gm3d_plaintext(
-        &final_positions,
-        &normals,
-        &parts,
-        &simp_indices,
-        mn,
-        mx,
-    );
+    let compressed = pack_gm3d_plaintext(&final_positions, &normals, &parts, &simp_indices, mn, mx);
     eprintln!("Compressed .gm3d payload: {} bytes", compressed.len());
 
     // Encrypt with XChaCha20-Poly1305 using keyed BLAKE3 derivation + versioned AAD.
@@ -757,10 +820,5 @@ fn main() {
         fs::create_dir_all(parent).expect("create output parent dir");
     }
     fs::write(&output, &envelope).expect("write encrypted model");
-    println!(
-        "Wrote {} ({} bytes) | Ed25519 pubkey={}",
-        output.display(),
-        envelope.len(),
-        hex::encode(signing_key.verifying_key().to_bytes())
-    );
+    println!("Wrote {} ({} bytes)", output.display(), envelope.len());
 }

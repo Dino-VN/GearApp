@@ -4,13 +4,14 @@
 //! fluid while continuously reading battery, charging state, and hardware DPI
 //! button events.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use hidapi::HidApi;
 
-use crate::device::{DeviceCommand, DeviceState};
+use crate::device::{ButtonSlot, DeviceCommand, DeviceState};
 use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver, discover_all_devices};
 
 #[derive(Clone, Debug)]
@@ -63,6 +64,116 @@ impl HidWorker {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CoalesceKey {
+    ActiveDpiStage(String),
+    StageDpi(String, usize),
+    StageColor(String, usize),
+    PollingRate(String),
+    MotionSync(String),
+    RippleControl(String),
+    AngleSnapping(String),
+    DebounceMs(String),
+    Lod(String),
+    Sleep(String),
+    SensorMode(String),
+    LongRange(String),
+    DpiLed(String),
+    ButtonBinding(String, ButtonSlot),
+}
+
+fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
+    match cmd {
+        DeviceCommand::SetActiveDpiStage { device_id, .. } => {
+            Some(CoalesceKey::ActiveDpiStage(device_id.clone()))
+        }
+        DeviceCommand::SetStageDpi {
+            device_id,
+            stage_index,
+            ..
+        } => Some(CoalesceKey::StageDpi(device_id.clone(), *stage_index)),
+        DeviceCommand::SetStageColor {
+            device_id,
+            stage_index,
+            ..
+        } => Some(CoalesceKey::StageColor(device_id.clone(), *stage_index)),
+        DeviceCommand::SetPollingRate { device_id, .. } => {
+            Some(CoalesceKey::PollingRate(device_id.clone()))
+        }
+        DeviceCommand::SetMotionSync { device_id, .. } => {
+            Some(CoalesceKey::MotionSync(device_id.clone()))
+        }
+        DeviceCommand::SetRippleControl { device_id, .. } => {
+            Some(CoalesceKey::RippleControl(device_id.clone()))
+        }
+        DeviceCommand::SetAngleSnapping { device_id, .. } => {
+            Some(CoalesceKey::AngleSnapping(device_id.clone()))
+        }
+        DeviceCommand::SetDebounceMs { device_id, .. } => {
+            Some(CoalesceKey::DebounceMs(device_id.clone()))
+        }
+        DeviceCommand::SetLod { device_id, .. } => Some(CoalesceKey::Lod(device_id.clone())),
+        DeviceCommand::SetSleep { device_id, .. } => Some(CoalesceKey::Sleep(device_id.clone())),
+        DeviceCommand::SetSensorMode { device_id, .. } => {
+            Some(CoalesceKey::SensorMode(device_id.clone()))
+        }
+        DeviceCommand::SetLongRange { device_id, .. } => {
+            Some(CoalesceKey::LongRange(device_id.clone()))
+        }
+        DeviceCommand::SetDpiLed { device_id, .. } => Some(CoalesceKey::DpiLed(device_id.clone())),
+        DeviceCommand::SetButtonBinding {
+            device_id, slot, ..
+        } => Some(CoalesceKey::ButtonBinding(device_id.clone(), *slot)),
+        DeviceCommand::SetProfile { .. }
+        | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::RescanAll => None,
+    }
+}
+
+/// Collapse queued HID writes so rapid clicks on the same setting only transmit
+/// the latest target value, while keeping profile switches and scans as barriers.
+fn coalesce_commands(raw: Vec<DeviceCommand>) -> Vec<DeviceCommand> {
+    let mut out: Vec<DeviceCommand> = Vec::with_capacity(raw.len());
+    let mut latest_slot: HashMap<CoalesceKey, usize> = HashMap::new();
+
+    for cmd in raw {
+        if let Some(key) = coalesce_key(&cmd) {
+            if let Some(&idx) = latest_slot.get(&key) {
+                out[idx] = cmd;
+            } else {
+                let idx = out.len();
+                out.push(cmd);
+                latest_slot.insert(key, idx);
+            }
+        } else {
+            // Collapse consecutive identical barriers (e.g. rapid profile clicks
+            // or duplicate Rescan/Refresh), and start a fresh coalescing epoch
+            // after each barrier so pre-profile and post-profile edits never mix.
+            let replaced = match (out.last_mut(), &cmd) {
+                (
+                    Some(DeviceCommand::SetProfile { device_id: a, .. }),
+                    DeviceCommand::SetProfile { device_id: b, .. },
+                ) if a == b => true,
+                (
+                    Some(DeviceCommand::RefreshDevice { device_id: a }),
+                    DeviceCommand::RefreshDevice { device_id: b },
+                ) if a == b => true,
+                (Some(DeviceCommand::RescanAll), DeviceCommand::RescanAll) => true,
+                _ => false,
+            };
+            if replaced {
+                if let Some(last) = out.last_mut() {
+                    *last = cmd;
+                }
+            } else {
+                out.push(cmd);
+            }
+            latest_slot.clear();
+        }
+    }
+    out
+}
+
 fn emit_snapshot(
     drivers: &[Box<dyn MouseDriver>],
     blocked: &[BlockedDevice],
@@ -112,8 +223,12 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         let mut needs_rescan = false;
         let mut snapshot_dirty = false;
 
-        // 1. Handle UI commands immediately.
+        // 1. Drain & coalesce UI commands so rapid inputs only write final state.
+        let mut raw_cmds = Vec::new();
         while let Ok(cmd) = cmd_rx.try_recv() {
+            raw_cmds.push(cmd);
+        }
+        for cmd in coalesce_commands(raw_cmds) {
             match cmd {
                 DeviceCommand::RescanAll => {
                     needs_rescan = true;
@@ -184,6 +299,22 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                     is_error: true,
                                 });
                             }
+                        }
+                    }
+                }
+                DeviceCommand::SetStageColor {
+                    device_id,
+                    stage_index,
+                    color,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.set_stage_color(stage_index, color) {
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("DPI color update failed: {e}"),
+                                is_error: true,
+                            });
+                        } else {
+                            snapshot_dirty = true;
                         }
                     }
                 }
@@ -313,15 +444,45 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                         }
                     }
                 }
+                DeviceCommand::SetLongRange { device_id, enabled } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.set_long_range(enabled) {
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("Ultra Long Range update failed: {e}"),
+                                is_error: true,
+                            });
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
                 DeviceCommand::SetDpiLed {
                     device_id,
                     enabled,
                     mode,
+                    brightness,
+                    speed,
                 } => {
                     if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
-                        if let Err(e) = drv.set_dpi_led(enabled, mode) {
+                        if let Err(e) = drv.set_dpi_led(enabled, mode, brightness, speed) {
                             let _ = evt_tx.send(HidEvent::StatusNotice {
                                 text: format!("DPI LED update failed: {e}"),
+                                is_error: true,
+                            });
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::SetButtonBinding {
+                    device_id,
+                    slot,
+                    binding,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.set_button_binding(slot, binding) {
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("Button remap failed: {e}"),
                                 is_error: true,
                             });
                         } else {
@@ -406,6 +567,117 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
             emit_snapshot(&drivers, &blocked, &evt_tx, false);
         }
 
-        thread::sleep(Duration::from_millis(60));
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::ButtonBinding;
+
+    #[test]
+    fn coalesces_rapid_same_setting_writes_to_latest() {
+        let cmds = vec![
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 1,
+                dpi: 850,
+            },
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 1,
+                dpi: 900,
+            },
+            DeviceCommand::SetPollingRate {
+                device_id: "m1".into(),
+                hz: 2000,
+            },
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 1,
+                dpi: 1200,
+            },
+            DeviceCommand::SetPollingRate {
+                device_id: "m1".into(),
+                hz: 4000,
+            },
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 2,
+                dpi: 1600,
+            },
+        ];
+
+        let out = coalesce_commands(cmds);
+        assert_eq!(out.len(), 3);
+        assert!(matches!(
+            &out[0],
+            DeviceCommand::SetStageDpi {
+                stage_index: 1,
+                dpi: 1200,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &out[1],
+            DeviceCommand::SetPollingRate { hz: 4000, .. }
+        ));
+        assert!(matches!(
+            &out[2],
+            DeviceCommand::SetStageDpi {
+                stage_index: 2,
+                dpi: 1600,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn preserves_profile_barrier_and_collapses_consecutive_profiles() {
+        let cmds = vec![
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 0,
+                dpi: 400,
+            },
+            DeviceCommand::SetProfile {
+                device_id: "m1".into(),
+                profile: 1,
+            },
+            DeviceCommand::SetProfile {
+                device_id: "m1".into(),
+                profile: 2,
+            },
+            DeviceCommand::SetStageDpi {
+                device_id: "m1".into(),
+                stage_index: 0,
+                dpi: 1600,
+            },
+            DeviceCommand::SetButtonBinding {
+                device_id: "m1".into(),
+                slot: ButtonSlot::Forward,
+                binding: ButtonBinding::DpiCycle,
+            },
+            DeviceCommand::SetButtonBinding {
+                device_id: "m1".into(),
+                slot: ButtonSlot::Forward,
+                binding: ButtonBinding::Mute,
+            },
+        ];
+
+        let out = coalesce_commands(cmds);
+        assert_eq!(out.len(), 4);
+        assert!(matches!(&out[0], DeviceCommand::SetStageDpi { dpi: 400, .. }));
+        assert!(matches!(&out[1], DeviceCommand::SetProfile { profile: 2, .. }));
+        assert!(matches!(&out[2], DeviceCommand::SetStageDpi { dpi: 1600, .. }));
+        assert!(matches!(
+            &out[3],
+            DeviceCommand::SetButtonBinding {
+                slot: ButtonSlot::Forward,
+                binding: ButtonBinding::Mute,
+                ..
+            }
+        ));
     }
 }

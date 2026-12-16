@@ -1,5 +1,5 @@
-//! Embedded vector assets: crisp 16px Lucide-style UI icons and a studio-grade
-//! multi-layer sculpted top-down gaming mouse illustration.
+//! Embedded vector assets: official Lucide SVG icon pack (MIT, uniform 24×24
+//! stroke-2 via `assets/icons/ui/*.svg`) plus the sculpted mouse fallback layers.
 
 use std::borrow::Cow;
 
@@ -10,12 +10,17 @@ pub struct EmbeddedAssets;
 impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let data: Option<&'static [u8]> = match path {
-            "icons/gear.svg" => Some(ICON_GEAR.as_bytes()),
-            "icons/chevron-left.svg" => Some(ICON_CHEVRON_LEFT.as_bytes()),
-            "icons/chevron-right.svg" => Some(ICON_CHEVRON_RIGHT.as_bytes()),
-            "icons/wireless.svg" => Some(ICON_WIRELESS.as_bytes()),
-            "icons/usb.svg" => Some(ICON_USB.as_bytes()),
-            "icons/bolt.svg" => Some(ICON_BOLT.as_bytes()),
+            "icons/gear.svg" => Some(include_bytes!("../assets/icons/ui/gear.svg")),
+            "icons/chevron-left.svg" => Some(include_bytes!("../assets/icons/ui/chevron-left.svg")),
+            "icons/chevron-right.svg" => Some(include_bytes!("../assets/icons/ui/chevron-right.svg")),
+            "icons/wireless.svg" => Some(include_bytes!("../assets/icons/ui/wireless.svg")),
+            "icons/usb.svg" => Some(include_bytes!("../assets/icons/ui/usb.svg")),
+            "icons/bolt.svg" => Some(include_bytes!("../assets/icons/ui/bolt.svg")),
+            "icons/refresh.svg" => Some(include_bytes!("../assets/icons/ui/refresh.svg")),
+            "icons/reset.svg" => Some(include_bytes!("../assets/icons/ui/reset.svg")),
+            "icons/folder.svg" => Some(include_bytes!("../assets/icons/ui/folder.svg")),
+            "icons/bell.svg" => Some(include_bytes!("../assets/icons/ui/bell.svg")),
+            "icons/alert.svg" => Some(include_bytes!("../assets/icons/ui/alert.svg")),
             "mouse/shadow.svg" => Some(MOUSE_SHADOW.as_bytes()),
             "mouse/body.svg" => Some(MOUSE_BODY.as_bytes()),
             "mouse/triggers.svg" => Some(MOUSE_TRIGGERS.as_bytes()),
@@ -34,36 +39,6 @@ impl AssetSource for EmbeddedAssets {
         Ok(Vec::new())
     }
 }
-
-const ICON_GEAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="3.2"/>
-  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 .92-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51.92H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-</svg>"##;
-
-const ICON_CHEVRON_LEFT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-  <polyline points="15 18 9 12 15 6"/>
-</svg>"##;
-
-const ICON_CHEVRON_RIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-  <polyline points="9 18 15 12 9 6"/>
-</svg>"##;
-
-const ICON_WIRELESS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
-  <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
-  <circle cx="12" cy="20" r="1.25" fill="currentColor" stroke="none"/>
-</svg>"##;
-
-const ICON_USB: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="6" y="7" width="12" height="10" rx="3"/>
-  <line x1="12" y1="3" x2="12" y2="7"/>
-  <line x1="12" y1="17" x2="12" y2="21"/>
-  <line x1="9.5" y1="12" x2="14.5" y2="12"/>
-</svg>"##;
-
-const ICON_BOLT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
-  <path d="M13 2L4.5 13.5H11L10 22L19.5 10.5H13L13 2Z"/>
-</svg>"##;
 
 /// Soft contact shadow seated directly underneath the mouse silhouette.
 const MOUSE_SHADOW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 240">
