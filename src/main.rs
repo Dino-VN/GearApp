@@ -23,10 +23,10 @@ use device::{DeviceCommand, DeviceState, demo_devices};
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
-    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Rgba, SharedString, Size, SystemNotification, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, point, prelude::*,
-    pulsating_between, px, rgb, size,
+    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels,
+    Point, Render, Rgba, SharedString, Size, SystemNotification, Window, WindowBounds,
+    WindowControlArea, WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb,
+    size,
 };
 
 actions!(
@@ -944,6 +944,7 @@ pub struct GearAppView {
     nav_dir: NavDir,
     hero: Option<PendingHero>,
     hero_probe: HeroProbe,
+    #[allow(dead_code)]
     last_titlebar_click: Option<(Instant, Point<Pixels>)>,
     dpi_edit_text: Option<String>,
     dpi_edit_fresh: bool,
@@ -1249,9 +1250,10 @@ impl GearAppView {
 
     // ── Unified 52px Native Titlebar + Toolbar (Full Drag + Double-Click Zoom) ──
 
+    #[cfg(target_os = "macos")]
     fn handle_titlebar_mouse_down(
         &mut self,
-        ev: &MouseDownEvent,
+        ev: &gpui::MouseDownEvent,
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
@@ -1265,10 +1267,7 @@ impl GearAppView {
 
         if is_double {
             self.last_titlebar_click = None;
-            #[cfg(target_os = "macos")]
             window.titlebar_double_click();
-            #[cfg(not(target_os = "macos"))]
-            window.zoom_window();
         } else {
             let origin_before = window.bounds().origin;
             window.start_window_move();
@@ -1299,18 +1298,20 @@ impl GearAppView {
         let bar_fade = move |name: &'static str, delay_ms: u64, el: Div| {
             el.with_animation((name, epoch), motion(delay_ms, 260), |d, t| d.opacity(t))
         };
-        div()
+        let bar = div()
             .id("unified-titlebar")
             .w_full()
             .h(px(52.0))
             .flex_none()
             .bg(CHROME)
             .border_b_1()
-            .border_color(HAIRLINE)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(Self::handle_titlebar_mouse_down),
-            )
+            .border_color(HAIRLINE);
+        #[cfg(target_os = "macos")]
+        let bar = bar.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(Self::handle_titlebar_mouse_down),
+        );
+        bar
             .flex()
             .items_center()
             .pl(mac_left_pad)
@@ -1387,66 +1388,74 @@ impl GearAppView {
 
     fn window_controls(&self, window: &Window, run_in_bg: bool) -> impl IntoElement {
         let maximized = window.is_maximized();
+        let _ = run_in_bg;
+        // On Windows, `WindowControlArea::{Min, Max, Close}` is handled natively by
+        // `gpui_platform_windows` (`WM_NCHITTEST` + `WM_NCLBUTTONUP`), which properly
+        // toggles `SW_MAXIMIZE` <-> `SW_NORMAL` (whereas `window.zoom_window()` only
+        // calls `SW_MAXIMIZE`), enables Windows 11 Snap Layouts on hover, and posts
+        // `WM_CLOSE` through `on_window_closed`. Do NOT intercept with `stop_propagation`
+        // or `on_click` on Windows.
+        let min_btn = div()
+            .id("win-btn-min")
+            .w(px(46.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Min)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(11.0))
+            .text_color(TEXT_2)
+            .hover(|s| s.bg(HOVER).text_color(TEXT))
+            .child("—");
+        let max_btn = div()
+            .id("win-btn-max")
+            .w(px(46.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Max)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(11.0))
+            .text_color(TEXT_2)
+            .hover(|s| s.bg(HOVER).text_color(TEXT))
+            .child(if maximized { "❐" } else { "□" });
+        let close_btn = div()
+            .id("win-btn-close")
+            .w(px(46.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Close)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .text_color(TEXT_2)
+            .hover(|s| s.bg(rgb(0xe81123)).text_color(ON_ACCENT))
+            .child("✕");
+
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let (min_btn, max_btn, close_btn) = (
+            min_btn.on_click(|_, window, _| window.minimize_window()),
+            max_btn.on_click(|_, window, _| window.zoom_window()),
+            close_btn.on_click(move |_, window, cx| {
+                window.remove_window();
+                if !run_in_bg {
+                    cx.quit();
+                }
+            }),
+        );
+
         div()
             .h(px(52.0))
             .ml(px(8.0))
             .flex()
             .flex_none()
             .items_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("win-btn-min")
-                    .w(px(46.0))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Min)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .text_color(TEXT_2)
-                    .hover(|s| s.bg(HOVER).text_color(TEXT))
-                    .on_click(|_, window, _| window.minimize_window())
-                    .child("—"),
-            )
-            .child(
-                div()
-                    .id("win-btn-max")
-                    .w(px(46.0))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Max)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .text_color(TEXT_2)
-                    .hover(|s| s.bg(HOVER).text_color(TEXT))
-                    .on_click(|_, window, _| window.zoom_window())
-                    .child(if maximized { "❐" } else { "□" }),
-            )
-            .child(
-                div()
-                    .id("win-btn-close")
-                    .w(px(46.0))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Close)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(TEXT_2)
-                    .hover(|s| s.bg(rgb(0xe81123)).text_color(ON_ACCENT))
-                    .on_click(move |_, window, cx| {
-                        window.remove_window();
-                        if !run_in_bg {
-                            cx.quit();
-                        }
-                    })
-                    .child("✕"),
-            )
+            .child(min_btn)
+            .child(max_btn)
+            .child(close_btn)
     }
 
     fn update_banner(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<AnyElement> {
