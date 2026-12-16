@@ -53,6 +53,12 @@ jobs:
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Run unit tests (arm64)
+        if: matrix.arch_label == 'arm64'
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+        run: cargo test --release --target ${{ matrix.target }}
+
       - name: Build release binary
         env:
           GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
@@ -124,6 +130,11 @@ jobs:
           $ver = $raw.TrimStart('v')
           "tag=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run unit tests
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+        run: cargo test --release
 
       - name: Build release binary
         env:
