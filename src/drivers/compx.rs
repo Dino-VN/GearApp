@@ -145,7 +145,7 @@ impl CompxDriver {
             }
 
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-            let mut buf = [0u8; 64];
+            let mut buf = [0u8; 65];
 
             while Instant::now() < deadline {
                 let rem = deadline
@@ -530,7 +530,7 @@ impl MouseDriver for CompxDriver {
 
     fn poll_events(&mut self, timeout_ms: i32) -> Vec<HardwareEvent> {
         let mut events = Vec::new();
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; 65];
 
         // Drain any non-blocking reports waiting in the kernel HID ring buffer.
         if let Ok(n) = self.device.read_timeout(&mut buf, timeout_ms) {
@@ -767,6 +767,9 @@ fn interface_priority(usage_page: u16, usage: u16) -> Option<u8> {
         Some(0)
     } else if usage_page == 0xFF02 && usage == 2 {
         Some(1)
+    } else if cfg!(windows) && usage_page == 0xFF05 && usage == 1 {
+        // Windows separates Top-Level Collections; 0xFF05/1 belongs to BitMouse.
+        None
     } else if usage_page >= 0xFF00 {
         Some(2)
     } else {

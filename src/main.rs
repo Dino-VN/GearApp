@@ -3466,6 +3466,27 @@ fn run_cli_probe() {
         }
     }
 
+    if res.drivers.is_empty() {
+        let raw_atk: Vec<_> = api
+            .device_list()
+            .filter(|i| matches!(i.vendor_id(), 0x373B | 0x3554))
+            .collect();
+        if !raw_atk.is_empty() {
+            println!("\nRaw ATK/VXE HID interfaces seen by OS ({}):", raw_atk.len());
+            for info in raw_atk {
+                println!(
+                    "  - {:04X}:{:04X} if={} usage_page=0x{:04X} usage=0x{:04X} product={:?}",
+                    info.vendor_id(),
+                    info.product_id(),
+                    info.interface_number(),
+                    info.usage_page(),
+                    info.usage(),
+                    info.product_string().unwrap_or("")
+                );
+            }
+        }
+    }
+
     if !res.blocked.is_empty() {
         println!(
             "\nDetected ATK hardware blocked by OS permissions ({}):",

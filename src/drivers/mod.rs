@@ -4,6 +4,7 @@
 //! or headsets), implement `MouseDriver` and register its discovery function in
 //! `discover_all_devices`.
 
+pub mod bitmouse;
 pub mod compx;
 
 use crate::device::DeviceState;
@@ -70,13 +71,26 @@ pub fn discover_all_devices(api: &HidApi) -> DiscoveryResult {
     let mut drivers: Vec<Box<dyn MouseDriver>> = Vec::new();
     let mut blocked: Vec<BlockedDevice> = Vec::new();
 
+    let bitmouse_res = bitmouse::discover_bitmouse_devices(api);
+    for drv in bitmouse_res.drivers {
+        drivers.push(Box::new(drv));
+    }
+    blocked.extend(bitmouse_res.blocked);
+
     let compx_res = compx::discover_compx_devices(api);
     for drv in compx_res.drivers {
         drivers.push(Box::new(drv));
     }
     blocked.extend(compx_res.blocked);
 
-    // Future drivers (BitMouse, Hechi, Holtek, VIA keyboards, TTGK headsets, etc.)
+    // Drop blocked entries if another protocol driver opened the same (vid, pid) cleanly.
+    blocked.retain(|b| {
+        !drivers
+            .iter()
+            .any(|d| d.state().vendor_id == b.vendor_id && d.state().product_id == b.product_id)
+    });
+
+    // Future drivers (Hechi, Holtek, VIA keyboards, TTGK headsets, etc.)
     // plug in right here without touching the UI or worker loop.
     DiscoveryResult { drivers, blocked }
 }
