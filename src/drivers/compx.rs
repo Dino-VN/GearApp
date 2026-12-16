@@ -367,7 +367,8 @@ impl CompxDriver {
             return Err(format!("Battery query status {}", reply[1]));
         }
         let level = reply[BASE_OFFSET].min(100);
-        let charging = reply[BASE_OFFSET + 1] > 0;
+        // CompX batteryCharge byte: 0 = discharging, 1 = charging, 2 = sleeping.
+        let charging = reply[BASE_OFFSET + 1] == 1;
         let voltage_mv = u16::from_be_bytes([reply[BASE_OFFSET + 2], reply[BASE_OFFSET + 3]]);
         self.state.battery = Some(level);
         self.state.charging = charging;

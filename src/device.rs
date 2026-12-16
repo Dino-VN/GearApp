@@ -1038,6 +1038,8 @@ pub enum DeviceCommand {
         device_id: String,
     },
     RefreshDevice { device_id: String },
+    /// Silent background check + full state fetch triggered when opening a device card.
+    SyncDeviceOnOpen { device_id: String },
     RescanAll,
 }
 

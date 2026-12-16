@@ -16,6 +16,7 @@ use crate::drivers::{
     BlockedDevice, HardwareEvent, MouseDriver, discover_all_devices,
     supported_hid_topology_signature,
 };
+use crate::hotplug::HidHotplugWatcher;
 
 #[derive(Clone, Debug)]
 pub enum HidEvent {
@@ -227,6 +228,7 @@ fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
         | DeviceCommand::KbCalibrateStart { .. }
         | DeviceCommand::SetProfile { .. }
         | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::SyncDeviceOnOpen { .. }
         | DeviceCommand::RescanAll => None,
     }
 }
@@ -258,6 +260,10 @@ fn coalesce_commands(raw: Vec<DeviceCommand>) -> Vec<DeviceCommand> {
                 (
                     Some(DeviceCommand::RefreshDevice { device_id: a }),
                     DeviceCommand::RefreshDevice { device_id: b },
+                ) if a == b => true,
+                (
+                    Some(DeviceCommand::SyncDeviceOnOpen { device_id: a }),
+                    DeviceCommand::SyncDeviceOnOpen { device_id: b },
                 ) if a == b => true,
                 (Some(DeviceCommand::RescanAll), DeviceCommand::RescanAll) => true,
                 _ => false,
@@ -312,6 +318,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         scanning: true,
     });
 
+    let hotplug = HidHotplugWatcher::start();
     let mut last_topology = supported_hid_topology_signature(&api);
     let initial = discover_all_devices(&api);
     let mut drivers = initial.drivers;
@@ -354,6 +361,35 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                                 needs_rescan = true;
                             }
                         }
+                    }
+                }
+                DeviceCommand::SyncDeviceOnOpen { device_id } => {
+                    // Check if USB topology changed right before opening; if so, full rescan.
+                    if api.refresh_devices().is_ok() {
+                        let sig = supported_hid_topology_signature(&api);
+                        if sig != last_topology {
+                            last_topology = sig;
+                            needs_rescan = true;
+                            continue;
+                        }
+                    }
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        // Skip write-only protocols (e.g. Royal Kludge RK84) on passive open
+                        // so opening the card never sends unsolicited LED writes.
+                        if drv.state().protocol == "Royal Kludge HID" {
+                            continue;
+                        }
+                        match drv.refresh_full() {
+                            Ok(()) => {
+                                snapshot_dirty = true;
+                                last_battery_poll = Instant::now();
+                            }
+                            Err(_) => {
+                                needs_rescan = true;
+                            }
+                        }
+                    } else {
+                        needs_rescan = true;
                     }
                 }
                 DeviceCommand::SetActiveDpiStage {
@@ -853,12 +889,12 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
             }
         }
 
-        // 3. Periodic battery & online status poll (every 1.5s if a mouse is sleeping so wake is instant, else every 4s).
+        // 3. Periodic battery & online status poll (every 2s if a device is sleeping so wake is quick, else every 6s).
         let any_sleeping = drivers.iter().any(|d| !d.state().online);
         let poll_interval = if any_sleeping {
-            Duration::from_millis(1500)
+            Duration::from_secs(2)
         } else {
-            Duration::from_secs(4)
+            Duration::from_secs(6)
         };
         if !drivers.is_empty() && !needs_rescan && last_battery_poll.elapsed() >= poll_interval {
             last_battery_poll = Instant::now();
@@ -872,13 +908,19 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
             }
         }
 
-        // 4. Lightweight USB HID hot-plug detection (every 800 ms, or immediately after a write error).
-        // Detects newly plugged-in or unplugged ATK/VXE mice & dongles whether 0, 1, or many devices are open,
-        // while completely ignoring unrelated USB peripherals.
-        if !needs_rescan
-            && (pending_write_error.is_some()
-                || last_topology_check.elapsed() >= Duration::from_millis(800))
+        // 4. Native OS USB/HID hot-plug detection (IOKit on macOS, CM_Register_Notification on Windows).
+        // Zero periodic scanning when event-driven; falls back to 800 ms polling on unsupported OSes,
+        // and always re-checks topology immediately after a write error.
+        let hotplug_triggered = hotplug.take_changed();
+        let fallback_poll_due = !hotplug.is_event_driven()
+            && last_topology_check.elapsed() >= Duration::from_millis(800);
+        if !needs_rescan && (hotplug_triggered || pending_write_error.is_some() || fallback_poll_due)
         {
+            if hotplug_triggered {
+                // Brief settle delay so sibling HID interfaces finish enumerating before diffing.
+                thread::sleep(Duration::from_millis(120));
+                let _ = hotplug.take_changed();
+            }
             last_topology_check = Instant::now();
             if api.refresh_devices().is_ok() {
                 let sig = supported_hid_topology_signature(&api);

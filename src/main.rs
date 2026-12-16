@@ -8,6 +8,7 @@ mod autostart;
 mod device;
 mod drivers;
 mod hid_worker;
+mod hotplug;
 mod i18n;
 mod keyboard_rk84;
 mod keyboard_studio;
@@ -541,6 +542,7 @@ fn write_key_for(cmd: &DeviceCommand) -> Option<WriteKey> {
         DeviceCommand::KbFactoryReset { .. }
         | DeviceCommand::KbCalibrateStart { .. }
         | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::SyncDeviceOnOpen { .. }
         | DeviceCommand::RescanAll => None,
     }
 }
@@ -967,6 +969,7 @@ fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand) {
         }
         DeviceCommand::KbCalibrateStart { .. }
         | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::SyncDeviceOnOpen { .. }
         | DeviceCommand::RescanAll => {}
     }
 }
@@ -1296,6 +1299,7 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
         DeviceCommand::KbFactoryReset { .. }
         | DeviceCommand::KbCalibrateStart { .. }
         | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::SyncDeviceOnOpen { .. }
         | DeviceCommand::RescanAll => true,
     }
 }
@@ -3144,10 +3148,16 @@ impl GearAppView {
         self.dpi_edit_text = None;
         let from = self.hero_probe.get(&card_hero_key(&device_id));
         let hero_device = device_id.clone();
+        let sync_device = device_id.clone();
         self.active_studio_device_id = Some(device_id.clone());
         self.core.update(cx, |core, cx| {
             core.selected_device_id = Some(device_id);
             core.refresh_tray_tooltip();
+            if !core.demo_mode && !core.real_devices.is_empty() {
+                core.worker.send(DeviceCommand::SyncDeviceOnOpen {
+                    device_id: sync_device,
+                });
+            }
             cx.notify();
         });
         self.screen = Screen::Studio;
