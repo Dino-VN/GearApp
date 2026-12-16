@@ -123,14 +123,14 @@ pub struct MouseSettings {
     pub active_dpi_index: usize,
     pub max_dpi_stages: usize,
     pub profile_index: u8,
-    /// Lift-off distance raw register value (typically 0 = 0.7mm/1mm, 1 = 1mm/2mm, 2 = 2mm).
+    /// Lift-off distance protocol value (ATK Hub v3 convention: 3 = 0.7mm, 1 = 1.0mm, 2 = 2.0mm).
     pub lod_level: u8,
     pub debounce_ms: u8,
     pub motion_sync: bool,
     pub ripple_control: bool,
     pub angle_snapping: bool,
     pub sleep_enabled: bool,
-    /// Idle sleep timeout in seconds (e.g. 60, 180, 300, 600).
+    /// Idle sleep timeout in seconds (e.g. 30, 60, 120, 180, 300, 1200).
     pub sleep_secs: u16,
     pub dpi_led_enabled: bool,
     pub dpi_led_mode: u8,
@@ -149,7 +149,7 @@ impl Default for MouseSettings {
             active_dpi_index: 1,
             max_dpi_stages: 4,
             profile_index: 0,
-            lod_level: 2,
+            lod_level: 1,
             debounce_ms: 4,
             motion_sync: true,
             ripple_control: false,
@@ -176,9 +176,9 @@ impl MouseSettings {
 
     pub fn lod_label(&self) -> &'static str {
         match self.lod_level {
-            1 => "0.7 mm",
-            2 => "1.0 mm",
-            3 => "2.0 mm",
+            3 => "0.7 mm",
+            1 => "1.0 mm",
+            2 => "2.0 mm",
             _ => "1.0 mm",
         }
     }

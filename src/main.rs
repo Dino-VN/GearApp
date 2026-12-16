@@ -2650,7 +2650,7 @@ impl GearAppView {
             )
             .child(segmented_spring("spring-perf-rate", rate_active, rates.len(), rate_pills).w_full());
 
-        let debounces: [u8; 5] = [0, 2, 4, 8, 12];
+        let debounces: [u8; 7] = [0, 1, 2, 4, 8, 15, 20];
         let debounce_active = debounces.iter().position(|&ms| ms == s.debounce_ms);
         let debounce_pills: Vec<AnyElement> = debounces
             .into_iter()
@@ -2680,7 +2680,16 @@ impl GearAppView {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(section_heading("Click debounce (ms)"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_heading("Click debounce (ms)"))
+                    .when(debounce_active.is_none(), |d| {
+                        d.child(label(format!("{} ms", s.debounce_ms), 11.5, TEXT_2))
+                    }),
+            )
             .child(
                 segmented_spring(
                     "spring-perf-debounce",
@@ -2694,9 +2703,11 @@ impl GearAppView {
         let active_lod = if (1..=3).contains(&s.lod_level) {
             s.lod_level
         } else {
-            2
+            1
         };
-        let lods: [(u8, &str); 3] = [(1, "0.7"), (2, "1.0"), (3, "2.0")];
+        // ATK Hub v3 protocol convention across COMPX & BitMouse:
+        // 3 = 0.7 mm, 1 = 1.0 mm, 2 = 2.0 mm.
+        let lods: [(u8, &str); 3] = [(3, "0.7"), (1, "1.0"), (2, "2.0")];
         let lod_active = lods.iter().position(|&(lvl, _)| lvl == active_lod);
         let lod_pills: Vec<AnyElement> = lods
             .into_iter()
@@ -2800,8 +2811,24 @@ impl GearAppView {
         let sleep_id = dev.id.clone();
         let sleep_on = s.sleep_enabled;
         let sleep_secs = s.sleep_secs;
-        let sleeps: [(u16, &str); 4] = [(60, "1"), (180, "3"), (300, "5"), (600, "10")];
+        let sleeps: [(u16, &str); 6] = [
+            (30, "30s"),
+            (60, "1m"),
+            (120, "2m"),
+            (180, "3m"),
+            (300, "5m"),
+            (1200, "20m"),
+        ];
         let sleep_active = sleeps.iter().position(|&(secs, _)| secs == s.sleep_secs);
+        let custom_sleep_label = if sleep_on && sleep_active.is_none() && sleep_secs > 0 {
+            if sleep_secs % 60 == 0 {
+                Some(format!("{}m", sleep_secs / 60))
+            } else {
+                Some(format!("{sleep_secs}s"))
+            }
+        } else {
+            None
+        };
         let sleep_pills: Vec<AnyElement> = sleeps
             .into_iter()
             .map(|(secs, lbl)| {
@@ -2858,16 +2885,14 @@ impl GearAppView {
                     .justify_between()
                     .gap(px(12.0))
                     .child(
-                        label(
-                            if sleep_on {
-                                "Smart sleep (min)"
-                            } else {
-                                "Smart sleep"
-                            },
-                            13.0,
-                            TEXT,
-                        )
-                        .font_weight(FontWeight::MEDIUM),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(label("Smart sleep", 13.0, TEXT).font_weight(FontWeight::MEDIUM))
+                            .when_some(custom_sleep_label, |d, txt| {
+                                d.child(label(txt, 11.5, TEXT_2))
+                            }),
                     )
                     .child(
                         div()
@@ -2883,7 +2908,7 @@ impl GearAppView {
                                         sleeps.len(),
                                         sleep_pills,
                                     )
-                                    .w(px(172.0)),
+                                    .w(px(236.0)),
                                 ))
                             })
                             .child(
@@ -2895,7 +2920,7 @@ impl GearAppView {
                                             DeviceCommand::SetSleep {
                                                 device_id: sleep_id.clone(),
                                                 enabled: !sleep_on,
-                                                secs: sleep_secs.max(60),
+                                                secs: if sleep_secs >= 30 { sleep_secs } else { 180 },
                                             },
                                             cx,
                                         );

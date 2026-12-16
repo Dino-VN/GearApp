@@ -436,7 +436,7 @@ impl BitMouseDriver {
         self.state.settings.profile_index = reply[BASE_OFFSET].min(3);
         self.state.settings.polling_rate_hz = decode_report_rate(reply[BASE_OFFSET + 2]);
         let offset_cal = reply[BASE_OFFSET + 5];
-        self.state.settings.lod_level = (offset_cal + 1).clamp(1, 2);
+        self.state.settings.lod_level = (offset_cal + 1).clamp(1, 3);
         self.state.settings.motion_sync = reply[BASE_OFFSET + 6] != 0;
         self.state.settings.angle_snapping = reply[BASE_OFFSET + 7] != 0;
         self.state.settings.ripple_control = reply[BASE_OFFSET + 8] != 0;
@@ -758,7 +758,7 @@ impl MouseDriver for BitMouseDriver {
     }
 
     fn set_lod(&mut self, level: u8) -> Result<(), String> {
-        let clamped = level.clamp(1, 2);
+        let clamped = level.clamp(1, 3);
         let pkt = build_packet(
             CMD_SET_SILENT_HEIGHT,
             4,
