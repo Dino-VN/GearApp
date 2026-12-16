@@ -198,6 +198,25 @@ pub fn lookup_compx_model(cid: u8, mid: u8) -> Option<&'static ModelSpec> {
     COMPX_MODELS.iter().find(|m| m.cid == cid && m.mid == mid)
 }
 
+/// Whether a COMPX mouse model has a configurable DPI indicator LED (`DpiRgb` in ATK Hub v3).
+pub fn compx_has_dpi_led(cid: u8, mid: u8) -> bool {
+    !matches!(
+        (cid, mid),
+        (1, 3 | 4 | 5 | 6 | 7 | 8 | 12 | 13 | 15 | 21 | 27 | 28 | 31 | 33 | 37 | 38 | 39 | 40
+            | 47 | 52 | 53 | 54 | 55 | 58 | 59 | 60 | 62 | 63 | 64 | 66 | 71 | 75 | 80 | 84 | 85
+            | 88 | 90 | 91 | 92 | 94)
+            | (2, 42 | 45 | 50 | 83 | 84 | 85 | 87 | 88 | 99 | 108 | 115 | 120 | 129 | 134 | 135)
+    )
+}
+
+/// Whether a BITMOUSE (NearLink / NK) mouse model has a configurable DPI indicator LED (`DpiRgb` in ATK Hub v3).
+pub fn bitmouse_has_dpi_led(cid: u8, mid: u32) -> bool {
+    matches!(
+        (cid, mid),
+        (2, 8 | 9 | 16 | 17 | 18 | 19 | 20 | 22 | 23 | 25 | 28 | 31 | 44 | 47 | 50)
+    )
+}
+
 pub fn lookup_bitmouse_model(cid: u8, mid: u32) -> Option<&'static ModelSpec> {
     let mid_u8 = u8::try_from(mid).ok()?;
     BITMOUSE_MODELS

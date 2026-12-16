@@ -21,7 +21,7 @@ use hidapi::{HidApi, HidDevice};
 
 use crate::device::{ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings};
 use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver};
-use crate::models::{SensorKind, lookup_compx_model};
+use crate::models::{SensorKind, compx_has_dpi_led, lookup_compx_model};
 
 const REPORT_ID: u8 = 0x08;
 const PACKET_LEN: usize = 16;
@@ -261,6 +261,10 @@ impl CompxDriver {
 
     fn apply_cid_mid(&mut self, cid: u8, mid: u8) {
         self.state.cid_mid = Some((cid, mid));
+        self.state.has_dpi_led = compx_has_dpi_led(cid, mid);
+        if !self.state.has_dpi_led {
+            self.state.settings.dpi_led_enabled = false;
+        }
         if let Some(spec) = lookup_compx_model(cid, mid) {
             self.state.name = spec.name.to_string();
             self.state.sensor = spec.sensor;
@@ -430,13 +434,18 @@ impl CompxDriver {
             }
         }
 
-        if let Ok(reply) = self.get_eeprom(ADDR_DPI_RGB_EFFECT, 8) {
-            if reply[1] == STATUS_SUCCESS {
-                self.raw_dpi_led_block
-                    .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
-                self.state.settings.dpi_led_mode = reply[BASE_OFFSET];
-                self.state.settings.dpi_led_enabled = reply[BASE_OFFSET + 6] != 0;
+        if self.state.has_dpi_led {
+            if let Ok(reply) = self.get_eeprom(ADDR_DPI_RGB_EFFECT, 8) {
+                if reply[1] == STATUS_SUCCESS {
+                    self.raw_dpi_led_block
+                        .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
+                    self.state.settings.dpi_led_mode =
+                        if self.raw_dpi_led_block[0] == 2 { 2 } else { 1 };
+                    self.state.settings.dpi_led_enabled = self.raw_dpi_led_block[6] == 1;
+                }
             }
+        } else {
+            self.state.settings.dpi_led_enabled = false;
         }
     }
 
@@ -873,6 +882,7 @@ pub fn discover_compx_devices(api: &HidApi) -> CompxDiscovery {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("—")
                 .to_string(),
+            has_dpi_led: true,
             is_demo: false,
             settings: MouseSettings::default(),
             last_synced_label: "Connecting...".into(),
@@ -923,7 +933,7 @@ fn probe_compx_interface(device: &HidDevice, pending: &mut VecDeque<u8>) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{SensorKind, lookup_compx_model};
+    use crate::models::{SensorKind, compx_has_dpi_led, lookup_compx_model};
 
     #[test]
     fn compx_packet_checksum_matches_atk_hub() {
@@ -978,6 +988,9 @@ mod tests {
         let f1_v2 = lookup_compx_model(1, 8).expect("ATK F1 Ultimate 2.0");
         assert_eq!(f1_v2.name, "ATK F1 Ultimate 2.0");
         assert_eq!(f1_v2.sensor, SensorKind::Paw3950Ultra);
+        assert!(!compx_has_dpi_led(1, 8));
+        assert!(!compx_has_dpi_led(2, 85));
+        assert!(compx_has_dpi_led(1, 32));
 
         let f1 = lookup_compx_model(2, 42).expect("ATK F1 Ultimate");
         assert_eq!(f1.name, "ATK F1 Ultimate");

@@ -1683,7 +1683,7 @@ impl GearAppView {
     ) -> AnyElement {
         let dev_id = dev.id.clone();
         let led = stage_led(dev);
-        let led_lit = dev.online && dev.settings.dpi_led_enabled;
+        let led_lit = dev.online && dev.has_dpi_led && dev.settings.dpi_led_enabled;
         let led_breathing = dev.settings.dpi_led_mode == 2;
         let bat_col = battery_color(dev.battery, dev.charging, dev.online);
         let epoch = self.nav_epoch;
@@ -2120,7 +2120,7 @@ impl GearAppView {
     ) -> AnyElement {
         let s = &dev.settings;
         let led = stage_led(dev);
-        let led_lit = dev.online && s.dpi_led_enabled;
+        let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
         let led_breathing = s.dpi_led_mode == 2;
         let stage_count = s.active_stage_count();
         let epoch = self.nav_epoch;
@@ -2929,51 +2929,55 @@ impl GearAppView {
                             ),
                     ),
             )
-            .child(divider())
-            .child(
-                div()
-                    .h(px(56.0))
-                    .px(px(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(label("DPI indicator LED", 13.0, TEXT).font_weight(FontWeight::MEDIUM))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .when(led_on, |d| {
-                                d.child(animate_reveal(
-                                    "reveal-led-pills",
-                                    segmented_spring(
-                                        "spring-perf-led",
-                                        led_active,
-                                        led_modes.len(),
-                                        led_mode_pills,
-                                    )
-                                    .w(px(156.0)),
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .id("perf-led-toggle")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(
-                                            DeviceCommand::SetDpiLed {
-                                                device_id: led_id.clone(),
-                                                enabled: !led_on,
-                                                mode: cur_mode,
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                    .child(switch("sw-dpi-led", led_on, true)),
-                            ),
-                    ),
-            );
+            .when(dev.has_dpi_led, |p| {
+                p.child(divider()).child(
+                    div()
+                        .h(px(56.0))
+                        .px(px(16.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            label("DPI indicator LED", 13.0, TEXT)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .when(led_on, |d| {
+                                    d.child(animate_reveal(
+                                        "reveal-led-pills",
+                                        segmented_spring(
+                                            "spring-perf-led",
+                                            led_active,
+                                            led_modes.len(),
+                                            led_mode_pills,
+                                        )
+                                        .w(px(156.0)),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .id("perf-led-toggle")
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.send(
+                                                DeviceCommand::SetDpiLed {
+                                                    device_id: led_id.clone(),
+                                                    enabled: !led_on,
+                                                    mode: cur_mode,
+                                                },
+                                                cx,
+                                            );
+                                        }))
+                                        .child(switch("sw-dpi-led", led_on, true)),
+                                ),
+                        ),
+                )
+            });
 
         div()
             .w_full()

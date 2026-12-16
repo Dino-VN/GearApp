@@ -205,6 +205,7 @@ pub struct DeviceState {
     pub firmware: String,
     pub dongle_firmware: Option<String>,
     pub serial: String,
+    pub has_dpi_led: bool,
     #[allow(dead_code)]
     pub is_demo: bool,
     pub settings: MouseSettings,
@@ -271,6 +272,7 @@ pub fn demo_devices() -> Vec<DeviceState> {
             firmware: "1.27".into(),
             dongle_firmware: Some("1.08".into()),
             serial: "DEMO-01.08.00.01".into(),
+            has_dpi_led: false,
             is_demo: true,
             settings: MouseSettings {
                 polling_rate_hz: 4000,
@@ -296,6 +298,7 @@ pub fn demo_devices() -> Vec<DeviceState> {
             firmware: "1.14".into(),
             dongle_firmware: None,
             serial: "DEMO-02.28.00.02".into(),
+            has_dpi_led: true,
             is_demo: true,
             settings: MouseSettings {
                 polling_rate_hz: 1000,

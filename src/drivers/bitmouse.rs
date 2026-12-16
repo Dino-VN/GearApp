@@ -24,7 +24,7 @@ use hidapi::{HidApi, HidDevice};
 
 use crate::device::{ConnectionKind, DeviceCategory, DeviceState, DpiStage, MouseSettings};
 use crate::drivers::{BlockedDevice, HardwareEvent, MouseDriver};
-use crate::models::{SensorKind, lookup_bitmouse_model, lookup_bitmouse_pid};
+use crate::models::{SensorKind, bitmouse_has_dpi_led, lookup_bitmouse_model, lookup_bitmouse_pid};
 
 const REPORT_ID: u8 = 0x08;
 const PAYLOAD_LEN: usize = 63;
@@ -401,6 +401,10 @@ impl BitMouseDriver {
                 ]);
                 if cid != 0 || mid != 0 {
                     self.state.cid_mid = Some((cid, mid.min(u8::MAX as u32) as u8));
+                    self.state.has_dpi_led = bitmouse_has_dpi_led(cid, mid);
+                    if !self.state.has_dpi_led {
+                        self.state.settings.dpi_led_enabled = false;
+                    }
                     if let Some(spec) = lookup_bitmouse_model(cid, mid) {
                         self.state.name = spec.name.to_string();
                         self.state.sensor = spec.sensor;
@@ -463,21 +467,27 @@ impl BitMouseDriver {
     }
 
     fn read_light_config(&mut self) {
-        if let Ok(data) = self.get_address_data(ADDR_LIGHT_CONFIG, 3) {
-            if let Some(&mode_raw) = data.first() {
-                match mode_raw {
-                    0 => {
-                        self.state.settings.dpi_led_enabled = false;
-                    }
-                    1 => {
-                        self.state.settings.dpi_led_enabled = true;
-                        self.state.settings.dpi_led_mode = 2; // Breathing
-                    }
-                    _ => {
-                        self.state.settings.dpi_led_enabled = true;
-                        self.state.settings.dpi_led_mode = 1; // Steady
-                    }
+        if !self.state.has_dpi_led {
+            self.state.settings.dpi_led_enabled = false;
+            return;
+        }
+        match self.get_address_data(ADDR_LIGHT_CONFIG, 3) {
+            Ok(data) => match data.first().copied() {
+                Some(1) => {
+                    self.state.settings.dpi_led_enabled = true;
+                    self.state.settings.dpi_led_mode = 2; // Breathing
                 }
+                Some(2) => {
+                    self.state.settings.dpi_led_enabled = true;
+                    self.state.settings.dpi_led_mode = 1; // Steady
+                }
+                _ => {
+                    // 0 = Off, 0xFF = uninitialized EEPROM / unsupported
+                    self.state.settings.dpi_led_enabled = false;
+                }
+            },
+            Err(_) => {
+                self.state.settings.dpi_led_enabled = false;
             }
         }
     }
@@ -926,6 +936,7 @@ pub fn discover_bitmouse_devices(api: &HidApi) -> BitMouseDiscovery {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("—")
                 .to_string(),
+            has_dpi_led: false,
             is_demo: false,
             settings: MouseSettings::default(),
             last_synced_label: "Connecting...".into(),
@@ -1034,5 +1045,8 @@ mod tests {
         let spec = lookup_bitmouse_model(2, 1).expect("ATK A9 Pro Max 2.0 NK");
         assert_eq!(spec.name, "ATK A9 Pro Max 2.0 NK");
         assert_eq!(spec.sensor, SensorKind::Paw3395Ultra);
+        assert!(!bitmouse_has_dpi_led(2, 1));
+        assert!(!bitmouse_has_dpi_led(2, 14));
+        assert!(bitmouse_has_dpi_led(2, 17));
     }
 }
