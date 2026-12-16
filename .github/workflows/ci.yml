@@ -3,8 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,9 +18,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   check:
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -22,21 +30,31 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             shared_key: macos-aarch64-apple-darwin
-            run_tests: true
+            test_cmd: cargo test --release --target aarch64-apple-darwin
             build_cmd: cargo build --release --target aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
             shared_key: macos-x86_64-apple-darwin
-            run_tests: false
+            test_cmd: ""
             build_cmd: cargo build --release --target x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             shared_key: windows-x64
-            run_tests: true
+            test_cmd: cargo test --release
             build_cmd: cargo build --release
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Exclude Cargo & workspace from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "Skipping Defender exclusions: $_"
+          }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -49,9 +67,9 @@ jobs:
           shared-key: ${{ matrix.shared_key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run unit tests
-        if: ${{ matrix.run_tests }}
-        run: cargo test
+      - name: Run unit tests (release profile to share cache)
+        if: ${{ matrix.test_cmd != '' }}
+        run: ${{ matrix.test_cmd }}
 
       - name: Warm release build & verify
         run: ${{ matrix.build_cmd }}
