@@ -16,7 +16,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, LineCap,
     LineJoin, ObjectFit, PathBuilder, PathStyle, Pixels, RenderImage, Rgba, ScrollHandle,
-    SharedString, Size, SpringAnimation, SpringConfig, Stateful, StrokeOptions, canvas, div, img,
+    SharedString, Size, SpringAnimation, SpringConfig, SpringPlayback, Stateful, StrokeOptions, canvas, div, img,
     point, prelude::*, pulsating_between, px, relative, svg,
 };
 
@@ -786,6 +786,51 @@ pub fn critical_spring(stiffness: f32) -> SpringConfig {
     SpringConfig::new(stiffness, 2.0 * stiffness.sqrt(), 1.0)
 }
 
+/// Shared value glide: renders `el` through `f` at a critically-damped spring
+/// value chasing `target` (keyed by `id`, so position/velocity survive
+/// re-renders). Used by every keyboard slider thumb/fill, the switch
+/// visualizer and bar meters so they all move like the mouse DPI slider.
+pub fn glide<E: IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    target: f32,
+    stiffness: f32,
+    el: E,
+    f: impl FnOnce(E, f32) -> E + 'static,
+) -> AnyElement {
+    let mut spring = SpringAnimation::new(critical_spring(stiffness)).to(target);
+    if motion_disabled() {
+        spring = spring.playback(SpringPlayback::Completed);
+    }
+    el.with_spring(id, spring, f).into_any_element()
+}
+
+/// [`glide`] for several values at once: `build` receives every spring value
+/// in `targets` order (nested springs keyed `(id, index)`).
+pub fn glide_n(
+    id: &'static str,
+    targets: Vec<f32>,
+    stiffness: f32,
+    build: impl FnOnce(Vec<f32>) -> AnyElement + 'static,
+) -> AnyElement {
+    fn step(
+        id: &'static str,
+        idx: usize,
+        targets: Vec<f32>,
+        mut acc: Vec<f32>,
+        stiffness: f32,
+        build: Box<dyn FnOnce(Vec<f32>) -> AnyElement>,
+    ) -> AnyElement {
+        let Some(&target) = targets.get(idx) else {
+            return build(acc);
+        };
+        glide((id, idx), target, stiffness, div().flex_none(), move |el, v| {
+            acc.push(v);
+            el.child(step(id, idx + 1, targets, acc, stiffness, build))
+        })
+    }
+    step(id, 0, targets, Vec::new(), stiffness, Box::new(build))
+}
+
 /// Normalized critically-damped step response `1 − (1 + kp)·e^(−kp)`, rescaled
 /// so it lands exactly on `1.0` at `p = 1` (monotonic, no overshoot).
 fn critical_curve(p: f32, k: f32) -> f32 {
@@ -1071,7 +1116,39 @@ fn rolling_formatted(
     weight: FontWeight,
     text_col: Rgba,
 ) -> Div {
-    let to_str = fmt(roll.to);
+    let changed = roll.from != roll.to && roll.epoch != 0;
+    let dir: f32 = if roll.to > roll.from { 1.0 } else { -1.0 };
+    rolling_str(
+        id_tag,
+        id_salt,
+        &fmt(roll.from),
+        &fmt(roll.to),
+        if changed { roll.epoch } else { 0 },
+        dir,
+        size,
+        weight,
+        text_col,
+    )
+}
+
+/// Generic odometer readout between two pre-formatted strings (any units,
+/// e.g. `"2.00 mm"` → `"1.95 mm"`). `epoch == 0` renders statically; `dir`
+/// is `+1.0` when the value increased, `-1.0` when it decreased. Shared by
+/// the mouse DPI / LOD readouts and every keyboard slider value pill.
+#[allow(clippy::too_many_arguments)]
+pub fn rolling_str(
+    id_tag: &'static str,
+    id_salt: usize,
+    from: &str,
+    to: &str,
+    epoch: usize,
+    dir: f32,
+    size: f32,
+    weight: FontWeight,
+    text_col: Rgba,
+) -> Div {
+    // Non-breaking spaces keep their advance inside per-glyph cells.
+    let to_str = to.replace(' ', "\u{a0}");
     let to_chars: Vec<char> = to_str.chars().collect();
     let slot_h = (size * 1.34).ceil();
     let digit_w = (size * 0.62).ceil();
@@ -1093,7 +1170,7 @@ fn rolling_formatted(
         d.child(ch.to_string())
     };
 
-    if roll.from == roll.to || roll.epoch == 0 {
+    if from == to || epoch == 0 || motion_disabled() {
         return div()
             .relative()
             .flex()
@@ -1102,11 +1179,9 @@ fn rolling_formatted(
             .children(to_chars.into_iter().map(make_glyph));
     }
 
-    let from_str = fmt(roll.from);
+    let from_str = from.replace(' ', "\u{a0}");
     let from_chars: Vec<char> = from_str.chars().collect();
-    // +1.0 when increasing (old slides UP out, new rises UP from bottom);
-    // -1.0 when decreasing (old slides DOWN out, new drops DOWN from top).
-    let dir: f32 = if roll.to > roll.from { 1.0 } else { -1.0 };
+    let roll = NumberRoll { from: 0, to: 0, epoch };
 
     // Right-to-left stagger order among digits that actually changed.
     let mut stagger_order = vec![0usize; to_chars.len()];

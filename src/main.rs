@@ -9,6 +9,9 @@ mod device;
 mod drivers;
 mod hid_worker;
 mod i18n;
+mod keyboard_rk84;
+mod keyboard_studio;
+mod keyboard_ui;
 mod models;
 mod mouse_3d;
 mod mouse_images;
@@ -25,7 +28,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use device::{ButtonBinding, ButtonSlot, DeviceCommand, DeviceState, demo_devices};
+use device::{
+    ButtonBinding, ButtonSlot, DeviceCommand, DeviceState, KeyboardProtocol, KeyboardState,
+    demo_devices,
+};
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
@@ -67,16 +73,22 @@ enum StudioTab {
     Overview,
     Performance,
     Buttons,
+    /// Keyboard-only dedicated RGB studio.
+    Lighting,
 }
 
 impl StudioTab {
     const ALL: [Self; 3] = [Self::Overview, Self::Performance, Self::Buttons];
+    const KEYBOARD: [Self; 4] = [Self::Overview, Self::Performance, Self::Buttons, Self::Lighting];
+    const KEYBOARD_MECH_RGB: [Self; 3] = [Self::Overview, Self::Buttons, Self::Lighting];
+    const KEYBOARD_MECH_SINGLE: [Self; 2] = [Self::Overview, Self::Lighting];
 
     fn label(self, lang: &str) -> String {
         match self {
             Self::Overview => i18n::tr(lang, "nav.overview"),
             Self::Performance => i18n::tr(lang, "nav.performance"),
             Self::Buttons => i18n::tr(lang, "nav.buttons"),
+            Self::Lighting => i18n::tr(lang, "kb.tab_lighting"),
         }
     }
 }
@@ -343,6 +355,22 @@ enum WriteKey {
     LongRange(String),
     DpiLed(String),
     ButtonBinding(String, ButtonSlot),
+    KbGlobalActuation(String),
+    KbGlobalRapidTrigger(String),
+    KbGlobalDeadzone(String),
+    KbKeyMagnetism(String, u8),
+    KbSocdPair(String, u8, u8),
+    KbRgb(String),
+    KbPerKeyRgb(String),
+    KbRkSleep(String),
+    KbOptions(String),
+    KbKeyBinding(String, u8),
+    KbFnKeyBinding(String, u8),
+    KbMagPreset(String),
+    KbSleepTime(String),
+    KbSideRgb(String),
+    KbAdvancedKey(String, u8),
+    KbMacro(String, u8),
 }
 
 impl WriteKey {
@@ -362,7 +390,23 @@ impl WriteKey {
             | Self::SensorMode(id)
             | Self::LongRange(id)
             | Self::DpiLed(id)
-            | Self::ButtonBinding(id, _) => id.as_str(),
+            | Self::ButtonBinding(id, _)
+            | Self::KbGlobalActuation(id)
+            | Self::KbGlobalRapidTrigger(id)
+            | Self::KbGlobalDeadzone(id)
+            | Self::KbKeyMagnetism(id, _)
+            | Self::KbSocdPair(id, _, _)
+            | Self::KbRgb(id)
+            | Self::KbPerKeyRgb(id)
+            | Self::KbRkSleep(id)
+            | Self::KbOptions(id)
+            | Self::KbKeyBinding(id, _)
+            | Self::KbFnKeyBinding(id, _)
+            | Self::KbMagPreset(id)
+            | Self::KbSleepTime(id)
+            | Self::KbSideRgb(id)
+            | Self::KbAdvancedKey(id, _)
+            | Self::KbMacro(id, _) => id.as_str(),
         }
     }
 
@@ -417,7 +461,87 @@ fn write_key_for(cmd: &DeviceCommand) -> Option<WriteKey> {
         DeviceCommand::SetButtonBinding {
             device_id, slot, ..
         } => Some(WriteKey::ButtonBinding(device_id.clone(), *slot)),
-        DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll => None,
+        DeviceCommand::KbSetGlobalActuation { device_id, .. } => {
+            Some(WriteKey::KbGlobalActuation(device_id.clone()))
+        }
+        DeviceCommand::KbSetGlobalRapidTrigger { device_id, .. } => {
+            Some(WriteKey::KbGlobalRapidTrigger(device_id.clone()))
+        }
+        DeviceCommand::KbSetGlobalDeadzone { device_id, .. } => {
+            Some(WriteKey::KbGlobalDeadzone(device_id.clone()))
+        }
+        DeviceCommand::KbSetKeyMagnetism {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(WriteKey::KbKeyMagnetism(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbSetSocdPair {
+            device_id,
+            key_a,
+            key_b,
+            ..
+        } => Some(WriteKey::KbSocdPair(
+            device_id.clone(),
+            (*key_a).min(*key_b),
+            (*key_a).max(*key_b),
+        )),
+        DeviceCommand::KbSetRgb { device_id, .. } => Some(WriteKey::KbRgb(device_id.clone())),
+        DeviceCommand::KbSetPerKeyRgb { device_id, .. } => {
+            Some(WriteKey::KbPerKeyRgb(device_id.clone()))
+        }
+        DeviceCommand::KbSetRkSleep { device_id, .. } => {
+            Some(WriteKey::KbRkSleep(device_id.clone()))
+        }
+        DeviceCommand::KbSetOptions { device_id, .. } => {
+            Some(WriteKey::KbOptions(device_id.clone()))
+        }
+        DeviceCommand::KbSetKeyBinding {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(WriteKey::KbKeyBinding(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbSetFnKeyBinding {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(WriteKey::KbFnKeyBinding(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbSetMagPreset { device_id, .. } => {
+            Some(WriteKey::KbMagPreset(device_id.clone()))
+        }
+        DeviceCommand::KbSetSleepTime { device_id, .. } => {
+            Some(WriteKey::KbSleepTime(device_id.clone()))
+        }
+        DeviceCommand::KbSetSideRgb { device_id, .. } => {
+            Some(WriteKey::KbSideRgb(device_id.clone()))
+        }
+        DeviceCommand::KbSetDks {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbSetModTap {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbSetToggleKey {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbClearAdvancedKey {
+            device_id,
+            matrix_index,
+        } => Some(WriteKey::KbAdvancedKey(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbWriteMacro {
+            device_id,
+            macro_slot,
+            ..
+        } => Some(WriteKey::KbMacro(device_id.clone(), *macro_slot)),
+        DeviceCommand::KbFactoryReset { .. }
+        | DeviceCommand::KbCalibrateStart { .. }
+        | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::RescanAll => None,
     }
 }
 
@@ -430,7 +554,13 @@ fn write_debounce_delay(cmd: &DeviceCommand) -> Duration {
         | DeviceCommand::SetStageColor { .. }
         | DeviceCommand::SetDebounceMs { .. }
         | DeviceCommand::SetSleep { .. }
-        | DeviceCommand::SetDpiLed { .. } => Duration::from_millis(220),
+        | DeviceCommand::SetDpiLed { .. }
+        | DeviceCommand::KbSetGlobalActuation { .. }
+        | DeviceCommand::KbSetGlobalRapidTrigger { .. }
+        | DeviceCommand::KbSetGlobalDeadzone { .. }
+        | DeviceCommand::KbSetKeyMagnetism { .. }
+        | DeviceCommand::KbSetRgb { .. }
+        | DeviceCommand::KbSetPerKeyRgb { .. } => Duration::from_millis(220),
         DeviceCommand::SetProfile { .. } => Duration::from_millis(160),
         _ => Duration::from_millis(140),
     }
@@ -475,11 +605,17 @@ fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand) {
         DeviceCommand::SetPollingRate { device_id, hz } => {
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id) {
                 d.settings.polling_rate_hz = *hz;
+                if let Some(kb) = &mut d.keyboard {
+                    kb.polling_rate_hz = *hz;
+                }
             }
         }
         DeviceCommand::SetProfile { device_id, profile } => {
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id) {
                 d.settings.profile_index = *profile;
+                if let Some(kb) = &mut d.keyboard {
+                    kb.profile_index = (*profile).min(3);
+                }
             }
         }
         DeviceCommand::SetMotionSync { device_id, enabled } => {
@@ -550,7 +686,288 @@ fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand) {
                 d.settings.button_bindings[slot.index()] = *binding;
             }
         }
-        DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll => {}
+        DeviceCommand::KbSetGlobalActuation {
+            device_id,
+            actuation_um10,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let v = (*actuation_um10).clamp(kb.min_travel_um10, kb.max_travel_um10);
+                for k in &mut kb.keys {
+                    k.actuation_um10 = v;
+                }
+            }
+        }
+        DeviceCommand::KbSetGlobalRapidTrigger {
+            device_id,
+            enabled,
+            press_um10,
+            release_um10,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let step = kb.travel_step_um10;
+                let p = (*press_um10).clamp(step, 250);
+                let r = (*release_um10).clamp(step, 250);
+                for k in &mut kb.keys {
+                    k.rapid_trigger = *enabled;
+                    k.rt_press_um10 = p;
+                    k.rt_release_um10 = r;
+                }
+            }
+        }
+        DeviceCommand::KbSetGlobalDeadzone {
+            device_id,
+            bottom_um10,
+            top_um10,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let bot = (*bottom_um10).min(100);
+                let top = (*top_um10).min(100);
+                let supports_top = kb.supports_top_deadzone;
+                for k in &mut kb.keys {
+                    k.bottom_deadzone_um10 = bot;
+                    if supports_top {
+                        k.top_deadzone_um10 = top;
+                    }
+                }
+            }
+        }
+        DeviceCommand::KbSetKeyMagnetism {
+            device_id,
+            matrix_index,
+            config,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+                && let Some(slot) = kb.keys.get_mut(*matrix_index as usize)
+            {
+                *slot = *config;
+            }
+        }
+        DeviceCommand::KbSetSocdPair {
+            device_id,
+            key_a,
+            key_b,
+            enabled,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let (a, b) = ((*key_a as usize).min(127), (*key_b as usize).min(127));
+                kb.keys[a].mode = if *enabled { 7 } else { 0 };
+                kb.keys[a].socd_partner = if *enabled { *key_b } else { 0xFF };
+                kb.keys[b].mode = if *enabled { 7 } else { 0 };
+                kb.keys[b].socd_partner = if *enabled { *key_a } else { 0xFF };
+            }
+        }
+        DeviceCommand::KbSetRgb { device_id, rgb } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.rgb = *rgb;
+            }
+        }
+        DeviceCommand::KbSetPerKeyRgb { device_id, colors } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                for &(slot, col) in colors {
+                    if let Some(dst) = kb.per_key_rgb.get_mut(slot as usize) {
+                        *dst = if kb.supports_rgb_color {
+                            col
+                        } else if (col.0 | col.1 | col.2) != 0 {
+                            (0xFF, 0xFF, 0xFF)
+                        } else {
+                            (0, 0, 0)
+                        };
+                    }
+                }
+                kb.rgb.mode = 14;
+                if kb.rgb.brightness == 0 {
+                    kb.rgb.brightness = 4;
+                }
+            }
+        }
+        DeviceCommand::KbSetRkSleep {
+            device_id,
+            sleep_code,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.rk_sleep_code = Some((*sleep_code).clamp(1, 5));
+            }
+        }
+        DeviceCommand::KbSetOptions {
+            device_id,
+            win_lock,
+            mac_mode,
+            wasd_swap,
+            anti_mistouch,
+            rt_stabilizer,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.win_key_lock = *win_lock;
+                kb.mac_mode = *mac_mode;
+                kb.wasd_arrow_swap = *wasd_swap;
+                kb.anti_mistouch = *anti_mistouch;
+                kb.rt_stabilizer = (*rt_stabilizer / 25).min(5) * 25;
+            }
+        }
+        DeviceCommand::KbSetKeyBinding {
+            device_id,
+            matrix_index,
+            entry,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+                && let Some(slot) = kb.keymap.get_mut(*matrix_index as usize)
+            {
+                *slot = *entry;
+                kb.sub_keymaps[0][*matrix_index as usize] = *entry;
+            }
+        }
+        DeviceCommand::KbSetFnKeyBinding {
+            device_id,
+            matrix_index,
+            entry,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+                && let Some(slot) = kb.fn_keymap.get_mut(*matrix_index as usize)
+            {
+                *slot = *entry;
+            }
+        }
+        DeviceCommand::KbSetMagPreset { device_id, preset } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let p = (*preset).min(3);
+                kb.mag_preset_mode = Some(p);
+                drivers::rongyuan::apply_yc3121_preset_to_keys(kb, p);
+            }
+        }
+        DeviceCommand::KbSetSleepTime { device_id, sleep } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.sleep = *sleep;
+            }
+        }
+        DeviceCommand::KbSetSideRgb { device_id, rgb } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.side_rgb = Some(*rgb);
+            }
+        }
+        DeviceCommand::KbSetDks {
+            device_id,
+            matrix_index,
+            config,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let idx = (*matrix_index as usize).min(127);
+                for son in 0..4 {
+                    kb.sub_keymaps[son][idx] = config.keys[son];
+                }
+                kb.keymap[idx] = config.keys[0];
+                kb.keys[idx].mode = 2;
+                kb.keys[idx].socd_partner = 0xFF;
+                kb.keys[idx].dks_travel_um10 =
+                    config.dynamic_travel_um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
+                kb.keys[idx].dks_triggers = config.triggers;
+            }
+        }
+        DeviceCommand::KbSetModTap {
+            device_id,
+            matrix_index,
+            config,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let idx = (*matrix_index as usize).min(127);
+                kb.sub_keymaps[0][idx] = config.hold_key;
+                kb.sub_keymaps[1][idx] = config.tap_key;
+                kb.keymap[idx] = config.hold_key;
+                kb.keys[idx].mode = 3;
+                kb.keys[idx].socd_partner = 0xFF;
+                kb.keys[idx].mt_time_ms = (config.hold_ms / 10).clamp(1, 200) * 10;
+            }
+        }
+        DeviceCommand::KbSetToggleKey {
+            device_id,
+            matrix_index,
+            hold_mode,
+            entry,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let idx = (*matrix_index as usize).min(127);
+                kb.sub_keymaps[0][idx] = *entry;
+                kb.keymap[idx] = *entry;
+                kb.keys[idx].mode = if *hold_mode { 4 } else { 5 };
+                kb.keys[idx].socd_partner = 0xFF;
+            }
+        }
+        DeviceCommand::KbClearAdvancedKey {
+            device_id,
+            matrix_index,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let idx = (*matrix_index as usize).min(127);
+                kb.keys[idx].mode = 0;
+                kb.keys[idx].socd_partner = 0xFF;
+            }
+        }
+        DeviceCommand::KbWriteMacro {
+            device_id,
+            macro_slot,
+            macro_data,
+        } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                let slot = (*macro_slot).min(15);
+                let mut m = macro_data.clone();
+                m.index = slot;
+                if let Some(existing) = kb.macros.iter_mut().find(|x| x.index == slot) {
+                    *existing = m;
+                } else {
+                    kb.macros.push(m);
+                    kb.macros.sort_by_key(|x| x.index);
+                }
+            }
+        }
+        DeviceCommand::KbFactoryReset { device_id } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                *kb = KeyboardState::default_for(
+                    kb.layout,
+                    kb.proto,
+                    kb.firmware_device_id,
+                    kb.is_dongle,
+                );
+            }
+        }
+        DeviceCommand::KbCalibrateStart { .. }
+        | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::RescanAll => {}
     }
 }
 
@@ -584,11 +1001,23 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
         DeviceCommand::SetPollingRate { device_id, hz } => devices
             .iter()
             .find(|d| &d.id == device_id)
-            .is_some_and(|d| d.settings.polling_rate_hz == *hz),
+            .is_some_and(|d| {
+                if let Some(kb) = &d.keyboard {
+                    kb.polling_rate_hz == *hz
+                } else {
+                    d.settings.polling_rate_hz == *hz
+                }
+            }),
         DeviceCommand::SetProfile { device_id, profile } => devices
             .iter()
             .find(|d| &d.id == device_id)
-            .is_some_and(|d| d.settings.profile_index == *profile),
+            .is_some_and(|d| {
+                if let Some(kb) = &d.keyboard {
+                    kb.profile_index == *profile
+                } else {
+                    d.settings.profile_index == *profile
+                }
+            }),
         DeviceCommand::SetMotionSync { device_id, enabled } => devices
             .iter()
             .find(|d| &d.id == device_id)
@@ -645,7 +1074,229 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
             .iter()
             .find(|d| &d.id == device_id)
             .is_some_and(|d| d.settings.button_bindings[slot.index()] == *binding),
-        DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll => true,
+        DeviceCommand::KbSetGlobalActuation {
+            device_id,
+            actuation_um10,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.primary_key().actuation_um10 == *actuation_um10),
+        DeviceCommand::KbSetGlobalRapidTrigger {
+            device_id,
+            enabled,
+            press_um10,
+            release_um10,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                let k = kb.primary_key();
+                k.rapid_trigger == *enabled
+                    && k.rt_press_um10 == *press_um10
+                    && k.rt_release_um10 == *release_um10
+            }),
+        DeviceCommand::KbSetGlobalDeadzone {
+            device_id,
+            bottom_um10,
+            top_um10,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                let k = kb.primary_key();
+                k.bottom_deadzone_um10 == *bottom_um10
+                    && (!kb.supports_top_deadzone || k.top_deadzone_um10 == *top_um10)
+            }),
+        DeviceCommand::KbSetKeyMagnetism {
+            device_id,
+            matrix_index,
+            config,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .and_then(|kb| kb.keys.get(*matrix_index as usize))
+            .is_some_and(|k| *k == *config),
+        DeviceCommand::KbSetSocdPair {
+            device_id,
+            key_a,
+            key_b,
+            enabled,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                let a = kb.keys.get(*key_a as usize).copied().unwrap_or_default();
+                let b = kb.keys.get(*key_b as usize).copied().unwrap_or_default();
+                if *enabled {
+                    a.mode == 7 && a.socd_partner == *key_b && b.mode == 7 && b.socd_partner == *key_a
+                } else {
+                    a.mode != 7 && b.mode != 7
+                }
+            }),
+        DeviceCommand::KbSetRgb { device_id, rgb } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.rgb == *rgb),
+        DeviceCommand::KbSetPerKeyRgb { device_id, colors } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                colors.iter().all(|&(slot, col)| {
+                    let expected = if kb.supports_rgb_color {
+                        col
+                    } else if (col.0 | col.1 | col.2) != 0 {
+                        (0xFF, 0xFF, 0xFF)
+                    } else {
+                        (0, 0, 0)
+                    };
+                    kb.per_key_rgb.get(slot as usize) == Some(&expected)
+                })
+            }),
+        DeviceCommand::KbSetRkSleep {
+            device_id,
+            sleep_code,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.rk_sleep_code == Some((*sleep_code).clamp(1, 5))),
+        DeviceCommand::KbSetOptions {
+            device_id,
+            win_lock,
+            mac_mode,
+            wasd_swap,
+            anti_mistouch,
+            rt_stabilizer,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                kb.win_key_lock == *win_lock
+                    && kb.mac_mode == *mac_mode
+                    && kb.wasd_arrow_swap == *wasd_swap
+                    && kb.anti_mistouch == *anti_mistouch
+                    && kb.rt_stabilizer == (*rt_stabilizer / 25).min(5) * 25
+            }),
+        DeviceCommand::KbSetKeyBinding {
+            device_id,
+            matrix_index,
+            entry,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .and_then(|kb| kb.keymap.get(*matrix_index as usize))
+            .is_some_and(|k| *k == *entry),
+        DeviceCommand::KbSetFnKeyBinding {
+            device_id,
+            matrix_index,
+            entry,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .and_then(|kb| kb.fn_keymap.get(*matrix_index as usize))
+            .is_some_and(|k| *k == *entry),
+        DeviceCommand::KbSetMagPreset { device_id, preset } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.mag_preset_mode == Some((*preset).min(3))),
+        DeviceCommand::KbSetSleepTime { device_id, sleep } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.sleep == *sleep),
+        DeviceCommand::KbSetSideRgb { device_id, rgb } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.side_rgb == Some(*rgb)),
+        DeviceCommand::KbSetDks {
+            device_id,
+            matrix_index,
+            config,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                let idx = *matrix_index as usize;
+                let Some(k) = kb.keys.get(idx) else {
+                    return false;
+                };
+                let want_travel = config
+                    .dynamic_travel_um10
+                    .clamp(kb.min_travel_um10, kb.max_travel_um10);
+                k.mode == 2
+                    && k.dks_travel_um10 == want_travel
+                    && k.dks_triggers == config.triggers
+                    && (0..4).all(|s| kb.sub_keymaps[s].get(idx) == Some(&config.keys[s]))
+            }),
+        DeviceCommand::KbSetModTap {
+            device_id,
+            matrix_index,
+            config,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                let idx = *matrix_index as usize;
+                let Some(k) = kb.keys.get(idx) else {
+                    return false;
+                };
+                let want_ms = (config.hold_ms / 10).clamp(1, 200) * 10;
+                k.mode == 3
+                    && k.mt_time_ms == want_ms
+                    && kb.sub_keymaps[0].get(idx) == Some(&config.hold_key)
+                    && kb.sub_keymaps[1].get(idx) == Some(&config.tap_key)
+            }),
+        DeviceCommand::KbSetToggleKey {
+            device_id,
+            matrix_index,
+            hold_mode,
+            ..
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .and_then(|kb| kb.keys.get(*matrix_index as usize))
+            .is_some_and(|k| k.mode == if *hold_mode { 4 } else { 5 }),
+        DeviceCommand::KbClearAdvancedKey {
+            device_id,
+            matrix_index,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .and_then(|kb| kb.keys.get(*matrix_index as usize))
+            .is_some_and(|k| k.mode == 0),
+        DeviceCommand::KbWriteMacro {
+            device_id,
+            macro_slot,
+            macro_data,
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| {
+                kb.macros
+                    .iter()
+                    .any(|m| m.index == (*macro_slot).min(15) && m.events == macro_data.events)
+            }),
+        DeviceCommand::KbFactoryReset { .. }
+        | DeviceCommand::KbCalibrateStart { .. }
+        | DeviceCommand::RefreshDevice { .. }
+        | DeviceCommand::RescanAll => true,
     }
 }
 
@@ -868,7 +1519,7 @@ pub struct GearCore {
     scanning: bool,
     has_initial_scan: bool,
     selected_device_id: Option<String>,
-    status_banner: Option<(String, bool)>,
+    status_banner: Option<(String, bool, Instant)>,
     hotplug_toast: Option<(String, bool, Instant)>,
     update_status: UpdateStatus,
     updater_tx: Sender<UpdaterMsg>,
@@ -950,7 +1601,13 @@ impl GearCore {
             force_quit: false,
         };
         if core.demo_mode {
-            core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
+            #[cfg(debug_assertions)]
+            let initial_dev = std::env::var("GEARAPP_INITIAL_DEVICE").ok();
+            #[cfg(not(debug_assertions))]
+            let initial_dev: Option<String> = None;
+            core.selected_device_id = initial_dev
+                .filter(|id| core.demo_devices.iter().any(|d| &d.id == id))
+                .or_else(|| core.demo_devices.first().map(|d| d.id.clone()));
             for dev in &core.demo_devices {
                 let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
                 core.image_cache.ensure(&display_name(dev), col);
@@ -992,6 +1649,15 @@ impl GearCore {
             .is_some_and(|(_, _, expires)| now >= *expires)
         {
             self.hotplug_toast = None;
+            changed = true;
+        }
+
+        if self
+            .status_banner
+            .as_ref()
+            .is_some_and(|(_, _, expires)| now >= *expires)
+        {
+            self.status_banner = None;
             changed = true;
         }
 
@@ -1070,6 +1736,12 @@ impl GearCore {
                         }
                     }
 
+                    #[cfg(debug_assertions)]
+                    if std::env::var("GEARAPP_FORCE_DEMO").is_ok() {
+                        self.scanning = false;
+                        self.has_initial_scan = true;
+                        break;
+                    }
                     self.real_devices = devices;
                     self.blocked_devices = blocked;
                     if !self.real_devices.is_empty() {
@@ -1080,12 +1752,28 @@ impl GearCore {
                                 .as_ref()
                                 .is_none_or(|id| !self.real_devices.iter().any(|d| &d.id == id))
                         {
-                            self.selected_device_id =
-                                self.real_devices.first().map(|d| d.id.clone());
+                            #[cfg(debug_assertions)]
+                            let preferred = match std::env::var("GEARAPP_INITIAL_DEVICE").ok().as_deref() {
+                                Some("keyboard") => self
+                                    .real_devices
+                                    .iter()
+                                    .find(|d| d.is_keyboard())
+                                    .map(|d| d.id.clone()),
+                                Some(id) => self
+                                    .real_devices
+                                    .iter()
+                                    .find(|d| d.id == id)
+                                    .map(|d| d.id.clone()),
+                                None => None,
+                            };
+                            #[cfg(not(debug_assertions))]
+                            let preferred: Option<String> = None;
+                            self.selected_device_id = preferred
+                                .or_else(|| self.real_devices.first().map(|d| d.id.clone()));
                         }
                     } else if !self.demo_mode {
                         self.selected_device_id = None;
-                        if self.status_banner.as_ref().is_some_and(|(_, err)| *err) {
+                        if self.status_banner.as_ref().is_some_and(|(_, err, _)| *err) {
                             self.status_banner = None;
                         }
                     }
@@ -1137,7 +1825,7 @@ impl GearCore {
                     };
                     let stage_str = (stage_index + 1).to_string();
                     let dpi_str = fmt_num(dpi);
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         i18n::tr_fmt(
                             &lang,
                             "notify.dpi_banner",
@@ -1148,7 +1836,7 @@ impl GearCore {
                             ],
                         ),
                         false,
-                    ));
+                    );
                     if from_mouse_button {
                         if let Some(d) = self.real_devices.iter().find(|d| d.name == device_name) {
                             self.last_known_dpi
@@ -1167,7 +1855,7 @@ impl GearCore {
                     if is_error {
                         self.write_queue.clear_in_flight();
                     }
-                    self.status_banner = Some((text, is_error));
+                    self.set_status_banner(text, is_error);
                 }
             }
         }
@@ -1241,20 +1929,20 @@ impl GearCore {
                     self.update_status = UpdateStatus::InstalledRestarting {
                         version: version.clone(),
                     };
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         i18n::tr_fmt(
                             &lang,
                             "notify.update_installed_banner",
                             &[("version", &version)],
                         ),
                         false,
-                    ));
+                    );
                     self.force_quit = true;
                     self.instance_guard.take();
                     cx.quit();
                 }
                 UpdaterMsg::InstallFinished(Err(err)) => {
-                    self.status_banner = Some((err.clone(), true));
+                    self.set_status_banner(err.clone(), true);
                     self.update_status = UpdateStatus::Error(err);
                 }
             }
@@ -1343,37 +2031,48 @@ impl GearCore {
     fn refresh_tray_tooltip(&mut self) {
         let lang = self.settings.language.clone();
         let summary = if let Some(dev) = self.selected_device() {
-            let dpi = fmt_num(dev.settings.active_dpi());
             let name = display_name(dev);
-            if !dev.online {
-                i18n::tr_fmt(&lang, "tray.status_sleeping", &[("device", &name)])
-            } else if dev.charging {
-                match dev.battery {
-                    Some(b) => {
-                        let bs = b.to_string();
-                        i18n::tr_fmt(
-                            &lang,
-                            "tray.status_charging_pct",
-                            &[("device", &name), ("battery", &bs), ("dpi", &dpi)],
-                        )
-                    }
-                    None => i18n::tr_fmt(&lang, "tray.status_charging", &[("device", &name)]),
+            if let Some(kb) = &dev.keyboard {
+                let rate = format_num_hz(kb.polling_rate_hz);
+                if !dev.online {
+                    i18n::tr_fmt(&lang, "tray.status_sleeping", &[("device", &name)])
+                } else if let Some(b) = dev.battery {
+                    format!("GearApp · {name} · {b}% · {rate}")
+                } else {
+                    format!("GearApp · {name} · {rate}")
                 }
             } else {
-                match dev.battery {
-                    Some(b) => {
-                        let bs = b.to_string();
-                        i18n::tr_fmt(
-                            &lang,
-                            "tray.status_online_pct",
-                            &[("device", &name), ("battery", &bs), ("dpi", &dpi)],
-                        )
+                let dpi = fmt_num(dev.settings.active_dpi());
+                if !dev.online {
+                    i18n::tr_fmt(&lang, "tray.status_sleeping", &[("device", &name)])
+                } else if dev.charging {
+                    match dev.battery {
+                        Some(b) => {
+                            let bs = b.to_string();
+                            i18n::tr_fmt(
+                                &lang,
+                                "tray.status_charging_pct",
+                                &[("device", &name), ("battery", &bs), ("dpi", &dpi)],
+                            )
+                        }
+                        None => i18n::tr_fmt(&lang, "tray.status_charging", &[("device", &name)]),
                     }
-                    None => i18n::tr_fmt(
-                        &lang,
-                        "tray.status_online_dpi",
-                        &[("device", &name), ("dpi", &dpi)],
-                    ),
+                } else {
+                    match dev.battery {
+                        Some(b) => {
+                            let bs = b.to_string();
+                            i18n::tr_fmt(
+                                &lang,
+                                "tray.status_online_pct",
+                                &[("device", &name), ("battery", &bs), ("dpi", &dpi)],
+                            )
+                        }
+                        None => i18n::tr_fmt(
+                            &lang,
+                            "tray.status_online_dpi",
+                            &[("device", &name), ("dpi", &dpi)],
+                        ),
+                    }
                 }
             }
         } else if !self.blocked_devices.is_empty() {
@@ -1541,9 +2240,23 @@ impl GearCore {
         }
     }
 
+    fn set_status_banner(&mut self, text: String, is_error: bool) {
+        let ttl = if is_error {
+            Duration::from_secs(7)
+        } else {
+            Duration::from_secs(4)
+        };
+        self.status_banner = Some((text, is_error, Instant::now() + ttl));
+    }
+
+    fn dismiss_status_banner(&mut self, cx: &mut Context<Self>) {
+        self.status_banner = None;
+        cx.notify();
+    }
+
     fn save_settings(&mut self) {
         if let Err(err) = self.settings.save() {
-            self.status_banner = Some((err, true));
+            self.set_status_banner(err, true);
         }
     }
 
@@ -1555,7 +2268,7 @@ impl GearCore {
                 self.save_settings();
             }
             Err(err) => {
-                self.status_banner = Some((err, true));
+                self.set_status_banner(err, true);
             }
         }
         cx.notify();
@@ -1567,7 +2280,7 @@ impl GearCore {
         }
         self.settings.start_minimized = !self.settings.start_minimized;
         if let Err(err) = autostart::apply_autostart(true, self.settings.start_minimized) {
-            self.status_banner = Some((err, true));
+            self.set_status_banner(err, true);
         }
         self.save_settings();
         cx.notify();
@@ -1718,7 +2431,7 @@ impl GearCore {
     fn send_test_dpi_notification(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(issue) = macos_notification_issue() {
-            self.status_banner = Some((issue, true));
+            self.set_status_banner(issue, true);
             cx.notify();
             return;
         }
@@ -1767,8 +2480,45 @@ impl GearCore {
             self.worker.send(DeviceCommand::RescanAll);
             return;
         }
+        // Handle keyboard & shared commands directly via apply_command_to_devices.
+        if matches!(
+            cmd,
+            DeviceCommand::KbSetGlobalActuation { .. }
+                | DeviceCommand::KbSetGlobalRapidTrigger { .. }
+                | DeviceCommand::KbSetGlobalDeadzone { .. }
+                | DeviceCommand::KbSetKeyMagnetism { .. }
+                | DeviceCommand::KbSetSocdPair { .. }
+                | DeviceCommand::KbSetRgb { .. }
+                | DeviceCommand::KbSetPerKeyRgb { .. }
+                | DeviceCommand::KbSetRkSleep { .. }
+                | DeviceCommand::KbSetOptions { .. }
+                | DeviceCommand::KbSetKeyBinding { .. }
+                | DeviceCommand::KbSetFnKeyBinding { .. }
+                | DeviceCommand::KbSetMagPreset { .. }
+                | DeviceCommand::KbSetSleepTime { .. }
+                | DeviceCommand::KbSetSideRgb { .. }
+                | DeviceCommand::KbSetDks { .. }
+                | DeviceCommand::KbSetModTap { .. }
+                | DeviceCommand::KbSetToggleKey { .. }
+                | DeviceCommand::KbClearAdvancedKey { .. }
+                | DeviceCommand::KbWriteMacro { .. }
+                | DeviceCommand::KbFactoryReset { .. }
+                | DeviceCommand::KbCalibrateStart { .. }
+        ) {
+            apply_command_to_devices(&mut self.demo_devices, &cmd);
+            return;
+        }
 
         if let Some(d) = self.selected_demo_mut() {
+            if d.keyboard.is_some()
+                && matches!(
+                    cmd,
+                    DeviceCommand::SetPollingRate { .. } | DeviceCommand::SetProfile { .. }
+                )
+            {
+                apply_command_to_devices(&mut self.demo_devices, &cmd);
+                return;
+            }
             match cmd {
                 DeviceCommand::SetActiveDpiStage { stage_index, .. } => {
                     let max = d.settings.active_stage_count();
@@ -1828,7 +2578,7 @@ impl GearCore {
                 DeviceCommand::SetButtonBinding { slot, binding, .. } => {
                     d.settings.button_bindings[slot.index()] = binding;
                 }
-                DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll => {}
+                DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll | _ => {}
             }
         }
     }
@@ -1882,7 +2632,10 @@ impl Snapshot {
             demo_mode: core.demo_mode,
             scanning: core.scanning,
             settings: core.settings.clone(),
-            status_banner: core.status_banner.clone(),
+            status_banner: core
+                .status_banner
+                .as_ref()
+                .map(|(text, err, _)| (text.clone(), *err)),
             hotplug_toast: core
                 .hotplug_toast
                 .as_ref()
@@ -1900,9 +2653,22 @@ impl Snapshot {
     }
 }
 
+fn format_num_hz(hz: u32) -> String {
+    if hz >= 1000 && hz % 1000 == 0 {
+        format!("{}K Hz", hz / 1000)
+    } else {
+        format!("{hz} Hz")
+    }
+}
+
 fn display_name(dev: &DeviceState) -> String {
     let clean = dev.name.strip_suffix(" (Demo)").unwrap_or(&dev.name);
-    if clean.starts_with("ATK ") {
+    if dev.is_keyboard()
+        || clean.starts_with("ATK ")
+        || clean.starts_with("VXE ")
+        || clean.starts_with("Akko ")
+        || clean.starts_with("MonsGeek ")
+    {
         clean.to_string()
     } else {
         format!("ATK {clean}")
@@ -2168,6 +2934,21 @@ pub struct GearAppView {
     orbit_drag_moved: bool,
     orbit_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     cached_3d: RefCell<Option<CachedRender3D>>,
+    kb_selection: Vec<u8>,
+    kb_remap_slot: u8,
+    kb_remap_category: usize,
+    kb_inspector_tab: usize,
+    kb_light_dock: usize,
+    kb_rt_linked: bool,
+    kb_slider_drag: Option<keyboard_studio::KbDrag>,
+    kb_slider_bounds: keyboard_studio::KbSliderBounds,
+    kb_layer: u8,
+    kb_keymap_dock: usize,
+    kb_combo_mods: u8,
+    kb_adv: Option<keyboard_studio::KbAdvDraft>,
+    kb_reset_confirm: Option<String>,
+    /// Odometer history of keyboard slider value pills.
+    kb_rolls: keyboard_studio::KbRolls,
 }
 
 impl GearAppView {
@@ -2193,6 +2974,10 @@ impl GearAppView {
                     screen = Screen::Studio;
                     studio_tab = StudioTab::Buttons;
                 }
+                "lighting" => {
+                    screen = Screen::Studio;
+                    studio_tab = StudioTab::Lighting;
+                }
                 "settings" => {
                     screen = Screen::Settings;
                     settings_return = Screen::Studio;
@@ -2200,7 +2985,8 @@ impl GearAppView {
                 _ => {}
             }
         }
-        Self {
+        #[allow(unused_mut)]
+        let mut view = Self {
             core,
             focus_handle,
             screen,
@@ -2235,7 +3021,34 @@ impl GearAppView {
             orbit_drag_moved: false,
             orbit_bounds: Rc::new(RefCell::new(None)),
             cached_3d: RefCell::new(None),
+            kb_selection: Vec::new(),
+            kb_remap_slot: 14,
+            kb_remap_category: 0,
+            kb_inspector_tab: 0,
+            kb_light_dock: 0,
+            kb_rt_linked: true,
+            kb_slider_drag: None,
+            kb_slider_bounds: keyboard_studio::KbSliderBounds::default(),
+            kb_layer: 0,
+            kb_keymap_dock: 0,
+            kb_combo_mods: 0x01,
+            kb_adv: None,
+            kb_reset_confirm: None,
+            kb_rolls: keyboard_studio::KbRolls::default(),
+        };
+        // Snapshot helpers: preselect keyboard dock sub-tab / Fn layer.
+        #[cfg(debug_assertions)]
+        {
+            if let Some(n) = std::env::var("GEARAPP_KB_DOCK").ok().and_then(|v| v.parse::<usize>().ok()) {
+                view.kb_inspector_tab = n;
+                view.kb_keymap_dock = n;
+                view.kb_light_dock = n;
+            }
+            if std::env::var("GEARAPP_KB_LAYER").is_ok_and(|v| v == "fn") {
+                view.kb_layer = 1;
+            }
         }
+        view
     }
 
     /// Starts a navigation: bumps the transition epochs that key every
@@ -2253,6 +3066,8 @@ impl GearAppView {
         self.pending_left_click_warn = None;
         self.pending_reset_buttons_confirm = None;
         self.dpi_bar_dragging = false;
+        self.kb_slider_drag = None;
+        self.kb_reset_confirm = None;
     }
 
     /// Returns `true` only shortly after an actual screen/tab navigation so
@@ -2261,6 +3076,25 @@ impl GearAppView {
     fn should_animate_nav(&self) -> bool {
         self.last_nav_at
             .is_some_and(|t| t.elapsed() < Duration::from_millis(650))
+    }
+
+    /// Shared Studio tab entrance (mouse **and** keyboard): a directional
+    /// glide that follows the tab-switch direction, instant on first open or
+    /// on resize. `delay_ms` staggers cards (clamped to 60 ms by `Reveal::nav`).
+    fn nav_reveal(&self, delay_ms: u64) -> Reveal {
+        if !self.should_animate_nav() || self.nav_epoch == 0 {
+            Reveal::instant()
+        } else {
+            Reveal::nav(self.nav_dir, delay_ms)
+        }
+    }
+
+    /// Wraps a Studio card in the shared [`Self::nav_reveal`] entrance.
+    fn nav_in<E>(&self, id: &'static str, delay_ms: u64, el: E) -> AnyElement
+    where
+        E: Styled + IntoElement + 'static,
+    {
+        reveal((id, self.nav_epoch), self.nav_reveal(delay_ms), el)
     }
 
     fn request_button_binding(
@@ -2318,6 +3152,12 @@ impl GearAppView {
         });
         self.screen = Screen::Studio;
         self.studio_tab = StudioTab::Overview;
+        // Keyboard UI state never leaks across devices.
+        self.kb_selection.clear();
+        self.kb_remap_slot = 14;
+        self.kb_layer = 0;
+        self.kb_adv = None;
+        self.kb_rolls.reset();
         self.begin_nav(NavDir::Forward, true);
         // Shared-element flight: card illustration → Overview showcase.
         self.hero = from.map(|from| PendingHero {
@@ -2530,11 +3370,14 @@ impl GearAppView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if (self.pending_left_click_warn.is_some() || self.pending_reset_buttons_confirm.is_some())
+        if (self.pending_left_click_warn.is_some()
+            || self.pending_reset_buttons_confirm.is_some()
+            || self.kb_reset_confirm.is_some())
             && ev.keystroke.key.as_str() == "escape"
         {
             self.pending_left_click_warn = None;
             self.pending_reset_buttons_confirm = None;
+            self.kb_reset_confirm = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2679,7 +3522,7 @@ impl GearAppView {
         window: &Window,
         snap: &Snapshot,
         left: AnyElement,
-        center: Option<AnyElement>,
+        center: Option<(AnyElement, f32)>,
         right: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2715,6 +3558,8 @@ impl GearAppView {
             cx.listener(Self::handle_titlebar_mouse_down),
         );
         let has_center = center.is_some();
+        let center_w = center.as_ref().map(|c| c.1).unwrap_or(312.0);
+        let center_extra = (center_w - 312.0) * 0.5;
         bar
             .relative()
             .flex()
@@ -2733,7 +3578,17 @@ impl GearAppView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .when(has_center, |d| d.pr(px(164.0)))
+                    .when(has_center, |d| {
+                        // Compensate for macOS traffic lights shifting the flex midpoint rightward
+                        // so long device names (e.g. "MonsGeek FUN60 PRO") truncate cleanly before
+                        // the centered 312px Studio tab pill.
+                        let pad_r = if cfg!(target_os = "macos") && !is_fullscreen {
+                            198.0
+                        } else {
+                            168.0
+                        } + center_extra;
+                        d.pr(px(pad_r))
+                    })
                     .child(bar_fade(
                         "bar-left",
                         0,
@@ -2761,7 +3616,7 @@ impl GearAppView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .when(has_center, |d| d.pl(px(164.0)))
+                    .when(has_center, |d| d.pl(px(164.0 + center_extra)))
                     .child(
                         div()
                             .flex_1()
@@ -2792,15 +3647,15 @@ impl GearAppView {
                         d.child(self.window_controls(window, run_in_bg))
                     }),
             )
-            .when_some(center, |bar, c| {
+            .when_some(center, |bar, (c, cw)| {
                 // True mathematical window-center positioning (fixes macOS +33px traffic-light offset).
                 bar.child(
                     div()
                         .absolute()
                         .left(gpui::relative(0.5))
-                        .ml(px(-156.0))
+                        .ml(px(-cw * 0.5))
                         .top(px(8.0))
-                        .w(px(312.0))
+                        .w(px(cw))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(bar_fade("bar-center", 0, div().w_full().child(c))),
                 )
@@ -2952,19 +3807,41 @@ impl GearAppView {
         )
     }
 
-    fn error_banner(&self, snap: &Snapshot) -> Option<AnyElement> {
+    fn error_banner(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (msg, is_err) = snap.status_banner.as_ref()?;
         if !*is_err {
             return None;
         }
         Some(
             panel()
-                .px(px(14.0))
-                .py(px(10.0))
+                .pl(px(14.0))
+                .pr(px(10.0))
+                .py(px(9.0))
                 .bg(SURFACE)
                 .border_color(CRITICAL.alpha(0.48))
                 .shadow(elevation())
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(icon("icons/alert.svg", 14.0, CRITICAL))
                 .child(label(msg.clone(), 12.5, CRITICAL).font_weight(FontWeight::MEDIUM))
+                .child(
+                    div()
+                        .id("error-banner-dismiss")
+                        .size(px(22.0))
+                        .flex_none()
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(CRITICAL.alpha(0.16)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core.update(cx, |core, cx| core.dismiss_status_banner(cx));
+                        }))
+                        .child(label("×", 15.0, CRITICAL).font_weight(FontWeight::SEMIBOLD)),
+                )
                 .into_any_element(),
         )
     }
@@ -2998,6 +3875,8 @@ impl GearAppView {
     ) -> AnyElement {
         let lang = &snap.settings.language;
         let left = div()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -3044,7 +3923,7 @@ impl GearAppView {
 
         let body: AnyElement = if !snap.devices.is_empty() {
             let single = snap.devices.len() == 1;
-            let (card_w, card_h, art_scale) = match (single, tier) {
+            let (base_w, base_h, base_art) = match (single, tier) {
                 (true, LayoutTier::Stage) => (520.0, 480.0, 1.04),
                 (true, LayoutTier::Wide) => (448.0, 424.0, 0.94),
                 (true, LayoutTier::Compact) => (404.0, 388.0, 0.88),
@@ -3052,7 +3931,29 @@ impl GearAppView {
                 (false, LayoutTier::Wide) => (384.0, 384.0, 0.82),
                 (false, LayoutTier::Compact) => (336.0, 342.0, 0.72),
             };
-            let n = snap.devices.len() as u64;
+            // Balanced grid: choose a column count that divides the device
+            // count evenly (4 → 4 columns, else 2×2) so no card is orphaned,
+            // shrinking cards by at most 15% to make the row fit.
+            let card_gap = if tier == LayoutTier::Stage { 28.0 } else { 22.0 };
+            let n_dev = snap.devices.len();
+            let avail_w = (f32::from(viewport.width) - 56.0).max(240.0);
+            let candidates: Vec<usize> = match n_dev {
+                1 => vec![1],
+                2 => vec![2, 1],
+                3 => vec![3, 1],
+                4 => vec![4, 2, 1],
+                n => (1..=n.min(5)).rev().collect(),
+            };
+            let (grid_cols, card_w) = candidates
+                .iter()
+                .find_map(|&c| {
+                    let w = ((avail_w - card_gap * (c as f32 - 1.0)) / c as f32).min(base_w);
+                    (w >= base_w * 0.85).then_some((c, w))
+                })
+                .unwrap_or((1, base_w.min(avail_w)));
+            let card_k = card_w / base_w;
+            let card_h = base_h * card_k;
+            let art_scale = base_art * card_k;
             let show_stage_meta = true;
             let cards: Vec<AnyElement> = snap
                 .devices
@@ -3074,7 +3975,6 @@ impl GearAppView {
                 })
                 .collect();
 
-            let _ = n;
             let is_scanning = snap.scanning && !snap.in_demo();
             let scan_btn = div()
                 .id("devices-rescan")
@@ -3106,17 +4006,7 @@ impl GearAppView {
                     )
                     .font_weight(FontWeight::MEDIUM),
                 );
-            let card_gap = if tier == LayoutTier::Stage { 28.0 } else { 22.0 };
-            let avail_w = (f32::from(viewport.width) - 56.0).max(card_w);
-            let max_fit_cols = ((avail_w + card_gap) / (card_w + card_gap))
-                .floor()
-                .max(1.0) as usize;
-            let header_w = if single {
-                card_w
-            } else {
-                let cols = snap.devices.len().min(3).min(max_fit_cols) as f32;
-                (card_w * cols + card_gap * (cols - 1.0)).min(avail_w.min(1480.0))
-            };
+            let header_w = card_w * grid_cols as f32 + card_gap * (grid_cols as f32 - 1.0);
 
             div()
                 .relative()
@@ -3165,7 +4055,8 @@ impl GearAppView {
                                         .child(scan_btn),
                                 )
                                 .child(
-                                    content_wrap_for(viewport)
+                                    div()
+                                        .w(px(header_w + 1.0))
                                         .flex()
                                         .flex_wrap()
                                         .justify_center()
@@ -3256,7 +4147,7 @@ impl GearAppView {
                             .font_weight(FontWeight::MEDIUM),
                     ),
             )
-            .when(dev.online, |d| {
+            .when(dev.online && (!dev.is_keyboard() || dev.battery.is_some()), |d| {
                 let card_rem = (!dev.connection.is_wired() && !dev.charging)
                     .then(|| dev.remaining_battery_estimate())
                     .flatten()
@@ -3273,6 +4164,41 @@ impl GearAppView {
                         .when_some(card_rem, |d, txt| d.child(label(txt, 11.5, TEXT_3))),
                 )
             });
+
+        let metrics_text = if let Some(kb) = &dev.keyboard {
+            if kb.has_hall_effect {
+                let ap = keyboard_ui::format_mm(kb.primary_key().actuation_um10);
+                let hz = fmt_num(kb.polling_rate_hz);
+                if kb.rapid_trigger_key_count() > 0 {
+                    i18n::tr_fmt(lang, "kb.card_metrics_rt", &[("ap", &ap), ("hz", &hz)])
+                } else {
+                    i18n::tr_fmt(lang, "kb.card_metrics", &[("ap", &ap), ("hz", &hz)])
+                }
+            } else if kb.rgb.mode == 0 || kb.rgb.brightness == 0 {
+                let keys = keyboard_ui::layout_slots(kb).len().to_string();
+                i18n::tr_fmt(lang, "kb.card_metrics_mech_off", &[("keys", &keys)])
+            } else {
+                let mode = i18n::tr(lang, keyboard_ui::rgb_mode_i18n_key_for(kb, kb.rgb.mode));
+                let pct = ((kb.rgb.brightness.min(kb.max_brightness) as u32 * 100)
+                    / kb.max_brightness.max(1) as u32)
+                    .to_string();
+                i18n::tr_fmt(lang, "kb.card_metrics_mech", &[("mode", &mode), ("bright", &pct)])
+            }
+        } else {
+            i18n::tr_fmt(
+                lang,
+                "devices.card_metrics",
+                &[
+                    ("dpi", &fmt_num(dev.settings.active_dpi())),
+                    ("hz", &fmt_num(dev.settings.polling_rate_hz)),
+                ],
+            )
+        };
+        let subtitle_meta = if let Some(kb) = &dev.keyboard {
+            format!("{} · {}", kb.layout.short_label(), kb.proto.label())
+        } else {
+            dev.sensor.label().to_string()
+        };
 
         let footer = div()
             .w_full()
@@ -3292,20 +4218,9 @@ impl GearAppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate(),
                     )
-                    .child(label(
-                        i18n::tr_fmt(
-                            lang,
-                            "devices.card_metrics",
-                            &[
-                                ("dpi", &fmt_num(dev.settings.active_dpi())),
-                                ("hz", &fmt_num(dev.settings.polling_rate_hz)),
-                            ],
-                        ),
-                        12.5,
-                        TEXT_2,
-                    ))
+                    .child(label(metrics_text, 12.5, TEXT_2))
                     .when(show_stage_meta, |d| {
-                        d.child(label(dev.sensor.label(), 11.5, TEXT_3))
+                        d.child(label(subtitle_meta, 11.5, TEXT_3))
                     }),
             )
             .child(
@@ -3332,49 +4247,86 @@ impl GearAppView {
         // Keep the mouse visual comfortably nested inside the MagSafe battery arc
         // (height = 240 * art_scale <= ring_d * 0.85) so it never clips the ring.
         let ring_d = (240.0 * art_scale / 0.78).clamp(206.0, 296.0);
-        let art = div()
-            .relative()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mouse_stage_spotlight(ring_d * 0.90)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(magsafe_battery_ring(
-                        ring_d,
-                        5.5,
-                        dev.battery,
-                        dev.charging,
-                        dev.online,
-                    )),
-            )
-            .child(hero_mouse(
-                &self.hero_probe,
-                card_hero_key(&dev.id),
-                art_scale,
-                MouseLook {
-                    led,
-                    lit: led_lit,
-                    breathing: led_breathing,
-                    image,
-                },
-                hero,
-                viewport,
-            ));
+        let art = if let Some(kb) = &dev.keyboard {
+            // Fit the 2.5D chassis to the card's inner width (23px padding each side).
+            let body_u = if matches!(
+                kb.layout,
+                device::KeyboardLayoutKind::Layout75 | device::KeyboardLayoutKind::Layout75Compact84
+            ) {
+                216.0
+            } else {
+                196.0
+            };
+            let kb_scale = ((card_w - 46.0 - 18.0) / body_u).clamp(0.9, 1.9);
+            let (glow_tint, glow_i) = keyboard_ui::rgb_ambient_for(kb)
+                .unwrap_or((Rgba { r: 0.55, g: 0.62, b: 0.75, a: 1.0 }, 0.35));
+            div()
+                .relative()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .pt(px(card_w * 0.18))
+                        .child(keyboard_ui::floor_glow(
+                            card_w * 0.62,
+                            card_w * 0.07,
+                            glow_tint,
+                            0.10 + 0.16 * glow_i,
+                        )),
+                )
+                .child(keyboard_ui::keyboard_chassis_preview(kb, kb_scale))
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mouse_stage_spotlight(ring_d * 0.90)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(magsafe_battery_ring(
+                            ring_d,
+                            5.5,
+                            dev.battery,
+                            dev.charging,
+                            dev.online,
+                        )),
+                )
+                .child(hero_mouse(
+                    &self.hero_probe,
+                    card_hero_key(&dev.id),
+                    art_scale,
+                    MouseLook {
+                        led,
+                        lit: led_lit,
+                        breathing: led_breathing,
+                        image,
+                    },
+                    hero,
+                    viewport,
+                ))
+        };
 
         // Border width is folded into the padding (22 + 1) so the absolute
         // surface layer covers the exact original card footprint.
@@ -3618,10 +4570,12 @@ impl GearAppView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.show_devices(cx)))
                     .child(icon("icons/chevron-left.svg", 15.0, TEXT_2))
-                    .child(
-                        label(i18n::tr(lang, "nav.devices"), 13.0, TEXT_2)
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
+                    .when(!(dev.is_keyboard() && f32::from(window.viewport_size().width) < 1200.0), |d| {
+                        d.child(
+                            label(i18n::tr(lang, "nav.devices"), 13.0, TEXT_2)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                    }),
             )
             .child(vdivider(16.0))
             .child(
@@ -3632,26 +4586,57 @@ impl GearAppView {
             )
             .into_any_element();
 
-        let tab_items: Vec<AnyElement> = StudioTab::ALL
-            .into_iter()
+        let is_kb = dev.is_keyboard();
+        let (studio_tabs, center_w): (&[StudioTab], f32) = if let Some(kb) = &dev.keyboard {
+            if kb.has_hall_effect {
+                (&StudioTab::KEYBOARD, 388.0)
+            } else if kb.supports_keymap {
+                (&StudioTab::KEYBOARD_MECH_RGB, 312.0)
+            } else {
+                (&StudioTab::KEYBOARD_MECH_SINGLE, 228.0)
+            }
+        } else {
+            (&StudioTab::ALL, 312.0)
+        };
+        let kb_single_led = dev
+            .keyboard
+            .as_ref()
+            .is_some_and(|kb| !kb.supports_rgb_color);
+        let tab_items: Vec<AnyElement> = studio_tabs
+            .iter()
+            .copied()
             .map(|tab| {
                 let active = self.studio_tab == tab;
-                segment(("studio-tab", tab as usize), tab.label(lang), active, true)
+                let tab_lbl = if is_kb {
+                    match tab {
+                        StudioTab::Overview => i18n::tr(lang, "nav.overview"),
+                        StudioTab::Performance => i18n::tr(lang, "kb.tab_hall_effect"),
+                        StudioTab::Buttons => i18n::tr(lang, "kb.tab_keymap"),
+                        StudioTab::Lighting => i18n::tr(
+                            lang,
+                            if kb_single_led {
+                                "kb.tab_backlight"
+                            } else {
+                                "kb.tab_lighting"
+                            },
+                        ),
+                    }
+                } else {
+                    tab.label(lang)
+                };
+                segment(("studio-tab", tab as usize), tab_lbl, active, true)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_studio_tab(tab, cx)))
                     .into_any_element()
             })
             .collect();
 
-        let center = Some(
-            segmented_spring(
-                "spring-studio-tabs",
-                Some(self.studio_tab as usize),
-                StudioTab::ALL.len(),
-                tab_items,
-            )
-            .w(px(312.0))
-            .into_any_element(),
-        );
+        let active_ix = studio_tabs.iter().position(|t| *t == self.studio_tab);
+        let center = Some((
+            segmented_spring("spring-studio-tabs", active_ix, studio_tabs.len(), tab_items)
+                .w(px(center_w))
+                .into_any_element(),
+            center_w,
+        ));
 
         let right = div()
             .flex()
@@ -3669,7 +4654,7 @@ impl GearAppView {
                     ))
                     .child(label(link_label(dev, lang), 12.5, TEXT_2)),
             )
-            .when(dev.online, |d| {
+            .when(dev.online && (!is_kb || dev.battery.is_some()), |d| {
                 d.child(
                     div()
                         .flex()
@@ -3693,26 +4678,40 @@ impl GearAppView {
 
         let viewport = window.viewport_size();
         let tier = LayoutTier::from_viewport(viewport);
-        let body = match self.studio_tab {
-            StudioTab::Overview => self.overview_tab(
-                dev,
-                snap.mouse_images.get(&dev.id).cloned(),
-                snap.mouse_models.get(&dev.id).cloned(),
-                snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
-                viewport,
-                lang,
-                cx,
-            ),
-            StudioTab::Performance => self.performance_tab(dev, viewport, lang, cx),
-            StudioTab::Buttons => self.buttons_tab(
-                dev,
-                snap.mouse_images.get(&dev.id).cloned(),
-                snap.mouse_models.get(&dev.id).cloned(),
-                snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
-                viewport,
-                lang,
-                cx,
-            ),
+        let body = if let Some(kb) = &dev.keyboard {
+            match self.studio_tab {
+                StudioTab::Overview => self.keyboard_overview_tab(dev, kb, viewport, lang, cx),
+                StudioTab::Performance if kb.has_hall_effect => {
+                    self.keyboard_hall_effect_tab(dev, kb, viewport, lang, cx)
+                }
+                StudioTab::Buttons if kb.supports_keymap => {
+                    self.keyboard_keymap_tab(dev, kb, viewport, lang, cx)
+                }
+                StudioTab::Lighting => self.keyboard_lighting_tab(dev, kb, viewport, lang, cx),
+                _ => self.keyboard_overview_tab(dev, kb, viewport, lang, cx),
+            }
+        } else {
+            match self.studio_tab {
+                StudioTab::Overview | StudioTab::Lighting => self.overview_tab(
+                    dev,
+                    snap.mouse_images.get(&dev.id).cloned(),
+                    snap.mouse_models.get(&dev.id).cloned(),
+                    snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
+                    viewport,
+                    lang,
+                    cx,
+                ),
+                StudioTab::Performance => self.performance_tab(dev, viewport, lang, cx),
+                StudioTab::Buttons => self.buttons_tab(
+                    dev,
+                    snap.mouse_images.get(&dev.id).cloned(),
+                    snap.mouse_models.get(&dev.id).cloned(),
+                    snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
+                    viewport,
+                    lang,
+                    cx,
+                ),
+            }
         };
 
         // Consistent top alignment across all Studio tabs prevents vertical jumps.
@@ -4638,7 +5637,6 @@ impl GearAppView {
     ) -> AnyElement {
         let s = &dev.settings;
         let epoch = self.nav_epoch;
-        let dir = self.nav_dir;
         let tier = LayoutTier::from_viewport(viewport);
         let active_dpi = s.active_dpi();
         let min_dpi = dev.sensor.min_dpi();
@@ -6018,14 +7016,7 @@ impl GearAppView {
                     )
             });
 
-        let animate = self.should_animate_nav();
-        let perf_reveal = |delay: u64| {
-            if !animate || epoch == 0 {
-                Reveal::instant()
-            } else {
-                Reveal::nav(dir, delay)
-            }
-        };
+        let perf_reveal = |delay: u64| self.nav_reveal(delay);
 
         let columns = if tier == LayoutTier::Stage {
             // Balanced 3-column Fullscreen Workbench: Polling/Debounce/Battery | Sensor | LOD/Power/LED.
@@ -6168,7 +7159,6 @@ impl GearAppView {
         let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
         let led_breathing = s.dpi_led_mode == 2;
         let epoch = self.nav_epoch;
-        let dir = self.nav_dir;
         let tier = LayoutTier::from_viewport(viewport);
         let split_three_pane = tier == LayoutTier::Stage;
         let (left_w, stage_h, model_3d_sz) = match tier {
@@ -7096,14 +8086,7 @@ impl GearAppView {
                 )
         };
 
-        let animate = self.should_animate_nav();
-        let btn_rev = |delay: u64| {
-            if !animate || epoch == 0 {
-                Reveal::instant()
-            } else {
-                Reveal::nav(dir, delay)
-            }
-        };
+        let btn_rev = |delay: u64| self.nav_reveal(delay);
 
         if split_three_pane {
             // Fullscreen 3-Pane Buttons Studio: 3D Mouse | 6-Button Remapper | Live Switch Tester.
@@ -7151,6 +8134,8 @@ impl GearAppView {
     ) -> AnyElement {
         let lang = &snap.settings.language;
         let left = div()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -8141,7 +9126,7 @@ impl Render for GearAppView {
             .update_banner(&snap, cx)
             .into_iter()
             .chain(self.hotplug_toast(&snap))
-            .chain(self.error_banner(&snap))
+            .chain(self.error_banner(&snap, cx))
             .collect();
         let toast_overlay = (!floating_toasts.is_empty()).then(|| {
             div()
@@ -8199,6 +9184,7 @@ impl Render for GearAppView {
             .children(toast_overlay)
             .children(left_click_modal)
             .children(reset_buttons_modal)
+            .children(self.kb_factory_reset_modal(&snap.settings.language, cx))
     }
 }
 
@@ -8317,9 +9303,27 @@ fn open_or_focus_main_window(cx: &mut App) {
     if let Ok(snap_path) = std::env::var("GEARAPP_SNAPSHOT_PATH") {
         cx.spawn(async move |cx| {
             if let Ok(handle) = win_res.await {
-                cx.background_executor()
-                    .timer(Duration::from_millis(750))
-                    .await;
+                if std::env::var("GEARAPP_FORCE_DEMO").is_ok() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(750))
+                        .await;
+                } else {
+                    for _ in 0..40 {
+                        let done = cx.update(|cx| {
+                            let core = cx.global::<CoreGlobal>().0.clone();
+                            !core.read(cx).scanning
+                        });
+                        if done {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                }
                 let _ = handle.update(cx, |_, window, _| {
                     window.refresh();
                 });
@@ -8364,71 +9368,145 @@ fn run_cli_probe() {
     };
 
     let res = drivers::discover_all_devices(&api);
-    println!("\nConnected ATK mice: {}", res.drivers.len());
+    println!("\nConnected devices: {}", res.drivers.len());
     for drv in &res.drivers {
         let s = drv.state();
         println!("----------------------------------------");
         println!("Name:        {}", s.name);
         println!("USB Product: {}", s.product_name);
         println!("VID:PID:     {:04X}:{:04X}", s.vendor_id, s.product_id);
-        println!("CID/MID:     {:?}", s.cid_mid);
-        println!("Sensor:      {}", s.sensor.label());
         println!("Connection:  {} (online={})", s.connection.label(), s.online);
         println!(
             "Battery:     {:?}% (charging={}, voltage={:?} mV)",
             s.battery, s.charging, s.voltage_mv
         );
-        println!(
-            "Firmware:    mouse={}, dongle={:?}, serial={}",
-            s.firmware, s.dongle_firmware, s.serial
-        );
-        println!(
-            "Polling:     {} Hz | Profile: {} | LOD: {} | Debounce: {}ms",
-            s.settings.polling_rate_hz,
-            s.settings.profile_index + 1,
-            s.settings.lod_label(),
-            s.settings.debounce_ms
-        );
-        println!(
-            "Tuning:      motion_sync={} ripple={} angle_snap={} sleep={} ({}s)",
-            s.settings.motion_sync,
-            s.settings.ripple_control,
-            s.settings.angle_snapping,
-            s.settings.sleep_enabled,
-            s.settings.sleep_secs
-        );
-        println!(
-            "DPI active:  Stage {}/{} = {} DPI",
-            s.settings.active_dpi_index + 1,
-            s.settings.active_stage_count(),
-            s.settings.active_dpi()
-        );
-        for (i, st) in s
-            .settings
-            .dpi_stages
-            .iter()
-            .take(s.settings.active_stage_count())
-            .enumerate()
-        {
+        if let Some(kb) = &s.keyboard {
+            let pk = kb.primary_key();
             println!(
-                "  Stage {}: {}x{} DPI (RGB #{:02X}{:02X}{:02X})",
-                i + 1,
-                st.x,
-                st.y,
-                st.color.0,
-                st.color.1,
-                st.color.2
+                "Firmware:    usb={}, rf={:?}, serial={}",
+                s.firmware, s.dongle_firmware, s.serial
             );
+            let preset_str = match kb.mag_preset_mode {
+                Some(0) => " · Preset: Comfort (2.0mm)",
+                Some(1) => " · Preset: Sensitive (0.5mm)",
+                Some(2) => " · Preset: Gaming (0.5mm + RT)",
+                Some(3) => " · Preset: Custom",
+                _ => "",
+            };
+            println!(
+                "Keyboard:    {} · {} · FW device_id={} · Profile {}{}",
+                kb.layout.short_label(),
+                kb.proto.label(),
+                kb.firmware_device_id,
+                kb.profile_index + 1,
+                preset_str,
+            );
+            if kb.has_hall_effect {
+                println!(
+                    "Polling:     {} Hz | Actuation: {} | RT: {} ({} / {}) | DZ: {} | SOCD A↔D: {}",
+                    kb.polling_rate_hz,
+                    keyboard_ui::format_mm(pk.actuation_um10),
+                    if pk.rapid_trigger { "ON" } else { "OFF" },
+                    keyboard_ui::format_mm(pk.rt_press_um10),
+                    keyboard_ui::format_mm(pk.rt_release_um10),
+                    keyboard_ui::format_mm(pk.bottom_deadzone_um10),
+                    if kb.is_ad_socd_enabled() { "ON" } else { "OFF" },
+                );
+                println!(
+                    "RGB:         mode={} bright={}/{} speed={}/{} dazzle={} color=#{:02X}{:02X}{:02X} | Sleep: 2.4G={}s/{}m BT={}s/{}m{}",
+                    kb.rgb.mode,
+                    kb.rgb.brightness,
+                    kb.max_brightness,
+                    kb.rgb.speed,
+                    kb.max_speed,
+                    kb.rgb.dazzle,
+                    kb.rgb.color.0,
+                    kb.rgb.color.1,
+                    kb.rgb.color.2,
+                    kb.sleep.rf24_idle_secs,
+                    kb.sleep.rf24_deep_secs / 60,
+                    kb.sleep.bt_idle_secs,
+                    kb.sleep.bt_deep_secs / 60,
+                    if kb.dual_link_merged {
+                        " · Dual USB-C+2.4G merged"
+                    } else {
+                        ""
+                    },
+                );
+            } else {
+                println!(
+                    "Backlight:   {} | mode={} bright={}/{} speed={}/{} color=#{:02X}{:02X}{:02X} | Sleep code: {:?} | Keymap: {}",
+                    if kb.supports_rgb_color { "RGB" } else { "Single-LED" },
+                    kb.rgb.mode,
+                    kb.rgb.brightness,
+                    kb.max_brightness,
+                    kb.rgb.speed,
+                    kb.max_speed,
+                    kb.rgb.color.0,
+                    kb.rgb.color.1,
+                    kb.rgb.color.2,
+                    kb.rk_sleep_code,
+                    kb.supports_keymap,
+                );
+            }
+        } else {
+            println!("CID/MID:     {:?}", s.cid_mid);
+            println!("Sensor:      {}", s.sensor.label());
+            println!(
+                "Firmware:    mouse={}, dongle={:?}, serial={}",
+                s.firmware, s.dongle_firmware, s.serial
+            );
+            println!(
+                "Polling:     {} Hz | Profile: {} | LOD: {} | Debounce: {}ms",
+                s.settings.polling_rate_hz,
+                s.settings.profile_index + 1,
+                s.settings.lod_label(),
+                s.settings.debounce_ms
+            );
+            println!(
+                "Tuning:      motion_sync={} ripple={} angle_snap={} sleep={} ({}s)",
+                s.settings.motion_sync,
+                s.settings.ripple_control,
+                s.settings.angle_snapping,
+                s.settings.sleep_enabled,
+                s.settings.sleep_secs
+            );
+            println!(
+                "DPI active:  Stage {}/{} = {} DPI",
+                s.settings.active_dpi_index + 1,
+                s.settings.active_stage_count(),
+                s.settings.active_dpi()
+            );
+            for (i, st) in s
+                .settings
+                .dpi_stages
+                .iter()
+                .take(s.settings.active_stage_count())
+                .enumerate()
+            {
+                println!(
+                    "  Stage {}: {}x{} DPI (RGB #{:02X}{:02X}{:02X})",
+                    i + 1,
+                    st.x,
+                    st.y,
+                    st.color.0,
+                    st.color.1,
+                    st.color.2
+                );
+            }
         }
     }
 
     if res.drivers.is_empty() {
         let raw_atk: Vec<_> = api
             .device_list()
-            .filter(|i| matches!(i.vendor_id(), 0x373B | 0x3554))
+            .filter(|i| drivers::SUPPORTED_VIDS.contains(&i.vendor_id()))
             .collect();
         if !raw_atk.is_empty() {
-            println!("\nRaw ATK/VXE HID interfaces seen by OS ({}):", raw_atk.len());
+            println!(
+                "\nRaw supported HID interfaces seen by OS ({}):",
+                raw_atk.len()
+            );
             for info in raw_atk {
                 println!(
                     "  - {:04X}:{:04X} if={} usage_page=0x{:04X} usage=0x{:04X} product={:?}",

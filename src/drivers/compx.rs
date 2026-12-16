@@ -1252,6 +1252,7 @@ pub fn discover_compx_devices(api: &HidApi) -> CompxDiscovery {
             has_long_range: true,
             is_demo: false,
             settings: MouseSettings::default(),
+            keyboard: None,
             last_synced_label: "Connecting...".into(),
         };
 

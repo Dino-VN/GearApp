@@ -1228,6 +1228,7 @@ pub fn discover_bitmouse_devices(api: &HidApi) -> BitMouseDiscovery {
             has_long_range: false,
             is_demo: false,
             settings: MouseSettings::default(),
+            keyboard: None,
             last_synced_label: "Connecting...".into(),
         };
 

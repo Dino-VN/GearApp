@@ -83,6 +83,22 @@ enum CoalesceKey {
     LongRange(String),
     DpiLed(String),
     ButtonBinding(String, ButtonSlot),
+    KbGlobalActuation(String),
+    KbGlobalRapidTrigger(String),
+    KbGlobalDeadzone(String),
+    KbKeyMagnetism(String, u8),
+    KbSocdPair(String, u8, u8),
+    KbRgb(String),
+    KbPerKeyRgb(String),
+    KbRkSleep(String),
+    KbOptions(String),
+    KbKeyBinding(String, u8),
+    KbFnKeyBinding(String, u8),
+    KbMagPreset(String),
+    KbSleepTime(String),
+    KbSideRgb(String),
+    KbAdvancedKey(String, u8),
+    KbMacro(String, u8),
 }
 
 fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
@@ -127,7 +143,89 @@ fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
         DeviceCommand::SetButtonBinding {
             device_id, slot, ..
         } => Some(CoalesceKey::ButtonBinding(device_id.clone(), *slot)),
-        DeviceCommand::SetProfile { .. }
+        DeviceCommand::KbSetGlobalActuation { device_id, .. } => {
+            Some(CoalesceKey::KbGlobalActuation(device_id.clone()))
+        }
+        DeviceCommand::KbSetGlobalRapidTrigger { device_id, .. } => {
+            Some(CoalesceKey::KbGlobalRapidTrigger(device_id.clone()))
+        }
+        DeviceCommand::KbSetGlobalDeadzone { device_id, .. } => {
+            Some(CoalesceKey::KbGlobalDeadzone(device_id.clone()))
+        }
+        DeviceCommand::KbSetKeyMagnetism {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(CoalesceKey::KbKeyMagnetism(
+            device_id.clone(),
+            *matrix_index,
+        )),
+        DeviceCommand::KbSetSocdPair {
+            device_id,
+            key_a,
+            key_b,
+            ..
+        } => Some(CoalesceKey::KbSocdPair(
+            device_id.clone(),
+            (*key_a).min(*key_b),
+            (*key_a).max(*key_b),
+        )),
+        DeviceCommand::KbSetRgb { device_id, .. } => Some(CoalesceKey::KbRgb(device_id.clone())),
+        DeviceCommand::KbSetPerKeyRgb { device_id, .. } => {
+            Some(CoalesceKey::KbPerKeyRgb(device_id.clone()))
+        }
+        DeviceCommand::KbSetRkSleep { device_id, .. } => {
+            Some(CoalesceKey::KbRkSleep(device_id.clone()))
+        }
+        DeviceCommand::KbSetOptions { device_id, .. } => {
+            Some(CoalesceKey::KbOptions(device_id.clone()))
+        }
+        DeviceCommand::KbSetKeyBinding {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(CoalesceKey::KbKeyBinding(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbSetFnKeyBinding {
+            device_id,
+            matrix_index,
+            ..
+        } => Some(CoalesceKey::KbFnKeyBinding(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbSetMagPreset { device_id, .. } => {
+            Some(CoalesceKey::KbMagPreset(device_id.clone()))
+        }
+        DeviceCommand::KbSetSleepTime { device_id, .. } => {
+            Some(CoalesceKey::KbSleepTime(device_id.clone()))
+        }
+        DeviceCommand::KbSetSideRgb { device_id, .. } => {
+            Some(CoalesceKey::KbSideRgb(device_id.clone()))
+        }
+        DeviceCommand::KbSetDks {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbSetModTap {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbSetToggleKey {
+            device_id,
+            matrix_index,
+            ..
+        }
+        | DeviceCommand::KbClearAdvancedKey {
+            device_id,
+            matrix_index,
+        } => Some(CoalesceKey::KbAdvancedKey(device_id.clone(), *matrix_index)),
+        DeviceCommand::KbWriteMacro {
+            device_id,
+            macro_slot,
+            ..
+        } => Some(CoalesceKey::KbMacro(device_id.clone(), *macro_slot)),
+        DeviceCommand::KbFactoryReset { .. }
+        | DeviceCommand::KbCalibrateStart { .. }
+        | DeviceCommand::SetProfile { .. }
         | DeviceCommand::RefreshDevice { .. }
         | DeviceCommand::RescanAll => None,
     }
@@ -450,6 +548,272 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                             pending_write_error = Some(format!("Button remap failed: {e}"));
                         } else {
                             snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetGlobalActuation {
+                    device_id,
+                    actuation_um10,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_global_actuation(actuation_um10) {
+                            pending_write_error = Some(format!("Actuation update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetGlobalRapidTrigger {
+                    device_id,
+                    enabled,
+                    press_um10,
+                    release_um10,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) =
+                            drv.kb_set_global_rapid_trigger(enabled, press_um10, release_um10)
+                        {
+                            pending_write_error =
+                                Some(format!("Rapid Trigger update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetGlobalDeadzone {
+                    device_id,
+                    bottom_um10,
+                    top_um10,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_global_deadzone(bottom_um10, top_um10) {
+                            pending_write_error = Some(format!("Deadzone update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetKeyMagnetism {
+                    device_id,
+                    matrix_index,
+                    config,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_key_magnetism(matrix_index, config) {
+                            pending_write_error = Some(format!("Key magnetic update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetSocdPair {
+                    device_id,
+                    key_a,
+                    key_b,
+                    enabled,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_socd_pair(key_a, key_b, enabled) {
+                            pending_write_error = Some(format!("SOCD update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetRgb { device_id, rgb } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_rgb(rgb) {
+                            pending_write_error = Some(format!("RGB update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetPerKeyRgb { device_id, colors } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_per_key_rgb(colors) {
+                            pending_write_error = Some(format!("Per-key LED update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetRkSleep {
+                    device_id,
+                    sleep_code,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_rk_sleep(sleep_code) {
+                            pending_write_error = Some(format!("Sleep timer update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetOptions {
+                    device_id,
+                    win_lock,
+                    mac_mode,
+                    wasd_swap,
+                    anti_mistouch,
+                    rt_stabilizer,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_options(
+                            win_lock,
+                            mac_mode,
+                            wasd_swap,
+                            anti_mistouch,
+                            rt_stabilizer,
+                        ) {
+                            pending_write_error =
+                                Some(format!("Keyboard options update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetKeyBinding {
+                    device_id,
+                    matrix_index,
+                    entry,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_key_binding(matrix_index, entry) {
+                            pending_write_error = Some(format!("Key remap failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetFnKeyBinding {
+                    device_id,
+                    matrix_index,
+                    entry,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_fn_key_binding(matrix_index, entry) {
+                            pending_write_error = Some(format!("Fn key remap failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetMagPreset { device_id, preset } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_mag_preset(preset) {
+                            pending_write_error = Some(format!("Magnetic mode update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetSleepTime { device_id, sleep } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_sleep_time(sleep) {
+                            pending_write_error = Some(format!("Sleep timer update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetSideRgb { device_id, rgb } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_side_rgb(rgb) {
+                            pending_write_error = Some(format!("Side RGB update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetDks {
+                    device_id,
+                    matrix_index,
+                    config,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_dks(matrix_index, config) {
+                            pending_write_error = Some(format!("DKS update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetModTap {
+                    device_id,
+                    matrix_index,
+                    config,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_mod_tap(matrix_index, config) {
+                            pending_write_error = Some(format!("Mod-Tap update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbSetToggleKey {
+                    device_id,
+                    matrix_index,
+                    hold_mode,
+                    entry,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_set_toggle_key(matrix_index, hold_mode, entry) {
+                            pending_write_error = Some(format!("Toggle key update failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbClearAdvancedKey {
+                    device_id,
+                    matrix_index,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_clear_advanced_key(matrix_index) {
+                            pending_write_error = Some(format!("Clear key mode failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbWriteMacro {
+                    device_id,
+                    macro_slot,
+                    macro_data,
+                } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_write_macro(macro_slot, macro_data) {
+                            pending_write_error = Some(format!("Macro write failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
+                DeviceCommand::KbFactoryReset { device_id } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_factory_reset() {
+                            pending_write_error = Some(format!("Factory reset failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: "Factory reset complete".into(),
+                                is_error: false,
+                            });
+                        }
+                    }
+                }
+                DeviceCommand::KbCalibrateStart { device_id } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.kb_calibrate_start() {
+                            pending_write_error = Some(format!("Calibration failed: {e}"));
+                        } else {
+                            snapshot_dirty = true;
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: "Calibration complete".into(),
+                                is_error: false,
+                            });
                         }
                     }
                 }

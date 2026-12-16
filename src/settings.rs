@@ -44,7 +44,7 @@ impl Default for AppSettings {
             run_in_background: true,
             start_minimized: true,
             auto_check_updates: true,
-            update_check_interval_hours: 6,
+            update_check_interval_hours: 1,
             auto_install_updates: true,
             low_battery_alert: true,
             charging_alert: true,
