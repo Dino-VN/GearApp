@@ -13,9 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Image, ImageFormat};
 
@@ -141,9 +142,10 @@ fn read_cached_webp(key: &str) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(ImageFormat::Webp, bytes)))
 }
 
-fn download_and_cache(key: &str, url: &str) -> Option<Arc<Image>> {
+fn fetch_with_ureq(url: &str) -> Option<Vec<u8>> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
     let agent = ureq::Agent::config_builder()
         .tls_config(tls)
@@ -154,6 +156,7 @@ fn download_and_cache(key: &str, url: &str) -> Option<Arc<Image>> {
     let mut resp = agent
         .get(url)
         .header("User-Agent", "GearApp")
+        .header("Accept", "image/webp,image/*,*/*;q=0.8")
         .call()
         .ok()?;
     let mut bytes = Vec::new();
@@ -162,9 +165,34 @@ fn download_and_cache(key: &str, url: &str) -> Option<Arc<Image>> {
         .take(4 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .ok()?;
-    if !is_valid_webp(&bytes) {
+    is_valid_webp(&bytes).then_some(bytes)
+}
+
+fn fetch_with_system_curl(url: &str) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    let bin = "curl.exe";
+    #[cfg(not(windows))]
+    let bin = "/usr/bin/curl";
+
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    cmd.arg("--ssl-no-revoke");
+    cmd.args(["-fsSL", "--max-time", "15", "-A", "GearApp", url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return None;
     }
+    is_valid_webp(&output.stdout).then_some(output.stdout)
+}
+
+fn download_and_cache(key: &str, url: &str) -> Option<Arc<Image>> {
+    let bytes = fetch_with_ureq(url).or_else(|| fetch_with_system_curl(url))?;
 
     if let Some(path) = disk_cache_path(key) {
         if let Some(parent) = path.parent() {
@@ -172,17 +200,25 @@ fn download_and_cache(key: &str, url: &str) -> Option<Arc<Image>> {
         }
         let tmp = path.with_extension("webp.tmp");
         if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+            #[cfg(windows)]
+            let _ = fs::remove_file(&path);
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &bytes);
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 
     Some(Arc::new(Image::from_bytes(ImageFormat::Webp, bytes)))
 }
 
+const RETRY_COOLDOWN: Duration = Duration::from_secs(12);
+const MAX_RETRIES: u8 = 4;
+
 pub struct MouseImageCache {
     loaded: HashMap<String, Arc<Image>>,
     in_flight: HashSet<String>,
-    failed: HashSet<String>,
+    retry_after: HashMap<String, (Instant, u8)>,
     tx: Sender<(String, Option<Arc<Image>>)>,
     rx: Receiver<(String, Option<Arc<Image>>)>,
 }
@@ -193,10 +229,15 @@ impl MouseImageCache {
         Self {
             loaded: HashMap::new(),
             in_flight: HashSet::new(),
-            failed: HashSet::new(),
+            retry_after: HashMap::new(),
             tx,
             rx,
         }
+    }
+
+    /// Allow previously failed downloads to retry immediately (e.g. on manual rescan).
+    pub fn reset_failures(&mut self) {
+        self.retry_after.clear();
     }
 
     /// Ensure the product render for `model_name` is loaded from memory, disk cache,
@@ -205,13 +246,16 @@ impl MouseImageCache {
         let Some((key, url)) = resolve_mouse_image(model_name) else {
             return;
         };
-        if self.loaded.contains_key(key)
-            || self.in_flight.contains(key)
-            || self.failed.contains(key)
+        if self.loaded.contains_key(key) || self.in_flight.contains(key) {
+            return;
+        }
+        if let Some(&(until, attempts)) = self.retry_after.get(key)
+            && (attempts >= MAX_RETRIES || Instant::now() < until)
         {
             return;
         }
         if let Some(img) = read_cached_webp(key) {
+            self.retry_after.remove(key);
             self.loaded.insert(key.to_string(), img);
             return;
         }
@@ -235,13 +279,28 @@ impl MouseImageCache {
         while let Ok((key, res)) = self.rx.try_recv() {
             self.in_flight.remove(&key);
             if let Some(img) = res {
+                self.retry_after.remove(&key);
                 self.loaded.insert(key, img);
                 changed = true;
             } else {
-                self.failed.insert(key);
+                let attempts = self
+                    .retry_after
+                    .get(&key)
+                    .map(|&(_, n)| n.saturating_add(1))
+                    .unwrap_or(1);
+                self.retry_after
+                    .insert(key, (Instant::now() + RETRY_COOLDOWN, attempts));
             }
         }
         changed
+    }
+
+    /// Returns `true` if any previously failed image download is due for a retry.
+    pub fn has_due_retry(&self) -> bool {
+        let now = Instant::now();
+        self.retry_after
+            .values()
+            .any(|&(until, attempts)| attempts < MAX_RETRIES && now >= until)
     }
 
     /// Look up the already-cached `Arc<Image>` for a mouse model name.

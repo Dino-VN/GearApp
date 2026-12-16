@@ -26,7 +26,7 @@ use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
     FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels,
-    Point, Render, Rgba, SharedString, Size, SystemNotification, Window, WindowBounds,
+    Point, QuitMode, Render, Rgba, SharedString, Size, SystemNotification, Window, WindowBounds,
     WindowControlArea, WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb,
     size,
 };
@@ -367,6 +367,16 @@ impl GearCore {
             }
         }
 
+        if self.image_cache.has_due_retry() {
+            let names: Vec<String> = self
+                .active_devices()
+                .iter()
+                .flat_map(|d| [display_name(d), d.name.clone()])
+                .collect();
+            for name in names {
+                self.image_cache.ensure(&name);
+            }
+        }
         if self.image_cache.drain_completed() {
             changed = true;
         }
@@ -1124,6 +1134,11 @@ impl GearAppView {
     fn rescan(&mut self, cx: &mut Context<Self>) {
         self.core.update(cx, |core, cx| {
             core.scanning = true;
+            core.image_cache.reset_failures();
+            for dev in &core.real_devices {
+                core.image_cache.ensure(&display_name(dev));
+                core.image_cache.ensure(&dev.name);
+            }
             core.worker.send(DeviceCommand::RescanAll);
             cx.notify();
         });
@@ -3863,7 +3878,9 @@ fn main() {
     };
     let mut instance_guard = Some(instance_guard);
 
-    let app = application().with_assets(assets::EmbeddedAssets);
+    let app = application()
+        .with_assets(assets::EmbeddedAssets)
+        .with_quit_mode(QuitMode::Explicit);
     app.on_reopen(|cx| {
         open_or_focus_main_window(cx);
     });
