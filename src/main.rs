@@ -747,6 +747,11 @@ impl GearCore {
                     d.settings.sleep_secs = *secs;
                 }
             }
+            DeviceCommand::SetSensorMode { device_id, mode } => {
+                if let Some(d) = self.real_devices.iter_mut().find(|d| &d.id == device_id) {
+                    d.settings.sensor_mode = (*mode).min(2);
+                }
+            }
             DeviceCommand::SetDpiLed {
                 device_id,
                 enabled,
@@ -799,6 +804,9 @@ impl GearCore {
                 DeviceCommand::SetSleep { enabled, secs, .. } => {
                     d.settings.sleep_enabled = enabled;
                     d.settings.sleep_secs = secs;
+                }
+                DeviceCommand::SetSensorMode { mode, .. } => {
+                    d.settings.sensor_mode = mode.min(2);
                 }
                 DeviceCommand::SetDpiLed { enabled, mode, .. } => {
                     d.settings.dpi_led_enabled = enabled;
@@ -2735,8 +2743,80 @@ impl GearAppView {
             .child(section_heading("Lift-off distance (mm)"))
             .child(segmented_spring("spring-perf-lod", lod_active, lods.len(), lod_pills).w_full());
 
-        // Right column: Sensor tuning (3 uniform rows, all switches on RIGHT)
-        // + Power & indicator (both switches on RIGHT, conditional sub-controls hidden when off).
+        // Right column: Sensor sampling rate (3 modes) + Sensor tuning + Power (& optional DPI LED).
+        let supports_max_fps = !matches!(
+            dev.sensor,
+            crate::models::SensorKind::Paw3311
+                | crate::models::SensorKind::Paw3315
+                | crate::models::SensorKind::Paw3395Se
+                | crate::models::SensorKind::Paw3320
+        );
+        let max_fps_label = match dev.sensor {
+            crate::models::SensorKind::Paw3950
+            | crate::models::SensorKind::Paw3950Dm
+            | crate::models::SensorKind::Paw3950Ultra
+            | crate::models::SensorKind::Paw3955Master => "20K FPS",
+            _ => "13K FPS",
+        };
+        let active_sensor_mode = s.sensor_mode.min(if supports_max_fps { 2 } else { 1 });
+        let sampling_modes: [(u8, &str, bool); 3] = [
+            (0, "Standard", true),
+            (1, "Competitive", true),
+            (2, max_fps_label, supports_max_fps),
+        ];
+        let sampling_active = sampling_modes
+            .iter()
+            .position(|&(m, _, _)| m == active_sensor_mode);
+        let sampling_pills: Vec<AnyElement> = sampling_modes
+            .into_iter()
+            .map(|(mode, lbl, ok)| {
+                let id = dev.id.clone();
+                segment(
+                    ("perf-sensor-mode", mode as usize),
+                    lbl,
+                    active_sensor_mode == mode,
+                    ok,
+                )
+                .when(ok, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetSensorMode {
+                                device_id: id.clone(),
+                                mode,
+                            },
+                            cx,
+                        );
+                    }))
+                })
+                .into_any_element()
+            })
+            .collect();
+
+        let sampling_panel = panel()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_heading("Sensor sampling rate"))
+                    .when(active_sensor_mode == 2, |d| {
+                        d.child(label("Higher battery use", 11.5, WARNING))
+                    }),
+            )
+            .child(
+                segmented_spring(
+                    "spring-perf-sensor-mode",
+                    sampling_active,
+                    sampling_modes.len(),
+                    sampling_pills,
+                )
+                .w_full(),
+            );
+
         let id_ms = dev.id.clone();
         let id_rc = dev.id.clone();
         let id_as = dev.id.clone();
@@ -3014,13 +3094,18 @@ impl GearAppView {
                             .flex_col()
                             .gap(px(12.0))
                             .child(reveal(
+                                ("perf-sampling-in", epoch),
+                                Reveal::nav(dir, 55),
+                                sampling_panel,
+                            ))
+                            .child(reveal(
                                 ("perf-sensor-in", epoch),
-                                Reveal::nav(dir, 65),
+                                Reveal::nav(dir, 95),
                                 sensor_panel,
                             ))
                             .child(reveal(
                                 ("perf-power-in", epoch),
-                                Reveal::nav(dir, 105),
+                                Reveal::nav(dir, 135),
                                 power_led_panel,
                             )),
                     ),

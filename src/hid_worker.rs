@@ -301,6 +301,18 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                         }
                     }
                 }
+                DeviceCommand::SetSensorMode { device_id, mode } => {
+                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
+                        if let Err(e) = drv.set_sensor_mode(mode) {
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("Sensor sampling rate failed: {e}"),
+                                is_error: true,
+                            });
+                        } else {
+                            snapshot_dirty = true;
+                        }
+                    }
+                }
                 DeviceCommand::SetDpiLed {
                     device_id,
                     enabled,

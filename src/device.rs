@@ -132,6 +132,8 @@ pub struct MouseSettings {
     pub sleep_enabled: bool,
     /// Idle sleep timeout in seconds (e.g. 30, 60, 120, 180, 300, 1200).
     pub sleep_secs: u16,
+    /// Sensor sampling rate / performance mode (`0 = Standard`, `1 = Competitive`, `2 = Max 20K/13K FPS`).
+    pub sensor_mode: u8,
     pub dpi_led_enabled: bool,
     pub dpi_led_mode: u8,
 }
@@ -156,6 +158,7 @@ impl Default for MouseSettings {
             angle_snapping: false,
             sleep_enabled: true,
             sleep_secs: 180,
+            sensor_mode: 0,
             dpi_led_enabled: true,
             dpi_led_mode: 1,
         }
@@ -245,6 +248,7 @@ pub enum DeviceCommand {
     SetDebounceMs { device_id: String, ms: u8 },
     SetLod { device_id: String, level: u8 },
     SetSleep { device_id: String, enabled: bool, secs: u16 },
+    SetSensorMode { device_id: String, mode: u8 },
     SetDpiLed { device_id: String, enabled: bool, mode: u8 },
     RefreshDevice { device_id: String },
     RescanAll,

@@ -57,13 +57,17 @@ const CMD_SET_STABILIZATION_TIME: u8 = 22;
 const CMD_GET_ADDRESS_DATA: u8 = 23;
 const CMD_GET_DEVICE_TYPE: u8 = 26;
 const CMD_GET_DEVICE_VERSION: u8 = 28;
+const CMD_SET_SENSOR_MODEL: u8 = 31;
 const CMD_GET_MOUSE_ONLINE_STATUS: u8 = 35;
+const CMD_SET_PERFORMANCE_MODE: u8 = 37;
 const CMD_MOUSE_CID_MID: u8 = 74;
 const CMD_GET_DONGLE_CONNECT_STATUS: u8 = 129;
 const CMD_GET_DONGLE_VERSION: u8 = 136;
 const CMD_GET_MOUSE_CID_MID_DONGLE: u8 = 137;
+const CMD_GET_MOUSE_FEATURE_SUPPORT: u8 = 177;
 
 const ADDR_DPI_START: u16 = 1;
+const ADDR_SENSOR_MODEL: u16 = 74;
 const ADDR_LIGHT_CONFIG: u16 = 76;
 
 /// Known BITMOUSE wireless receiver PIDs (fallback if GetDeviceType returns unknown).
@@ -207,6 +211,7 @@ pub struct BitMouseDriver {
     device: HidDevice,
     state: DeviceState,
     is_receiver: bool,
+    supports_fps_13k: bool,
     pending_events: VecDeque<PendingBitmouseEvent>,
 }
 
@@ -466,6 +471,33 @@ impl BitMouseDriver {
         Ok(())
     }
 
+    fn read_sensor_mode(&mut self) {
+        let feat_pkt = build_packet(CMD_GET_MOUSE_FEATURE_SUPPORT, 3, 1, self.mouse_target(), &[]);
+        if let Ok(reply) = self.transfer_fast(&feat_pkt) {
+            if reply[2] == 0 && reply[6] >= 1 {
+                self.supports_fps_13k = (reply[BASE_OFFSET] & 0x08) != 0;
+            }
+        }
+        if self.supports_fps_13k {
+            let pkt = build_packet(CMD_SET_PERFORMANCE_MODE, 5, 3, self.mouse_target(), &[0]);
+            if let Ok(reply) = self.transfer_fast(&pkt) {
+                if reply[2] != 0xFF {
+                    self.state.settings.sensor_mode = reply[BASE_OFFSET + 1].min(2);
+                    return;
+                }
+            }
+        }
+        if let Ok(data) = self.get_address_data(ADDR_SENSOR_MODEL, 1) {
+            if let Some(&raw_mode) = data.first() {
+                self.state.settings.sensor_mode = match raw_mode {
+                    5 => 2, // Se.GameHighPerformance -> Max / Extreme
+                    2 | 4 => 1, // Se.HighPerformance / Se.Game -> Competitive
+                    _ => 0, // Se.Auth / LowPerformance / Office -> Standard
+                };
+            }
+        }
+    }
+
     fn read_light_config(&mut self) {
         if !self.state.has_dpi_led {
             self.state.settings.dpi_led_enabled = false;
@@ -643,6 +675,7 @@ impl MouseDriver for BitMouseDriver {
         let _ = self.read_battery();
         let _ = self.read_mouse_config();
         let _ = self.read_dpi_stages();
+        self.read_sensor_mode();
         self.read_light_config();
         self.state.last_synced_label = "Live · NearLink HID".into();
         Ok(())
@@ -799,6 +832,38 @@ impl MouseDriver for BitMouseDriver {
         Ok(())
     }
 
+    fn set_sensor_mode(&mut self, mode: u8) -> Result<(), String> {
+        let clamped = mode.min(2);
+        if self.supports_fps_13k {
+            let corded = u8::from(clamped == 2);
+            let pkt = build_packet(
+                CMD_SET_PERFORMANCE_MODE,
+                5,
+                3,
+                self.mouse_target(),
+                &[1, clamped, corded],
+            );
+            let reply = self.transfer(&pkt)?;
+            if reply[2] == 0xFF {
+                return Err("Mouse rejected sensor sampling rate change".into());
+            }
+        } else {
+            // Standard BITMOUSE `Se` enum: 0 = Auth (Standard), 4 = Game (Competitive), 5 = GameHighPerformance (Max).
+            let proto = match clamped {
+                0 => 0,
+                1 => 4,
+                _ => 5,
+            };
+            let pkt = build_packet(CMD_SET_SENSOR_MODEL, 3, 1, self.mouse_target(), &[proto]);
+            let reply = self.transfer(&pkt)?;
+            if reply[2] == 0xFF {
+                return Err("Mouse rejected sensor sampling rate change".into());
+            }
+        }
+        self.state.settings.sensor_mode = clamped;
+        Ok(())
+    }
+
     fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String> {
         // BITMOUSE LED modes: 0 = Off, 1 = Breathing, 2 = SteadyOn
         let proto_mode = if !enabled {
@@ -946,6 +1011,7 @@ pub fn discover_bitmouse_devices(api: &HidApi) -> BitMouseDiscovery {
             device: hid_dev,
             state,
             is_receiver,
+            supports_fps_13k: false,
             pending_events: pending,
         };
 

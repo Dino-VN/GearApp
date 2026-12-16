@@ -63,6 +63,7 @@ pub trait MouseDriver: Send {
     fn set_debounce_ms(&mut self, ms: u8) -> Result<(), String>;
     fn set_lod(&mut self, level: u8) -> Result<(), String>;
     fn set_sleep(&mut self, enabled: bool, secs: u16) -> Result<(), String>;
+    fn set_sensor_mode(&mut self, mode: u8) -> Result<(), String>;
     fn set_dpi_led(&mut self, enabled: bool, mode: u8) -> Result<(), String>;
 }
 

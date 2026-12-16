@@ -425,6 +425,7 @@ impl CompxDriver {
                 if sensor_sleep > 0 {
                     self.state.settings.sleep_secs = sensor_sleep;
                 }
+                self.state.settings.sensor_mode = self.raw_sensor_block[4].min(2);
             }
         }
 
@@ -735,6 +736,15 @@ impl MouseDriver for CompxDriver {
 
         self.state.settings.sleep_enabled = enabled;
         self.state.settings.sleep_secs = (encoded_tens as u16) * 10;
+        Ok(())
+    }
+
+    fn set_sensor_mode(&mut self, mode: u8) -> Result<(), String> {
+        let val = mode.min(2);
+        self.raw_sensor_block[4] = val;
+        self.raw_sensor_block[5] = eeprom_crc(val);
+        self.write_sensor_block()?;
+        self.state.settings.sensor_mode = val;
         Ok(())
     }
 
