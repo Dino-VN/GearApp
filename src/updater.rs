@@ -55,13 +55,38 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// Remove any `.old` executable left over after a Windows self-update.
+/// Remove any `.old` executable or `.app.old` bundle left over after a self-update.
 pub fn cleanup_old_binary() {
     if let Ok(exe) = std::env::current_exe() {
         let old = old_backup_path(&exe);
         if old.exists() {
             let _ = fs::remove_file(old);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(app_root) = macos_app_bundle_root(&exe) {
+            let old_app = old_backup_path(&app_root);
+            if old_app.exists() {
+                let _ = fs::remove_dir_all(old_app);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_bundle_root(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    if app_dir.extension().and_then(|e| e.to_str()) == Some("app") {
+        Some(app_dir.to_path_buf())
+    } else {
+        None
     }
 }
 
@@ -196,28 +221,101 @@ pub fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
         .read_to_end(&mut archive_bytes)
         .map_err(|e| format!("Failed reading update download: {e}"))?;
 
-    let extracted_bin = if download_url.ends_with(".zip") {
-        extract_binary_from_zip(&archive_bytes, &staging_dir)?
+    if download_url.ends_with(".zip") {
+        let extracted_bin = extract_binary_from_zip(&archive_bytes, &staging_dir)?;
+        replace_running_binary(&current_exe, &extracted_bin)?;
     } else {
-        extract_binary_from_tar_gz(&archive_bytes, &staging_dir)?
-    };
+        unpack_tar_gz(&archive_bytes, &staging_dir)?;
+        #[cfg(target_os = "macos")]
+        {
+            if let (Some(current_app), Some(new_app)) = (
+                macos_app_bundle_root(&current_exe),
+                find_app_bundle_recursive(&staging_dir),
+            ) {
+                replace_macos_app_bundle(&current_app, &new_app)?;
+            } else {
+                let extracted_bin = find_binary_recursive(&staging_dir, "gearapp").ok_or_else(
+                    || "Updated `gearapp` binary not found inside tar.gz archive".to_string(),
+                )?;
+                replace_running_binary(&current_exe, &extracted_bin)?;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let extracted_bin = find_binary_recursive(&staging_dir, "gearapp")
+                .ok_or_else(|| "Updated `gearapp` binary not found inside tar.gz archive".to_string())?;
+            replace_running_binary(&current_exe, &extracted_bin)?;
+        }
+    }
 
-    replace_running_binary(&current_exe, &extracted_bin)?;
-
-    // Relaunch the newly installed executable.
-    let _ = Command::new(&current_exe).spawn();
+    // Relaunch the newly installed executable (`--relaunch` waits briefly for this
+    // process to release the single-instance lock cleanly).
+    let _ = Command::new(&current_exe).arg("--relaunch").spawn();
     let _ = fs::remove_dir_all(&staging_dir);
     Ok(())
 }
 
-fn extract_binary_from_tar_gz(bytes: &[u8], out_dir: &Path) -> Result<PathBuf, String> {
+fn unpack_tar_gz(bytes: &[u8], out_dir: &Path) -> Result<(), String> {
     let gz = flate2::read::GzDecoder::new(bytes);
     let mut archive = tar::Archive::new(gz);
     archive
         .unpack(out_dir)
         .map_err(|e| format!("Failed extracting tar.gz update: {e}"))?;
-    find_binary_recursive(out_dir, "gearapp")
-        .ok_or_else(|| "Updated `gearapp` binary not found inside tar.gz archive".into())
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn find_app_bundle_recursive(dir: &Path) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.extension().and_then(|e| e.to_str()) == Some("app")
+                && path.join("Contents").join("MacOS").join("gearapp").is_file()
+            {
+                return Some(path);
+            }
+            if let Some(found) = find_app_bundle_recursive(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn replace_macos_app_bundle(current_app: &Path, new_app: &Path) -> Result<(), String> {
+    let parent = current_app
+        .parent()
+        .ok_or_else(|| "Cannot resolve parent directory of GearApp.app".to_string())?;
+    let staged_app = parent.join("GearApp.app.new");
+    let backup_app = old_backup_path(current_app);
+
+    let _ = fs::remove_dir_all(&staged_app);
+    let status = Command::new("/usr/bin/ditto")
+        .arg(new_app)
+        .arg(&staged_app)
+        .status()
+        .map_err(|e| format!("Failed running ditto to stage updated GearApp.app: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&staged_app);
+        return Err("Failed staging updated GearApp.app bundle".into());
+    }
+
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&staged_app)
+        .status();
+
+    let _ = fs::remove_dir_all(&backup_app);
+    fs::rename(current_app, &backup_app)
+        .map_err(|e| format!("Failed backing up existing GearApp.app: {e}"))?;
+    if let Err(e) = fs::rename(&staged_app, current_app) {
+        let _ = fs::rename(&backup_app, current_app);
+        let _ = fs::remove_dir_all(&staged_app);
+        return Err(format!("Failed installing updated GearApp.app: {e}"));
+    }
+    let _ = fs::remove_dir_all(&backup_app);
+    Ok(())
 }
 
 fn extract_binary_from_zip(bytes: &[u8], out_dir: &Path) -> Result<PathBuf, String> {

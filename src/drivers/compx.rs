@@ -523,6 +523,7 @@ impl MouseDriver for CompxDriver {
         }
 
         self.read_battery()?;
+        let _ = self.read_report_rate_and_dpi_meta();
         self.state.last_synced_label = "Live · HID".into();
         Ok(())
     }

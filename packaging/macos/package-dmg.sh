@@ -113,8 +113,9 @@ if [ -n "$SIGN_KEYCHAIN" ] && [ "$SIGN_IDENTITY" != "-" ]; then
 fi
 codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
 
-# 1. Auto-update tar.gz archive containing the binary.
-tar -C "$APP_DIR/Contents/MacOS" -czf "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" gearapp
+# 1. Auto-update tar.gz archive containing the full signed GearApp.app bundle
+#    so Info.plist, Assets.car, and _CodeSignature stay valid after self-update.
+COPYFILE_DISABLE=1 tar -C "$STAGE_DIR" -czf "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" GearApp.app
 
 # 2. Drag-and-drop macOS .dmg installer.
 DMG_ROOT="$STAGE_DIR/dmg"

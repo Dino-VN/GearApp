@@ -10,6 +10,7 @@ mod drivers;
 mod hid_worker;
 mod models;
 mod settings;
+mod single_instance;
 mod theme;
 mod tray;
 mod updater;
@@ -98,11 +99,15 @@ pub struct GearCore {
     suppress_dpi_notify_until: HashMap<String, Instant>,
     last_dpi_notify_tag: Option<String>,
     notify_seq: u64,
+    instance_guard: Option<single_instance::SingleInstanceGuard>,
     force_quit: bool,
 }
 
 impl GearCore {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(
+        instance_guard: single_instance::SingleInstanceGuard,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut settings = AppSettings::load();
         settings.launch_at_login = autostart::is_autostart_enabled();
 
@@ -142,6 +147,7 @@ impl GearCore {
             suppress_dpi_notify_until: HashMap::new(),
             last_dpi_notify_tag: None,
             notify_seq: 0,
+            instance_guard: Some(instance_guard),
             force_quit: false,
         };
         if core.demo_mode {
@@ -286,6 +292,7 @@ impl GearCore {
                         false,
                     ));
                     self.force_quit = true;
+                    self.instance_guard.take();
                     cx.quit();
                 }
                 UpdaterMsg::InstallFinished(Err(err)) => {
@@ -306,10 +313,19 @@ impl GearCore {
                     }
                     TrayAction::Quit => {
                         self.force_quit = true;
+                        self.instance_guard.take();
                         cx.quit();
                     }
                 }
             }
+        }
+
+        if self
+            .instance_guard
+            .as_ref()
+            .is_some_and(|g| g.drain_activate_requests())
+        {
+            open_or_focus_main_window(cx);
         }
 
         if changed {
@@ -562,6 +578,12 @@ impl GearCore {
     }
 
     fn send_test_dpi_notification(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if let Some(issue) = macos_notification_issue() {
+            self.status_banner = Some((issue, true));
+            cx.notify();
+            return;
+        }
         let (name, stage_idx, dpi) = self
             .selected_device()
             .map(|d| {
@@ -3262,9 +3284,13 @@ impl Render for GearAppView {
                 this.open_settings(cx);
             }))
             .on_action(|_: &CloseWindow, window, cx| {
-                let run_in_bg = cx.global::<CoreGlobal>().0.read(cx).settings.run_in_background;
+                let core_entity = cx.global::<CoreGlobal>().0.clone();
+                let run_in_bg = core_entity.read(cx).settings.run_in_background;
                 window.remove_window();
                 if !run_in_bg {
+                    core_entity.update(cx, |core, _| {
+                        core.instance_guard.take();
+                    });
                     cx.quit();
                 }
             })
@@ -3288,6 +3314,24 @@ impl Render for GearAppView {
 }
 
 #[cfg(target_os = "macos")]
+static MACOS_NOTIFY_ISSUE: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn set_macos_notification_issue(issue: Option<String>) {
+    let lock = MACOS_NOTIFY_ISSUE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = issue;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_notification_issue() -> Option<String> {
+    let lock = MACOS_NOTIFY_ISSUE.get_or_init(|| std::sync::Mutex::new(None));
+    lock.lock().ok().and_then(|g| g.clone())
+}
+
+#[cfg(target_os = "macos")]
 fn request_macos_notification_permission() {
     use block2::RcBlock;
     use objc2_foundation::{NSBundle, NSError};
@@ -3295,10 +3339,27 @@ fn request_macos_notification_permission() {
 
     // Only touch UNUserNotificationCenter inside a real .app bundle (it aborts when unbundled).
     if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        set_macos_notification_issue(Some(
+            "Launch GearApp.app from Applications to enable macOS notifications.".into(),
+        ));
         return;
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
-    let completion = RcBlock::new(|_granted: objc2::runtime::Bool, _err: *mut NSError| {});
+    let completion = RcBlock::new(|granted: objc2::runtime::Bool, err: *mut NSError| {
+        if let Some(error) = unsafe { err.as_ref() } {
+            set_macos_notification_issue(Some(format!(
+                "macOS notifications error: {}",
+                error.localizedDescription()
+            )));
+        } else if !granted.as_bool() {
+            set_macos_notification_issue(Some(
+                "Notifications disabled — enable GearApp in System Settings → Notifications."
+                    .into(),
+            ));
+        } else {
+            set_macos_notification_issue(None);
+        }
+    });
     center.requestAuthorizationWithOptions_completionHandler(
         UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
         &completion,
@@ -3434,6 +3495,13 @@ fn main() {
     }
 
     let start_in_background = args.iter().any(|a| a == "--background");
+    let relaunch = args.iter().any(|a| a == "--relaunch");
+
+    let instance_guard = match single_instance::acquire(!start_in_background, relaunch) {
+        single_instance::AcquireResult::Primary(guard) => guard,
+        single_instance::AcquireResult::AlreadyRunning => return,
+    };
+    let mut instance_guard = Some(instance_guard);
 
     let app = application().with_assets(assets::EmbeddedAssets);
     app.on_reopen(|cx| {
@@ -3446,13 +3514,17 @@ fn main() {
         #[cfg(target_os = "macos")]
         request_macos_notification_permission();
 
-        let core = cx.new(GearCore::new);
+        let guard = instance_guard
+            .take()
+            .expect("single-instance guard should be available at startup");
+        let core = cx.new(|cx| GearCore::new(guard, cx));
         cx.set_global(CoreGlobal(core));
 
         cx.on_action(|_: &Quit, cx| {
             let core = cx.global::<CoreGlobal>().0.clone();
             core.update(cx, |core, _| {
                 core.force_quit = true;
+                core.instance_guard.take();
             });
             cx.quit();
         });
@@ -3491,9 +3563,15 @@ fn main() {
         ]);
 
         cx.on_window_closed(|cx, _| {
-            let core = cx.global::<CoreGlobal>().0.read(cx);
-            let should_quit = core.force_quit || !core.settings.run_in_background;
+            let core_entity = cx.global::<CoreGlobal>().0.clone();
+            let should_quit = {
+                let core = core_entity.read(cx);
+                core.force_quit || !core.settings.run_in_background
+            };
             if should_quit && cx.windows().is_empty() {
+                core_entity.update(cx, |core, _| {
+                    core.instance_guard.take();
+                });
                 cx.quit();
             }
         })
