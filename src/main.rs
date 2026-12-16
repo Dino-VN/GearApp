@@ -9,6 +9,7 @@ mod device;
 mod drivers;
 mod hid_worker;
 mod models;
+mod mouse_3d;
 mod mouse_images;
 mod settings;
 mod single_instance;
@@ -16,7 +17,9 @@ mod theme;
 mod tray;
 mod updater;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -44,6 +47,7 @@ actions!(
 );
 use gpui_platform::application;
 use hid_worker::{HidEvent, HidWorker};
+use mouse_3d::{MouseMesh3D, MouseModelCache, RenderedMouse3D};
 use mouse_images::MouseImageCache;
 use settings::AppSettings;
 use theme::*;
@@ -188,6 +192,7 @@ pub struct GearCore {
     tray: Option<GearTray>,
     settings: AppSettings,
     image_cache: MouseImageCache,
+    model_cache: MouseModelCache,
     real_devices: Vec<DeviceState>,
     blocked_devices: Vec<BlockedDevice>,
     demo_devices: Vec<DeviceState>,
@@ -240,6 +245,7 @@ impl GearCore {
             tray,
             settings,
             image_cache: MouseImageCache::new(),
+            model_cache: MouseModelCache::new(),
             real_devices: Vec::new(),
             blocked_devices: Vec::new(),
             demo_devices: demo_devices(),
@@ -267,6 +273,9 @@ impl GearCore {
             for dev in &core.demo_devices {
                 let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
                 core.image_cache.ensure(&display_name(dev), col);
+                if core.settings.show_3d_models {
+                    core.model_cache.ensure(&display_name(dev));
+                }
             }
         }
 
@@ -311,6 +320,10 @@ impl GearCore {
                         let col = self.settings.mouse_colors.get(&dev.id).map(String::as_str);
                         self.image_cache.ensure(&display_name(dev), col);
                         self.image_cache.ensure(&dev.name, col);
+                        if self.settings.show_3d_models {
+                            self.model_cache.ensure(&display_name(dev));
+                            self.model_cache.ensure(&dev.name);
+                        }
                         let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
                         if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
                             let suppressed = self
@@ -485,6 +498,20 @@ impl GearCore {
             }
         }
         if self.image_cache.drain_completed() {
+            changed = true;
+        }
+        if self.settings.show_3d_models && self.model_cache.has_due_retry() {
+            let names: Vec<(String, String)> = self
+                .active_devices()
+                .iter()
+                .map(|d| (display_name(d), d.name.clone()))
+                .collect();
+            for (disp, raw) in names {
+                self.model_cache.ensure(&disp);
+                self.model_cache.ensure(&raw);
+            }
+        }
+        if self.model_cache.drain_completed() {
             changed = true;
         }
 
@@ -684,6 +711,23 @@ impl GearCore {
 
     fn toggle_run_in_background(&mut self, cx: &mut Context<Self>) {
         self.settings.run_in_background = !self.settings.run_in_background;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn toggle_show_3d_models(&mut self, cx: &mut Context<Self>) {
+        self.settings.show_3d_models = !self.settings.show_3d_models;
+        if self.settings.show_3d_models {
+            let names: Vec<(String, String)> = self
+                .active_devices()
+                .iter()
+                .map(|d| (display_name(d), d.name.clone()))
+                .collect();
+            for (disp, raw) in names {
+                self.model_cache.ensure(&disp);
+                self.model_cache.ensure(&raw);
+            }
+        }
         self.save_settings();
         cx.notify();
     }
@@ -969,6 +1013,7 @@ struct Snapshot {
     blocked: Vec<BlockedDevice>,
     selected: Option<DeviceState>,
     mouse_images: HashMap<String, Arc<gpui::Image>>,
+    mouse_models: HashMap<String, Arc<MouseMesh3D>>,
     has_real: bool,
     demo_mode: bool,
     scanning: bool,
@@ -981,6 +1026,7 @@ impl Snapshot {
     fn capture(core: &GearCore) -> Self {
         let active = core.active_devices();
         let mut mouse_images = HashMap::with_capacity(active.len());
+        let mut mouse_models = HashMap::with_capacity(active.len());
         for dev in active {
             let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
             if let Some(img) = core
@@ -990,12 +1036,21 @@ impl Snapshot {
             {
                 mouse_images.insert(dev.id.clone(), img);
             }
+            if core.settings.show_3d_models
+                && let Some(mesh) = core
+                    .model_cache
+                    .get(&display_name(dev))
+                    .or_else(|| core.model_cache.get(&dev.name))
+            {
+                mouse_models.insert(dev.id.clone(), mesh);
+            }
         }
         Self {
             devices: active.to_vec(),
             blocked: core.blocked_devices.clone(),
             selected: core.selected_device().cloned(),
             mouse_images,
+            mouse_models,
             has_real: !core.real_devices.is_empty(),
             demo_mode: core.demo_mode,
             scanning: core.scanning,
@@ -1101,6 +1156,22 @@ struct PendingHero {
     device_id: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Render3DKey {
+    mesh_ptr: usize,
+    yaw_bits: u32,
+    pitch_bits: u32,
+    top_hex: u32,
+    hovered: Option<u8>,
+    pressed_mask: u8,
+    size: u32,
+}
+
+struct CachedRender3D {
+    key: Render3DKey,
+    frame: RenderedMouse3D,
+}
+
 pub struct GearAppView {
     core: Entity<GearCore>,
     focus_handle: FocusHandle,
@@ -1117,6 +1188,11 @@ pub struct GearAppView {
     dpi_edit_text: Option<String>,
     dpi_edit_fresh: bool,
     btn_test: ButtonTesterState,
+    orbit_yaw: f32,
+    orbit_pitch: f32,
+    orbit_dragging: Option<(Point<Pixels>, f32, f32)>,
+    orbit_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    cached_3d: RefCell<Option<CachedRender3D>>,
 }
 
 impl GearAppView {
@@ -1164,6 +1240,11 @@ impl GearAppView {
             dpi_edit_text: None,
             dpi_edit_fresh: false,
             btn_test: ButtonTesterState::default(),
+            orbit_yaw: -0.46,
+            orbit_pitch: 0.56,
+            orbit_dragging: None,
+            orbit_bounds: Rc::new(RefCell::new(None)),
+            cached_3d: RefCell::new(None),
         }
     }
 
@@ -1264,10 +1345,15 @@ impl GearAppView {
         self.core.update(cx, |core, cx| {
             core.scanning = true;
             core.image_cache.reset_failures();
+            core.model_cache.reset_failures();
             for dev in &core.real_devices {
                 let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
                 core.image_cache.ensure(&display_name(dev), col);
                 core.image_cache.ensure(&dev.name, col);
+                if core.settings.show_3d_models {
+                    core.model_cache.ensure(&display_name(dev));
+                    core.model_cache.ensure(&dev.name);
+                }
             }
             core.worker.send(DeviceCommand::RescanAll);
             cx.notify();
@@ -1281,6 +1367,9 @@ impl GearAppView {
             for dev in &core.demo_devices {
                 let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
                 core.image_cache.ensure(&display_name(dev), col);
+                if core.settings.show_3d_models {
+                    core.model_cache.ensure(&display_name(dev));
+                }
             }
             core.refresh_tray_tooltip();
             cx.notify();
@@ -2292,14 +2381,19 @@ impl GearAppView {
             StudioTab::Overview => self.overview_tab(
                 dev,
                 snap.mouse_images.get(&dev.id).cloned(),
+                snap.mouse_models.get(&dev.id).cloned(),
                 snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
                 window.viewport_size(),
                 cx,
             ),
             StudioTab::Performance => self.performance_tab(dev, cx),
-            StudioTab::Buttons => {
-                self.buttons_tab(dev, snap.mouse_images.get(&dev.id).cloned(), cx)
-            }
+            StudioTab::Buttons => self.buttons_tab(
+                dev,
+                snap.mouse_images.get(&dev.id).cloned(),
+                snap.mouse_models.get(&dev.id).cloned(),
+                snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
+                cx,
+            ),
         };
 
         // Choreography lives inside each tab (per-card staggered reveals and the
@@ -2334,12 +2428,170 @@ impl GearAppView {
             .into_any_element()
     }
 
+    /// Memoized 3D raster frame + interactive 360° orbit & per-pixel button pick viewport.
+    fn mouse_3d_viewport(
+        &self,
+        id: &'static str,
+        mesh: &Arc<MouseMesh3D>,
+        top_swatch_hex: u32,
+        display_size: f32,
+        enable_button_pick: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hovered_part = if enable_button_pick {
+            self.btn_test.hovered.map(|b| match b {
+                TestButton::Left => mouse_3d::PART_LEFT_CLICK,
+                TestButton::Right => mouse_3d::PART_RIGHT_CLICK,
+                TestButton::Middle => mouse_3d::PART_SCROLL_WHEEL,
+                TestButton::Back => mouse_3d::PART_SIDE_BACK,
+                TestButton::Forward => mouse_3d::PART_SIDE_FORWARD,
+            })
+        } else {
+            None
+        };
+        let mut pressed_mask = 0u8;
+        if enable_button_pick {
+            for (i, &p) in self.btn_test.pressed.iter().enumerate() {
+                if p {
+                    pressed_mask |= 1 << i;
+                }
+            }
+            if self.btn_test.recent_scroll_dir() != 0 {
+                pressed_mask |= 1 << 2;
+            }
+        }
+
+        let render_px: u32 = 340;
+        let key = Render3DKey {
+            mesh_ptr: Arc::as_ptr(mesh) as usize,
+            yaw_bits: self.orbit_yaw.to_bits(),
+            pitch_bits: self.orbit_pitch.to_bits(),
+            top_hex: top_swatch_hex,
+            hovered: hovered_part,
+            pressed_mask,
+            size: render_px,
+        };
+
+        let frame = {
+            let mut slot = self.cached_3d.borrow_mut();
+            if slot.as_ref().is_none_or(|c| c.key != key) {
+                let rendered = mouse_3d::render_mouse_3d(
+                    mesh,
+                    self.orbit_yaw,
+                    self.orbit_pitch,
+                    top_swatch_hex,
+                    hovered_part,
+                    pressed_mask,
+                    render_px,
+                );
+                *slot = Some(CachedRender3D {
+                    key,
+                    frame: rendered,
+                });
+            }
+            slot.as_ref().unwrap().frame.clone()
+        };
+
+        let bounds_ref = self.orbit_bounds.clone();
+        let bounds_for_move = self.orbit_bounds.clone();
+        let pick_frame = frame.clone();
+        let is_dragging = self.orbit_dragging.is_some();
+
+        div()
+            .id(id)
+            .relative()
+            .w(px(display_size))
+            .h(px(display_size))
+            .flex_none()
+            .cursor(if is_dragging {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        this.orbit_yaw = -0.46;
+                        this.orbit_pitch = 0.56;
+                        this.orbit_dragging = None;
+                    } else {
+                        this.orbit_dragging =
+                            Some((ev.position, this.orbit_yaw, this.orbit_pitch));
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((start_pos, start_yaw, start_pitch)) = this.orbit_dragging {
+                    let dx = f32::from(ev.position.x - start_pos.x);
+                    let dy = f32::from(ev.position.y - start_pos.y);
+                    this.orbit_yaw = start_yaw + dx * 0.013;
+                    this.orbit_pitch = (start_pitch + dy * 0.012).clamp(-1.35, 1.45);
+                    cx.notify();
+                } else if enable_button_pick
+                    && let Some(b) = *bounds_for_move.borrow()
+                {
+                    let bw = f32::from(b.size.width).max(1.0);
+                    let bh = f32::from(b.size.height).max(1.0);
+                    let u = f32::from(ev.position.x - b.origin.x) / bw;
+                    let v = f32::from(ev.position.y - b.origin.y) / bh;
+                    let picked = pick_frame.pick_uv(u, v).and_then(|p| match p {
+                        mouse_3d::PART_LEFT_CLICK => Some(TestButton::Left),
+                        mouse_3d::PART_RIGHT_CLICK => Some(TestButton::Right),
+                        mouse_3d::PART_SCROLL_WHEEL => Some(TestButton::Middle),
+                        mouse_3d::PART_SIDE_BACK => Some(TestButton::Back),
+                        mouse_3d::PART_SIDE_FORWARD => Some(TestButton::Forward),
+                        _ => None,
+                    });
+                    if this.btn_test.hovered != picked {
+                        this.btn_test.hovered = picked;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.orbit_dragging.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.orbit_dragging.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                gpui::img(frame.image)
+                    .w(px(display_size))
+                    .h(px(display_size))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        *bounds_ref.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
     // ── Overview: Clean Equal-Height Cockpit (Zero Duplication, Real Hardware Info) ──
 
     fn overview_tab(
         &self,
         dev: &DeviceState,
         image: Option<Arc<gpui::Image>>,
+        mesh_3d: Option<Arc<MouseMesh3D>>,
         selected_color: Option<&str>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
@@ -2471,6 +2723,31 @@ impl GearAppView {
                     ),
             );
 
+        let active_swatch_hex = active_color_id
+            .and_then(|cid| variants.iter().find(|v| v.id == cid))
+            .or_else(|| variants.first())
+            .map(|v| v.swatch)
+            .unwrap_or(0x1e222b);
+
+        let showcase_visual: AnyElement = if let Some(ref mesh) = mesh_3d {
+            self.mouse_3d_viewport("ov-mouse-3d", mesh, active_swatch_hex, 232.0, false, cx)
+        } else {
+            hero_mouse(
+                &self.hero_probe,
+                SHOWCASE_HERO_KEY,
+                1.08,
+                MouseLook {
+                    led,
+                    lit: led_lit,
+                    breathing: led_breathing,
+                    image,
+                },
+                hero,
+                viewport,
+            )
+            .into_any_element()
+        };
+
         let showcase = div()
             .relative()
             .w(px(284.0))
@@ -2510,19 +2787,7 @@ impl GearAppView {
                                 dev.online,
                             )),
                     )
-                    .child(hero_mouse(
-                        &self.hero_probe,
-                        SHOWCASE_HERO_KEY,
-                        1.08,
-                        MouseLook {
-                            led,
-                            lit: led_lit,
-                            breathing: led_breathing,
-                            image,
-                        },
-                        hero,
-                        viewport,
-                    )),
+                    .child(showcase_visual),
             )
             .child(if hero_mode {
                 reveal(
@@ -3484,6 +3749,8 @@ impl GearAppView {
         &self,
         dev: &DeviceState,
         image: Option<Arc<gpui::Image>>,
+        mesh_3d: Option<Arc<MouseMesh3D>>,
+        selected_color: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = &dev.settings;
@@ -3492,6 +3759,14 @@ impl GearAppView {
         let led_breathing = s.dpi_led_mode == 2;
         let epoch = self.nav_epoch;
         let dir = self.nav_dir;
+
+        let disp_name = display_name(dev);
+        let variants = mouse_images::color_variants(&disp_name);
+        let active_swatch_hex = selected_color
+            .and_then(|cid| variants.iter().find(|v| v.id == cid))
+            .or_else(|| variants.first())
+            .map(|v| v.swatch)
+            .unwrap_or(0x1e222b);
 
         let scroll_dir = self.btn_test.recent_scroll_dir();
         let active_caption = self
@@ -3559,6 +3834,38 @@ impl GearAppView {
                 }))
         };
 
+        let left_visual: AnyElement = if let Some(ref mesh) = mesh_3d {
+            self.mouse_3d_viewport("btn-mouse-3d", mesh, active_swatch_hex, 240.0, true, cx)
+        } else {
+            div()
+                .relative()
+                .w(px(186.0))
+                .h(px(278.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mouse_visual(
+                    1.16,
+                    &MouseLook {
+                        led,
+                        lit: led_lit,
+                        breathing: led_breathing,
+                        image,
+                    },
+                ))
+                // Left click (LMB)
+                .child(hotspot(TestButton::Left, 24.0, 12.0, 58.0, 96.0, 14.0))
+                // Right click (RMB)
+                .child(hotspot(TestButton::Right, 104.0, 12.0, 58.0, 96.0, 14.0))
+                // Middle / Scroll wheel
+                .child(hotspot(TestButton::Middle, 84.0, 32.0, 18.0, 48.0, 9.0))
+                // Side Forward (upper thumb button)
+                .child(hotspot(TestButton::Forward, 10.0, 94.0, 14.0, 34.0, 6.0))
+                // Side Back (lower thumb button)
+                .child(hotspot(TestButton::Back, 10.0, 134.0, 14.0, 34.0, 6.0))
+                .into_any_element()
+        };
+
         let left_showcase = panel()
             .w(px(284.0))
             .flex_none()
@@ -3568,34 +3875,7 @@ impl GearAppView {
             .items_center()
             .justify_center()
             .gap(px(14.0))
-            .child(
-                div()
-                    .relative()
-                    .w(px(186.0))
-                    .h(px(278.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mouse_visual(
-                        1.16,
-                        &MouseLook {
-                            led,
-                            lit: led_lit,
-                            breathing: led_breathing,
-                            image,
-                        },
-                    ))
-                    // Left click (LMB)
-                    .child(hotspot(TestButton::Left, 24.0, 12.0, 58.0, 96.0, 14.0))
-                    // Right click (RMB)
-                    .child(hotspot(TestButton::Right, 104.0, 12.0, 58.0, 96.0, 14.0))
-                    // Middle / Scroll wheel
-                    .child(hotspot(TestButton::Middle, 84.0, 32.0, 18.0, 48.0, 9.0))
-                    // Side Forward (upper thumb button)
-                    .child(hotspot(TestButton::Forward, 10.0, 94.0, 14.0, 34.0, 6.0))
-                    // Side Back (lower thumb button)
-                    .child(hotspot(TestButton::Back, 10.0, 134.0, 14.0, 34.0, 6.0)),
-            )
+            .child(left_visual)
             .child(
                 div()
                     .px(px(12.0))
@@ -3936,6 +4216,20 @@ impl GearAppView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.core
                                 .update(cx, |core, cx| core.toggle_run_in_background(cx));
+                        })),
+                    )
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "set-3d-models",
+                            "3D mouse models",
+                            Some("Show interactive rotatable 3D models when available".into()),
+                            s.show_3d_models,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.core
+                                .update(cx, |core, cx| core.toggle_show_3d_models(cx));
                         })),
                     ),
             );

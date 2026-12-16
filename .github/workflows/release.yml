@@ -53,6 +53,8 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Build release binary
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package macOS .app, .dmg installer, and auto-update .tar.gz
@@ -114,6 +116,8 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build release binary
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
         run: cargo build --release
 
       - name: Self-sign gearapp.exe and package portable zip for auto-updater

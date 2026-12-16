@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub charging_alert: bool,
     /// Send native notifications when DPI changes via app or mouse button.
     pub dpi_change_alert: bool,
+    /// Show interactive rotatable 3D mouse models when available (falls back to 2D renders when off).
+    pub show_3d_models: bool,
     /// Selected product colorway per device ID (e.g. `"black"`, `"white"`, `"rose-red"`).
     #[serde(default)]
     pub mouse_colors: HashMap<String, String>,
@@ -44,6 +46,7 @@ impl Default for AppSettings {
             low_battery_alert: true,
             charging_alert: true,
             dpi_change_alert: true,
+            show_3d_models: true,
             mouse_colors: HashMap::new(),
         }
     }

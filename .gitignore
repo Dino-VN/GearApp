@@ -1,4 +1,7 @@
 /target
+tools/*/target
 .DS_Store
 *.old
+*.glb
+.gearapp-keys.env
 /dist
