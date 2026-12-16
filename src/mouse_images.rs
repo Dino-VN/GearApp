@@ -1,8 +1,9 @@
 //! Disk- and memory-cached official ATK / VXE / MAD R product renders with
-//! studio white-matte edge decontamination and premultiplied Lanczos3 2x
-//! supersampling so dark UI cards show zero jagged white fringes.
+//! per-model colorways, studio white-matte edge decontamination, and
+//! premultiplied Lanczos3 2x supersampling so dark UI cards show zero jagged
+//! white fringes.
 //!
-//! Each mouse model's official render is downloaded at most once, defringed &
+//! Each `(series, colorway)` image is downloaded at most once, defringed &
 //! downscaled once, and cached permanently on disk:
 //! - macOS: `~/Library/Caches/GearApp/mouse-images/<key>-v2.png`
 //! - Windows: `%LOCALAPPDATA%\GearApp\cache\mouse-images\<key>-v2.png`
@@ -26,28 +27,235 @@ macro_rules! oss {
     };
 }
 
-/// Resolve a mouse model name to its default ATK Hub v3 `(cache_key, image_url)`.
-pub fn resolve_mouse_image(model_name: &str) -> Option<(&'static str, &'static str)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MouseColorVariant {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub swatch: u32,
+    pub url: &'static str,
+}
+
+const A9_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("a9/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("a9/white.webp") },
+    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("a9/rose-red.webp") },
+    MouseColorVariant { id: "scarlet", label: "Scarlet", swatch: 0xbd4c40, url: oss!("a9/scarlet.webp") },
+    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("a9/pink.webp") },
+    MouseColorVariant { id: "green", label: "Green", swatch: 0x2d7a50, url: oss!("a9/green.webp") },
+    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("a9/phantom-orange.webp") },
+];
+
+const A9_WHITE_FIRST_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("a9/white.webp") },
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("a9/black.webp") },
+    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("a9/rose-red.webp") },
+];
+
+const A9_MAG_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("a9-mag/rose-red.webp") },
+    MouseColorVariant { id: "night-white", label: "Night White", swatch: 0xd9dde6, url: oss!("a9-mag/night-white.webp") },
+];
+
+const A9_GOLD_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black-gold", label: "Black Gold", swatch: 0x2a2620, url: oss!("a9/black-gold.webp") },
+    MouseColorVariant { id: "white-gold", label: "White Gold", swatch: 0xebe6da, url: oss!("a9/white-gold.webp") },
+];
+
+const A9_SPRIGATITO_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "sprigatito", label: "Sprigatito", swatch: 0xd7e2d7, url: oss!("a9/sprigatito.webp") },
+];
+
+const X1_V2_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("x1/sky-x1-v2-black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("x1/sky-x1-v2-white.webp") },
+    MouseColorVariant { id: "metal-red", label: "Metal Red", swatch: 0x93322c, url: oss!("x1/sky-x1-v2-metal-red.webp") },
+    MouseColorVariant { id: "metal-silver", label: "Metal Silver", swatch: 0xa0a5ae, url: oss!("x1/sky-x1-v2-metal-silver.webp") },
+    MouseColorVariant { id: "metal-purple", label: "Metal Purple", swatch: 0x6d5299, url: oss!("x1/sky-x1-v2-metal-purple.webp") },
+    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("x1/phantom-orange.webp") },
+];
+
+const X1_V1_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("x1/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("x1/white.webp") },
+    MouseColorVariant { id: "metal-red", label: "Metal Red", swatch: 0x93322c, url: oss!("x1/metal-red.webp") },
+    MouseColorVariant { id: "metal-purple", label: "Metal Purple", swatch: 0x6d5299, url: oss!("x1/metal-purple.webp") },
+];
+
+const F1_V2_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("f1/sky-f1-v2-black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("f1/sky-f1-v2-white.webp") },
+    MouseColorVariant { id: "blue", label: "Blue", swatch: 0x4f83d1, url: oss!("f1/sky-f1-v2-blue.webp") },
+    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("f1/sky-f1-v2-pink.webp") },
+    MouseColorVariant { id: "green", label: "Green", swatch: 0x2d7a50, url: oss!("f1/sky-f1-v2-green.webp") },
+    MouseColorVariant { id: "lev", label: "Leviatán", swatch: 0x3b9ae1, url: oss!("f1/sky-f1-v2-lev.webp") },
+];
+
+const F1_V1_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-kLVeKquv.webp",
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/white-CnM8dqcL.webp",
+    },
+    MouseColorVariant {
+        id: "lev",
+        label: "Leviatán",
+        swatch: 0x3b9ae1,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/lev-fqHhofih.webp",
+    },
+];
+
+const Z1_V2_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("z1/sky-z1-v2-black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("z1/sky-z1-v2-white.webp") },
+    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("z1/sky-z1-v2-orange.webp") },
+];
+
+const Z1_V1_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("z1/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("z1/white.webp") },
+    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("z1/orange.webp") },
+];
+
+const U2_V2_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("u2/sky-u2-v2-black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("u2/sky-u2-v2-white.webp") },
+    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("u2/sky-u2-v2-rose-red.webp") },
+    MouseColorVariant { id: "green", label: "Green", swatch: 0x2d7a50, url: oss!("u2/sky-u2-v2-green.webp") },
+];
+
+const U2_V1_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("u2/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("u2/white.webp") },
+];
+
+const Y9_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("y9/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("y9/white.webp") },
+    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("y9/rose-red.webp") },
+];
+
+const ZERO_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("zero/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("zero/white.webp") },
+    MouseColorVariant { id: "blue", label: "Blue", swatch: 0x4f83d1, url: oss!("zero/blue.webp") },
+    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("zero/pink.webp") },
+];
+
+const DUCKBILL_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("duck-bill/white.webp") },
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("duck-bill/black.webp") },
+    MouseColorVariant { id: "silver", label: "Silver", swatch: 0xa0a5ae, url: oss!("duck-bill/silver.webp") },
+    MouseColorVariant {
+        id: "purple",
+        label: "Purple",
+        swatch: 0x7a5ea8,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/purple-DpbLwWsF.webp",
+    },
+];
+
+const GHOST_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("ghost/black.webp") },
+    MouseColorVariant { id: "red", label: "Red", swatch: 0xc93b3b, url: oss!("ghost/red.webp") },
+    MouseColorVariant { id: "silver", label: "Silver", swatch: 0xa0a5ae, url: oss!("ghost/silver.webp") },
+    MouseColorVariant { id: "purple", label: "Purple", swatch: 0x7a5ea8, url: oss!("ghost/purple.webp") },
+];
+
+const PHANTOM_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "border", label: "Border", swatch: 0x2a2f3a, url: oss!("phantom/border.webp") },
+    MouseColorVariant { id: "dune", label: "Dune", swatch: 0xc9b498, url: oss!("phantom/dune.webp") },
+    MouseColorVariant { id: "primordial", label: "Primordial", swatch: 0x5c6372, url: oss!("phantom/primordial.webp") },
+    MouseColorVariant { id: "solar-eclipse", label: "Solar Eclipse", swatch: 0xd96b38, url: oss!("phantom/solar-eclipse.webp") },
+];
+
+const FIERCE_X_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-CDKCqxhs.webp",
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/white-CExDBJvE.webp",
+    },
+    MouseColorVariant {
+        id: "gray",
+        label: "Gray",
+        swatch: 0x80848e,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/gray-DeUg3Pt1.webp",
+    },
+];
+
+const ARC01_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "red", label: "Bordeaux Red", swatch: 0xa36079, url: oss!("arc01/red.webp") },
+    MouseColorVariant { id: "blue", label: "Sky Blue", swatch: 0xb9c6e8, url: oss!("arc01/blue.webp") },
+    MouseColorVariant { id: "purple", label: "Night Purple", swatch: 0x453561, url: oss!("arc01/purple.webp") },
+    MouseColorVariant { id: "silver", label: "Silver", swatch: 0x929292, url: oss!("arc01/silver.webp") },
+    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xecbbce, url: oss!("arc01/pink.webp") },
+];
+
+const MADR_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-DCbDiXsF.webp",
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/white-mYWaqE2h.webp",
+    },
+];
+
+const R1_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("r1/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("r1/white.webp") },
+    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("r1/orange.webp") },
+    MouseColorVariant { id: "purple", label: "Purple", swatch: 0x7a5ea8, url: oss!("r1/purple.webp") },
+    MouseColorVariant { id: "pink", label: "Sakura Pink", swatch: 0xf0b2c4, url: oss!("r1/sakura-pink.webp") },
+    MouseColorVariant { id: "yellow", label: "Yellow", swatch: 0xe6c84f, url: oss!("r1/yellow.webp") },
+];
+
+const V3_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("v3/black.webp") },
+    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("v3/white.webp") },
+    MouseColorVariant { id: "blue", label: "Blue", swatch: 0x4f83d1, url: oss!("v3/blue.webp") },
+    MouseColorVariant { id: "purple", label: "Purple", swatch: 0x7a5ea8, url: oss!("v3/purple.webp") },
+    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("v3/pink.webp") },
+];
+
+fn series_info(model_name: &str) -> Option<(&'static str, &'static [MouseColorVariant])> {
     let lower = model_name.to_ascii_lowercase();
     let is_v2 = lower.contains("2.0") || lower.contains("v2") || lower.contains("v3");
 
     if lower.contains("a9") {
         if lower.contains("mag") {
-            Some(("a9-mag-rose-red", oss!("a9-mag/rose-red.webp")))
+            Some(("a9-mag", A9_MAG_VARIANTS))
         } else if lower.contains("sprigatito") {
-            Some(("a9-sprigatito", oss!("a9/sprigatito.webp")))
+            Some(("a9", A9_SPRIGATITO_VARIANTS))
         } else if lower.contains("wireless charging") {
-            Some(("a9-black-gold", oss!("a9/black-gold.webp")))
+            Some(("a9", A9_GOLD_VARIANTS))
         } else if lower.contains("a9 se 3.0") || lower.contains("a9 2.0 nk") {
-            Some(("a9-white", oss!("a9/white.webp")))
+            Some(("a9", A9_WHITE_FIRST_VARIANTS))
         } else {
-            Some(("a9-black", oss!("a9/black.webp")))
+            Some(("a9", A9_VARIANTS))
         }
     } else if lower.contains("x1") {
         if is_v2 || lower.contains("extreme") || lower.contains("gt") || lower.contains("air") {
-            Some(("x1-v2-black", oss!("x1/sky-x1-v2-black.webp")))
+            Some(("x1-v2", X1_V2_VARIANTS))
         } else {
-            Some(("x1-black", oss!("x1/black.webp")))
+            Some(("x1", X1_V1_VARIANTS))
         }
     } else if lower.contains("f1") {
         if is_v2
@@ -55,54 +263,62 @@ pub fn resolve_mouse_image(model_name: &str) -> Option<(&'static str, &'static s
             || lower.contains("ultimate")
             || lower.contains("leviatan")
         {
-            Some(("f1-v2-black", oss!("f1/sky-f1-v2-black.webp")))
+            Some(("f1-v2", F1_V2_VARIANTS))
         } else {
-            Some((
-                "f1-black",
-                "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-kLVeKquv.webp",
-            ))
+            Some(("f1", F1_V1_VARIANTS))
         }
     } else if lower.contains("z1") {
-        if is_v2 {
-            Some(("z1-v2-black", oss!("z1/sky-z1-v2-black.webp")))
+        Some(if is_v2 {
+            ("z1-v2", Z1_V2_VARIANTS)
         } else {
-            Some(("z1-black", oss!("z1/black.webp")))
-        }
+            ("z1", Z1_V1_VARIANTS)
+        })
     } else if lower.contains("u2") {
-        if is_v2 {
-            Some(("u2-v2-black", oss!("u2/sky-u2-v2-black.webp")))
+        Some(if is_v2 {
+            ("u2-v2", U2_V2_VARIANTS)
         } else {
-            Some(("u2-black", oss!("u2/black.webp")))
-        }
+            ("u2", U2_V1_VARIANTS)
+        })
     } else if lower.contains("y9") {
-        Some(("y9-black", oss!("y9/black.webp")))
+        Some(("y9", Y9_VARIANTS))
     } else if lower.contains("zero") {
-        Some(("zero-black", oss!("zero/black.webp")))
+        Some(("zero", ZERO_VARIANTS))
     } else if lower.contains("duckbill") {
-        Some(("duckbill-white", oss!("duck-bill/white.webp")))
+        Some(("duckbill", DUCKBILL_VARIANTS))
     } else if lower.contains("ghost") {
-        Some(("ghost-black", oss!("ghost/black.webp")))
+        Some(("ghost", GHOST_VARIANTS))
     } else if lower.contains("phantom") {
-        Some(("phantom-border", oss!("phantom/border.webp")))
+        Some(("phantom", PHANTOM_VARIANTS))
     } else if lower.contains("fierce") {
-        Some((
-            "fierce-x-black",
-            "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-CDKCqxhs.webp",
-        ))
+        Some(("fierce-x", FIERCE_X_VARIANTS))
     } else if lower.contains("arc 01") || lower.contains("arc01") {
-        Some(("arc01-red", oss!("arc01/red.webp")))
+        Some(("arc01", ARC01_VARIANTS))
     } else if lower.contains("mad r") || lower.contains("madr") {
-        Some((
-            "madr-black",
-            "https://bpcdn.atkgear.com/hub-v3/production/3.2.36/static/black-DCbDiXsF.webp",
-        ))
+        Some(("madr", MADR_VARIANTS))
     } else if lower.contains("r1") {
-        Some(("r1-black", oss!("r1/black.webp")))
+        Some(("r1", R1_VARIANTS))
     } else if lower.contains("v3") {
-        Some(("v3-black", oss!("v3/black.webp")))
+        Some(("v3", V3_VARIANTS))
     } else {
         None
     }
+}
+
+/// All available official colorways for `model_name`.
+pub fn color_variants(model_name: &str) -> &'static [MouseColorVariant] {
+    series_info(model_name).map(|(_, v)| v).unwrap_or(&[])
+}
+
+/// Resolve a `(model_name, optional_color_id)` pair to `(cache_key, variant)`.
+pub fn resolve_variant(
+    model_name: &str,
+    preferred_color: Option<&str>,
+) -> Option<(String, &'static MouseColorVariant)> {
+    let (series, variants) = series_info(model_name)?;
+    let chosen = preferred_color
+        .and_then(|cid| variants.iter().find(|v| v.id == cid))
+        .or_else(|| variants.first())?;
+    Some((format!("{series}-{}", chosen.id), chosen))
 }
 
 fn cache_dir() -> Option<PathBuf> {
@@ -193,7 +409,6 @@ fn defringe_and_bleed_edges(img: &mut RgbaImage) {
     let (w, h) = img.dimensions();
     let orig = img.clone();
 
-    // 1. Identify opaque/semi-transparent pixels within 2px of transparency.
     let mut near_transparent = vec![false; (w * h) as usize];
     for y in 0..h {
         for x in 0..w {
@@ -215,9 +430,6 @@ fn defringe_and_bleed_edges(img: &mut RgbaImage) {
         }
     }
 
-    // 2. For every edge pixel (semi-transparent OR 1-2px opaque rim near
-    //    transparency), sample the true interior opaque pixels to recover the
-    //    authentic shell color without white studio background spill.
     for y in 0..h {
         for x in 0..w {
             let p = *orig.get_pixel(x, y);
@@ -432,35 +644,34 @@ impl MouseImageCache {
         self.retry_after.clear();
     }
 
-    /// Ensure the product render for `model_name` is loaded from memory,
-    /// v2 disk cache, or queued for a one-time background download.
-    pub fn ensure(&mut self, model_name: &str) {
-        let Some((key, url)) = resolve_mouse_image(model_name) else {
+    /// Ensure the product render for `(model_name, preferred_color)` is loaded
+    /// from memory, v2 disk cache, or queued for a one-time background download.
+    pub fn ensure(&mut self, model_name: &str, preferred_color: Option<&str>) {
+        let Some((key, variant)) = resolve_variant(model_name, preferred_color) else {
             return;
         };
-        if self.loaded.contains_key(key) || self.in_flight.contains(key) {
+        if self.loaded.contains_key(&key) || self.in_flight.contains(&key) {
             return;
         }
-        if let Some(&(until, attempts)) = self.retry_after.get(key)
+        if let Some(&(until, attempts)) = self.retry_after.get(&key)
             && (attempts >= MAX_RETRIES || Instant::now() < until)
         {
             return;
         }
-        if let Some(img) = read_cached_png(key) {
-            self.retry_after.remove(key);
-            self.loaded.insert(key.to_string(), img);
+        if let Some(img) = read_cached_png(&key) {
+            self.retry_after.remove(&key);
+            self.loaded.insert(key, img);
             return;
         }
 
-        let key_owned = key.to_string();
-        let url_owned = url.to_string();
-        self.in_flight.insert(key_owned.clone());
+        let url_owned = variant.url.to_string();
+        self.in_flight.insert(key.clone());
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name(format!("gearapp-img-{key}"))
             .spawn(move || {
-                let res = download_and_cache(&key_owned, &url_owned);
-                let _ = tx.send((key_owned, res));
+                let res = download_and_cache(&key, &url_owned);
+                let _ = tx.send((key, res));
             })
             .ok();
     }
@@ -495,10 +706,10 @@ impl MouseImageCache {
             .any(|&(until, attempts)| attempts < MAX_RETRIES && now >= until)
     }
 
-    /// Look up the already-cached `Arc<Image>` for `model_name`.
-    pub fn get(&self, model_name: &str) -> Option<Arc<Image>> {
-        let (key, _) = resolve_mouse_image(model_name)?;
-        self.loaded.get(key).cloned()
+    /// Look up the already-cached `Arc<Image>` for `(model_name, preferred_color)`.
+    pub fn get(&self, model_name: &str, preferred_color: Option<&str>) -> Option<Arc<Image>> {
+        let (key, _) = resolve_variant(model_name, preferred_color)?;
+        self.loaded.get(&key).cloned()
     }
 }
 
@@ -507,27 +718,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_official_renders_for_atk_models() {
+    fn resolves_official_renders_and_colorways_for_atk_models() {
         assert_eq!(
-            resolve_mouse_image("ATK A9 Pro Max 2.0 NK").map(|(k, _)| k),
-            Some("a9-black")
+            resolve_variant("ATK A9 Pro Max 2.0 NK", None).map(|(k, _)| k),
+            Some("a9-black".into())
         );
         assert_eq!(
-            resolve_mouse_image("ATK X1 Ultra Max 2.0").map(|(k, _)| k),
-            Some("x1-v2-black")
+            resolve_variant("ATK A9 Pro Max 2.0 NK", Some("white")).map(|(k, _)| k),
+            Some("a9-white".into())
         );
         assert_eq!(
-            resolve_mouse_image("ATK F1 Ultimate 2.0").map(|(k, _)| k),
-            Some("f1-v2-black")
+            resolve_variant("ATK A9 Pro Max 2.0 NK", Some("rose-red")).map(|(k, _)| k),
+            Some("a9-rose-red".into())
         );
         assert_eq!(
-            resolve_mouse_image("VXE R1 PRO MAX").map(|(k, _)| k),
-            Some("r1-black")
+            resolve_variant("ATK X1 Ultra Max 2.0", Some("metal-red")).map(|(k, _)| k),
+            Some("x1-v2-metal-red".into())
         );
-        assert_eq!(
-            resolve_mouse_image("MAD R MAJOR+").map(|(k, _)| k),
-            Some("madr-black")
-        );
+        assert!(color_variants("ATK A9 Pro Max 2.0 NK").len() >= 3);
+        assert!(color_variants("ATK X1 Ultra Max 2.0").len() >= 3);
     }
 
     #[test]

@@ -167,7 +167,8 @@ impl GearCore {
         if core.demo_mode {
             core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
             for dev in &core.demo_devices {
-                core.image_cache.ensure(&display_name(dev));
+                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
+                core.image_cache.ensure(&display_name(dev), col);
             }
         }
 
@@ -209,8 +210,9 @@ impl GearCore {
                     let now = Instant::now();
                     let mut hardware_dpi_events: Vec<(String, usize, u32)> = Vec::new();
                     for dev in &devices {
-                        self.image_cache.ensure(&display_name(dev));
-                        self.image_cache.ensure(&dev.name);
+                        let col = self.settings.mouse_colors.get(&dev.id).map(String::as_str);
+                        self.image_cache.ensure(&display_name(dev), col);
+                        self.image_cache.ensure(&dev.name, col);
                         let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
                         if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
                             let suppressed = self
@@ -368,13 +370,20 @@ impl GearCore {
         }
 
         if self.image_cache.has_due_retry() {
-            let names: Vec<String> = self
+            let pairs: Vec<(String, String, Option<String>)> = self
                 .active_devices()
                 .iter()
-                .flat_map(|d| [display_name(d), d.name.clone()])
+                .map(|d| {
+                    (
+                        display_name(d),
+                        d.name.clone(),
+                        self.settings.mouse_colors.get(&d.id).cloned(),
+                    )
+                })
                 .collect();
-            for name in names {
-                self.image_cache.ensure(&name);
+            for (disp, raw, col) in pairs {
+                self.image_cache.ensure(&disp, col.as_deref());
+                self.image_cache.ensure(&raw, col.as_deref());
             }
         }
         if self.image_cache.drain_completed() {
@@ -578,6 +587,21 @@ impl GearCore {
     fn toggle_run_in_background(&mut self, cx: &mut Context<Self>) {
         self.settings.run_in_background = !self.settings.run_in_background;
         self.save_settings();
+        cx.notify();
+    }
+
+    fn set_mouse_color(
+        &mut self,
+        device_id: String,
+        model_name: String,
+        color_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings
+            .mouse_colors
+            .insert(device_id, color_id.clone());
+        self.save_settings();
+        self.image_cache.ensure(&model_name, Some(&color_id));
         cx.notify();
     }
 
@@ -860,10 +884,11 @@ impl Snapshot {
         let active = core.active_devices();
         let mut mouse_images = HashMap::with_capacity(active.len());
         for dev in active {
+            let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
             if let Some(img) = core
                 .image_cache
-                .get(&display_name(dev))
-                .or_else(|| core.image_cache.get(&dev.name))
+                .get(&display_name(dev), col)
+                .or_else(|| core.image_cache.get(&dev.name, col))
             {
                 mouse_images.insert(dev.id.clone(), img);
             }
@@ -1136,8 +1161,9 @@ impl GearAppView {
             core.scanning = true;
             core.image_cache.reset_failures();
             for dev in &core.real_devices {
-                core.image_cache.ensure(&display_name(dev));
-                core.image_cache.ensure(&dev.name);
+                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
+                core.image_cache.ensure(&display_name(dev), col);
+                core.image_cache.ensure(&dev.name, col);
             }
             core.worker.send(DeviceCommand::RescanAll);
             cx.notify();
@@ -1149,7 +1175,8 @@ impl GearAppView {
             core.demo_mode = true;
             core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
             for dev in &core.demo_devices {
-                core.image_cache.ensure(&display_name(dev));
+                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
+                core.image_cache.ensure(&display_name(dev), col);
             }
             core.refresh_tray_tooltip();
             cx.notify();
@@ -2141,6 +2168,7 @@ impl GearAppView {
             StudioTab::Overview => self.overview_tab(
                 dev,
                 snap.mouse_images.get(&dev.id).cloned(),
+                snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
                 window.viewport_size(),
                 cx,
             ),
@@ -2185,6 +2213,7 @@ impl GearAppView {
         &self,
         dev: &DeviceState,
         image: Option<Arc<gpui::Image>>,
+        selected_color: Option<&str>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2213,6 +2242,74 @@ impl GearAppView {
                 .bg(col.alpha(0.10))
                 .child(label(msg, 12.0, col).font_weight(FontWeight::MEDIUM))
         });
+
+        let disp_name = display_name(dev);
+        let variants = mouse_images::color_variants(&disp_name);
+        let active_color_id = selected_color
+            .filter(|cid| variants.iter().any(|v| v.id == *cid))
+            .or_else(|| variants.first().map(|v| v.id));
+        let color_picker = (variants.len() > 1).then(|| {
+            let dots: Vec<AnyElement> = variants
+                .iter()
+                .enumerate()
+                .map(|(ix, v)| {
+                    let is_active = active_color_id == Some(v.id);
+                    let dev_id = dev.id.clone();
+                    let model_name = disp_name.clone();
+                    let cid = v.id.to_string();
+                    div()
+                        .id(("mouse-color", ix))
+                        .size(px(20.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if is_active { ACCENT } else { Rgba::default() })
+                        .hover(|s| {
+                            s.border_color(if is_active { ACCENT } else { HAIRLINE_STRONG })
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.core.update(cx, |core, cx| {
+                                core.set_mouse_color(
+                                    dev_id.clone(),
+                                    model_name.clone(),
+                                    cid.clone(),
+                                    cx,
+                                );
+                            });
+                        }))
+                        .child(
+                            div()
+                                .size(px(13.0))
+                                .rounded_full()
+                                .bg(rgb(v.swatch))
+                                .border_1()
+                                .border_color(if v.swatch == 0x1e222b {
+                                    HAIRLINE_STRONG
+                                } else {
+                                    rgb(0xffffff).alpha(0.18)
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded_full()
+                .bg(WELL)
+                .border_1()
+                .border_color(HAIRLINE)
+                .children(dots)
+        });
+
         let showcase = div()
             .relative()
             .w(px(280.0))
@@ -2242,6 +2339,17 @@ impl GearAppView {
                 hero,
                 viewport,
             ))
+            .children(color_picker.map(|picker| {
+                if hero_mode {
+                    reveal(
+                        ("ov-color-in", epoch),
+                        Reveal::new(260, 380).offset(0.0, 6.0),
+                        picker,
+                    )
+                } else {
+                    picker.into_any_element()
+                }
+            }))
             .children(battery_chip.map(|chip| {
                 if hero_mode {
                     reveal(
