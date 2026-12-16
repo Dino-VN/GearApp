@@ -9,8 +9,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Image,
-    ObjectFit, Pixels, Rgba, SharedString, Size, SpringAnimation, SpringConfig, Stateful, canvas,
-    div, img, prelude::*, pulsating_between, px, relative, svg,
+    LineCap, LineJoin, ObjectFit, PathBuilder, PathStyle, Pixels, Rgba, SharedString, Size,
+    SpringAnimation, SpringConfig, Stateful, StrokeOptions, canvas, div, img, point, prelude::*,
+    pulsating_between, px, relative, svg,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -440,34 +441,100 @@ pub fn battery_color(level: Option<u8>, charging: bool, online: bool) -> Rgba {
     }
 }
 
-pub fn battery_glyph(level: Option<u8>, charging: bool, online: bool) -> Div {
-    let c = battery_color(level, charging, online);
-    let ratio = level
-        .map(|b| (b as f32 / 100.0).clamp(0.08, 1.0))
-        .unwrap_or(0.0);
-    let frame = if online { TEXT_2 } else { TEXT_DISABLED };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(1.5))
-        .child(
-            div()
-                .w(px(23.0))
-                .h(px(12.0))
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(frame)
-                .p(px(1.5))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(ratio))
-                        .rounded(px(1.5))
-                        .bg(if c == TEXT { TEXT_2 } else { c }),
-                ),
-        )
-        .child(div().w(px(2.0)).h(px(5.0)).rounded_r(px(1.0)).bg(frame))
+/// MagSafe-style 3/4 (270°) luminous battery arc ring rendered behind the mouse.
+/// Leaves a clean 90° open gap at the bottom to cradle the mouse name / readout.
+pub fn magsafe_battery_ring(
+    diameter: f32,
+    stroke: f32,
+    level: Option<u8>,
+    charging: bool,
+    online: bool,
+) -> AnyElement {
+    let pct = if online {
+        level.map(|b| (b as f32 / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let ring_col = if !online {
+        TEXT_DISABLED
+    } else if charging {
+        POSITIVE
+    } else {
+        match level {
+            Some(0..=10) => CRITICAL,
+            Some(11..=24) => WARNING,
+            Some(_) => POSITIVE,
+            None => TEXT_DISABLED,
+        }
+    };
+
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5
+                - stroke * 1.6)
+                .max(8.0);
+
+            // Screen coords: 0° = right, 90° = down.
+            // 135° (bottom-left) clockwise (+angle) by 270° -> 405° (45°, bottom-right),
+            // leaving a symmetrical 90° (1/4 circle) opening at the bottom.
+            let start_deg = 135.0_f32;
+            let total_sweep = 270.0_f32;
+
+            let build_arc = |sweep_deg: f32, width: f32| {
+                let steps = ((sweep_deg / 3.5).ceil() as usize).max(6);
+                let mut pb = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
+                    StrokeOptions {
+                        line_width: width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    },
+                ));
+                for i in 0..=steps {
+                    let ang = (start_deg + sweep_deg * (i as f32 / steps as f32)).to_radians();
+                    let pt = point(px(cx + r * ang.cos()), px(cy + r * ang.sin()));
+                    if i == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                pb.build().ok()
+            };
+
+            // 1. Subtle recessed 3/4 track
+            if let Some(track) = build_arc(total_sweep, stroke) {
+                window.paint_path(track, WHITE.alpha(0.075));
+            }
+
+            // 2. Active luminous MagSafe battery arc
+            if pct > 0.005 {
+                let active_sweep = (total_sweep * pct).max(4.0);
+                // Soft outer MagSafe aura
+                if let Some(aura) = build_arc(active_sweep, stroke * 3.0) {
+                    window.paint_path(aura, ring_col.alpha(0.11));
+                }
+                if let Some(glow) = build_arc(active_sweep, stroke * 1.75) {
+                    window.paint_path(glow, ring_col.alpha(0.22));
+                }
+                // Crisp solid core arc
+                if let Some(core) = build_arc(active_sweep, stroke) {
+                    window.paint_path(core, ring_col.alpha(0.95));
+                }
+                // Subtle bright specular highlight along center of the arc
+                if let Some(hi) = build_arc(active_sweep, (stroke * 0.36).max(1.4)) {
+                    window.paint_path(hi, WHITE.alpha(0.32));
+                }
+            }
+        },
+    )
+    .w(px(diameter))
+    .h(px(diameter))
+    .flex_none()
+    .into_any_element()
 }
 
 /// Logarithmic DPI position in `[0.0, 1.0]`.
@@ -835,7 +902,7 @@ pub fn hero_mouse(
     ))
 }
 
-fn mouse_visual(scale: f32, look: &MouseLook) -> Div {
+pub fn mouse_visual(scale: f32, look: &MouseLook) -> Div {
     if let Some(photo) = &look.image {
         let w = 160.0 * scale;
         let h = 240.0 * scale;

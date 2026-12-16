@@ -25,10 +25,10 @@ use device::{DeviceCommand, DeviceState, demo_devices};
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
-    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels,
-    Point, QuitMode, Render, Rgba, SharedString, Size, SystemNotification, Window, WindowBounds,
-    WindowControlArea, WindowOptions, actions, div, point, prelude::*, pulsating_between, px, rgb,
-    size,
+    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
+    NavigationDirection, Pixels, Point, QuitMode, Render, Rgba, SharedString, Size,
+    SystemNotification, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div,
+    point, prelude::*, pulsating_between, px, rgb, size,
 };
 
 actions!(
@@ -61,16 +61,114 @@ enum Screen {
 enum StudioTab {
     Overview,
     Performance,
+    Buttons,
 }
 
 impl StudioTab {
-    const ALL: [Self; 2] = [Self::Overview, Self::Performance];
+    const ALL: [Self; 3] = [Self::Overview, Self::Performance, Self::Buttons];
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Performance => "Performance",
+            Self::Buttons => "Buttons",
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestButton {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+    Back = 3,
+    Forward = 4,
+}
+
+impl TestButton {
+    const ALL: [Self; 5] = [
+        Self::Left,
+        Self::Right,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+    ];
+
+    fn from_mouse_button(b: MouseButton) -> Option<Self> {
+        match b {
+            MouseButton::Left => Some(Self::Left),
+            MouseButton::Right => Some(Self::Right),
+            MouseButton::Middle => Some(Self::Middle),
+            MouseButton::Navigate(NavigationDirection::Back) => Some(Self::Back),
+            MouseButton::Navigate(NavigationDirection::Forward) => Some(Self::Forward),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left click",
+            Self::Right => "Right click",
+            Self::Middle => "Middle click",
+            Self::Back => "Back (Side 1)",
+            Self::Forward => "Forward (Side 2)",
+        }
+    }
+}
+
+#[derive(Default)]
+struct ButtonTesterState {
+    pressed: [bool; 5],
+    counts: [u32; 5],
+    last_down: [Option<Instant>; 5],
+    min_interval_ms: [Option<u32>; 5],
+    chatter_hits: [u32; 5],
+    scroll_up: u32,
+    scroll_down: u32,
+    last_scroll: Option<(i8, Instant)>,
+    hovered: Option<TestButton>,
+}
+
+impl ButtonTesterState {
+    fn on_down(&mut self, btn: TestButton) {
+        let i = btn as usize;
+        let now = Instant::now();
+        if let Some(prev) = self.last_down[i] {
+            let ms = now.saturating_duration_since(prev).as_millis().min(9999) as u32;
+            self.min_interval_ms[i] = Some(self.min_interval_ms[i].map_or(ms, |m| m.min(ms)));
+            if ms < 80 {
+                self.chatter_hits[i] = self.chatter_hits[i].saturating_add(1);
+            }
+        }
+        self.last_down[i] = Some(now);
+        self.pressed[i] = true;
+        self.counts[i] = self.counts[i].saturating_add(1);
+    }
+
+    fn on_up(&mut self, btn: TestButton) {
+        self.pressed[btn as usize] = false;
+    }
+
+    fn on_scroll(&mut self, dy: f32) {
+        if dy > 0.0 {
+            self.scroll_up = self.scroll_up.saturating_add(1);
+            self.last_scroll = Some((1, Instant::now()));
+        } else if dy < 0.0 {
+            self.scroll_down = self.scroll_down.saturating_add(1);
+            self.last_scroll = Some((-1, Instant::now()));
+        }
+    }
+
+    fn reset(&mut self) {
+        let hovered = self.hovered;
+        *self = Self::default();
+        self.hovered = hovered;
+    }
+
+    fn recent_scroll_dir(&self) -> i8 {
+        self.last_scroll
+            .filter(|(_, at)| at.elapsed() < Duration::from_millis(320))
+            .map(|(d, _)| d)
+            .unwrap_or(0)
     }
 }
 
@@ -1018,6 +1116,7 @@ pub struct GearAppView {
     last_titlebar_click: Option<(Instant, Point<Pixels>)>,
     dpi_edit_text: Option<String>,
     dpi_edit_fresh: bool,
+    btn_test: ButtonTesterState,
 }
 
 impl GearAppView {
@@ -1038,6 +1137,10 @@ impl GearAppView {
                 "performance" => {
                     screen = Screen::Studio;
                     studio_tab = StudioTab::Performance;
+                }
+                "buttons" => {
+                    screen = Screen::Studio;
+                    studio_tab = StudioTab::Buttons;
                 }
                 "settings" => {
                     screen = Screen::Settings;
@@ -1060,6 +1163,7 @@ impl GearAppView {
             last_titlebar_click: None,
             dpi_edit_text: None,
             dpi_edit_fresh: false,
+            btn_test: ButtonTesterState::default(),
         }
     }
 
@@ -1821,11 +1925,10 @@ impl GearAppView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(battery_glyph(dev.battery, dev.charging, dev.online))
+                        .gap(px(5.0))
                         .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 12.0, POSITIVE)))
                         .child(
-                            label(battery_text(dev), 13.0, bat_col).font_weight(FontWeight::MEDIUM),
+                            label(battery_text(dev), 13.0, bat_col).font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
             });
@@ -1864,19 +1967,41 @@ impl GearAppView {
                     .px(px(16.0)),
             );
 
-        let art = div().flex_1().flex().items_center().justify_center().child(hero_mouse(
-            &self.hero_probe,
-            card_hero_key(&dev.id),
-            art_scale,
-            MouseLook {
-                led,
-                lit: led_lit,
-                breathing: led_breathing,
-                image,
-            },
-            hero,
-            viewport,
-        ));
+        let ring_d = (232.0 * art_scale).clamp(168.0, 236.0);
+        let art = div()
+            .relative()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(magsafe_battery_ring(
+                        ring_d,
+                        5.5,
+                        dev.battery,
+                        dev.charging,
+                        dev.online,
+                    )),
+            )
+            .child(hero_mouse(
+                &self.hero_probe,
+                card_hero_key(&dev.id),
+                art_scale,
+                MouseLook {
+                    led,
+                    lit: led_lit,
+                    breathing: led_breathing,
+                    image,
+                },
+                hero,
+                viewport,
+            ));
 
         // Border width is folded into the padding (22 + 1) so the absolute
         // surface layer covers the exact original card footprint.
@@ -2121,7 +2246,7 @@ impl GearAppView {
                 StudioTab::ALL.len(),
                 tab_items,
             )
-            .w(px(216.0))
+            .w(px(300.0))
             .into_any_element(),
         );
 
@@ -2146,11 +2271,10 @@ impl GearAppView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(battery_glyph(dev.battery, dev.charging, dev.online))
+                        .gap(px(5.0))
                         .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 11.5, POSITIVE)))
                         .child(
-                            label(battery_text(dev), 12.5, bat_col).font_weight(FontWeight::MEDIUM),
+                            label(battery_text(dev), 12.5, bat_col).font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
             })
@@ -2173,13 +2297,16 @@ impl GearAppView {
                 cx,
             ),
             StudioTab::Performance => self.performance_tab(dev, cx),
+            StudioTab::Buttons => {
+                self.buttons_tab(dev, snap.mouse_images.get(&dev.id).cloned(), cx)
+            }
         };
 
         // Choreography lives inside each tab (per-card staggered reveals and the
         // hero mouse), so the scroll content itself never slides as one block.
-        // Overview uses safe centering (`my_auto`): centered when it fits,
+        // Overview & Buttons use safe centering (`my_auto`): centered when it fits,
         // top-aligned (never clipped above) when the window is short.
-        let is_overview = self.studio_tab == StudioTab::Overview;
+        let is_overview = matches!(self.studio_tab, StudioTab::Overview | StudioTab::Buttons);
         div()
             .flex_1()
             .min_h(px(0.0))
@@ -2310,35 +2437,102 @@ impl GearAppView {
                 .children(dots)
         });
 
+        let bat_col = battery_color(dev.battery, dev.charging, dev.online);
+        let ring_caption = div()
+            .mt(px(-22.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.0))
+            .child(
+                label(disp_name.clone(), 13.5, TEXT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 11.5, POSITIVE)))
+                    .child(
+                        label(
+                            if !dev.online {
+                                "Sleeping".to_string()
+                            } else if dev.charging {
+                                format!("Charging · {}", battery_text(dev))
+                            } else {
+                                format!("{} · {}", battery_text(dev), link_label(dev))
+                            },
+                            11.5,
+                            if dev.online { bat_col } else { TEXT_3 },
+                        )
+                        .font_weight(FontWeight::MEDIUM),
+                    ),
+            );
+
         let showcase = div()
             .relative()
-            .w(px(280.0))
+            .w(px(284.0))
             .flex_none()
             .p(px(21.0))
             .flex()
             .flex_col()
             .justify_center()
             .items_center()
-            .gap(px(14.0))
+            .gap(px(12.0))
             .child(if hero_mode {
                 // Settles softly (inset 10 → 0, fade) around the arriving mouse.
                 settle_surface(("ov-surface", epoch), 40, 480, 10.0, panel())
             } else {
                 panel().absolute().inset_0().into_any_element()
             })
-            .child(hero_mouse(
-                &self.hero_probe,
-                SHOWCASE_HERO_KEY,
-                1.16,
-                MouseLook {
-                    led,
-                    lit: led_lit,
-                    breathing: led_breathing,
-                    image,
-                },
-                hero,
-                viewport,
-            ))
+            .child(
+                div()
+                    .relative()
+                    .w(px(244.0))
+                    .h(px(286.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(magsafe_battery_ring(
+                                242.0,
+                                6.0,
+                                dev.battery,
+                                dev.charging,
+                                dev.online,
+                            )),
+                    )
+                    .child(hero_mouse(
+                        &self.hero_probe,
+                        SHOWCASE_HERO_KEY,
+                        1.08,
+                        MouseLook {
+                            led,
+                            lit: led_lit,
+                            breathing: led_breathing,
+                            image,
+                        },
+                        hero,
+                        viewport,
+                    )),
+            )
+            .child(if hero_mode {
+                reveal(
+                    ("ov-name-in", epoch),
+                    Reveal::new(220, 380).offset(0.0, 6.0),
+                    ring_caption,
+                )
+            } else {
+                ring_caption.into_any_element()
+            })
             .children(color_picker.map(|picker| {
                 if hero_mode {
                     reveal(
@@ -3281,6 +3475,363 @@ impl GearAppView {
                             )),
                     ),
             )
+            .into_any_element()
+    }
+
+    // ── Buttons Tab: Interactive Button Hotspot Map & Live Switch/Chatter Tester ──
+
+    fn buttons_tab(
+        &self,
+        dev: &DeviceState,
+        image: Option<Arc<gpui::Image>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = &dev.settings;
+        let led = stage_led(dev);
+        let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
+        let led_breathing = s.dpi_led_mode == 2;
+        let epoch = self.nav_epoch;
+        let dir = self.nav_dir;
+
+        let scroll_dir = self.btn_test.recent_scroll_dir();
+        let active_caption = self
+            .btn_test
+            .pressed
+            .iter()
+            .enumerate()
+            .find_map(|(i, &p)| p.then_some(TestButton::ALL[i].label()))
+            .or_else(|| self.btn_test.hovered.map(TestButton::label))
+            .or_else(|| match scroll_dir {
+                1 => Some("Scroll up"),
+                -1 => Some("Scroll down"),
+                _ => None,
+            })
+            .unwrap_or("Hover or click any mouse button");
+
+        // Helper for interactive button hotspot zones overlaid cleanly on top of the mouse render
+        // (`mouse_visual(1.16)` = 185.6 x 278.4 px).
+        let hotspot = |btn: TestButton,
+                       left: f32,
+                       top: f32,
+                       w: f32,
+                       h: f32,
+                       radius: f32| {
+            let pressed = self.btn_test.pressed[btn as usize];
+            let hovered = self.btn_test.hovered == Some(btn);
+            let lit = pressed || hovered;
+            div()
+                .id(("mouse-zone", btn as usize))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(radius))
+                .cursor_pointer()
+                .bg(if pressed {
+                    ACCENT.alpha(0.36)
+                } else if hovered {
+                    ACCENT.alpha(0.18)
+                } else {
+                    Rgba::default()
+                })
+                .border_1()
+                .border_color(if pressed {
+                    ACCENT
+                } else if hovered {
+                    ACCENT.alpha(0.75)
+                } else {
+                    HAIRLINE
+                })
+                .when(lit, |d| {
+                    d.shadow(vec![
+                        gpui::BoxShadow::new(px(0.0), px(0.0), ACCENT.alpha(0.35).into())
+                            .blur_radius(px(12.0)),
+                    ])
+                })
+                .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                    if *is_over {
+                        this.btn_test.hovered = Some(btn);
+                    } else if this.btn_test.hovered == Some(btn) {
+                        this.btn_test.hovered = None;
+                    }
+                    cx.notify();
+                }))
+        };
+
+        let left_showcase = panel()
+            .w(px(284.0))
+            .flex_none()
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .relative()
+                    .w(px(186.0))
+                    .h(px(278.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(mouse_visual(
+                        1.16,
+                        &MouseLook {
+                            led,
+                            lit: led_lit,
+                            breathing: led_breathing,
+                            image,
+                        },
+                    ))
+                    // Left click (LMB)
+                    .child(hotspot(TestButton::Left, 24.0, 12.0, 58.0, 96.0, 14.0))
+                    // Right click (RMB)
+                    .child(hotspot(TestButton::Right, 104.0, 12.0, 58.0, 96.0, 14.0))
+                    // Middle / Scroll wheel
+                    .child(hotspot(TestButton::Middle, 84.0, 32.0, 18.0, 48.0, 9.0))
+                    // Side Forward (upper thumb button)
+                    .child(hotspot(TestButton::Forward, 10.0, 94.0, 14.0, 34.0, 6.0))
+                    // Side Back (lower thumb button)
+                    .child(hotspot(TestButton::Back, 10.0, 134.0, 14.0, 34.0, 6.0)),
+            )
+            .child(
+                div()
+                    .px(px(12.0))
+                    .py(px(5.0))
+                    .rounded_full()
+                    .bg(WELL)
+                    .border_1()
+                    .border_color(HAIRLINE)
+                    .child(label(active_caption, 12.0, TEXT_2).font_weight(FontWeight::MEDIUM)),
+            );
+
+        // Right side: Live click & scroll pad + switch telemetry & chatter detector.
+        let total_clicks: u32 = self.btn_test.counts.iter().sum();
+        let total_chatter: u32 = self.btn_test.chatter_hits.iter().sum();
+
+        let test_pad = div()
+            .id("button-test-pad")
+            .w_full()
+            .h(px(92.0))
+            .rounded(px(10.0))
+            .bg(WELL)
+            .border_1()
+            .border_color(if self.btn_test.pressed.iter().any(|&p| p) || scroll_dir != 0 {
+                ACCENT.alpha(0.85)
+            } else {
+                HAIRLINE_STRONG
+            })
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                let delta = ev.delta.pixel_delta(px(20.0));
+                this.btn_test.on_scroll(f32::from(delta.y));
+                cx.notify();
+            }))
+            .child(
+                label("Click or scroll here to test every switch", 13.0, TEXT)
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child(label(
+                if total_clicks == 0 {
+                    "Tests LMB, RMB, Middle, Side Back/Forward, Scroll & <80ms chatter".to_string()
+                } else if total_chatter > 0 {
+                    format!(
+                        "{} clicks recorded · {} double-click chatter hit(s) (<80 ms)",
+                        total_clicks, total_chatter
+                    )
+                } else {
+                    format!("{} clicks recorded · Switches clean (0 chatter)", total_clicks)
+                },
+                11.5,
+                if total_chatter > 0 { WARNING } else { TEXT_3 },
+            ));
+
+        let rows: Vec<AnyElement> = TestButton::ALL
+            .into_iter()
+            .map(|btn| {
+                let i = btn as usize;
+                let pressed = self.btn_test.pressed[i];
+                let hovered = self.btn_test.hovered == Some(btn);
+                let count = self.btn_test.counts[i];
+                let min_ms = self.btn_test.min_interval_ms[i];
+                let chatter = self.btn_test.chatter_hits[i];
+
+                div()
+                    .w_full()
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(if pressed {
+                        SELECTED_PILL
+                    } else if hovered {
+                        HOVER
+                    } else {
+                        WELL
+                    })
+                    .border_1()
+                    .border_color(if pressed { ACCENT.alpha(0.75) } else { HAIRLINE })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .bg(if pressed {
+                                        ACCENT
+                                    } else if chatter > 0 {
+                                        WARNING
+                                    } else if count > 0 {
+                                        POSITIVE
+                                    } else {
+                                        TEXT_DISABLED
+                                    }),
+                            )
+                            .child(
+                                label(btn.label(), 12.5, TEXT).font_weight(FontWeight::MEDIUM),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(label(
+                                min_ms.map_or("—".into(), |ms| format!("min {ms} ms")),
+                                11.5,
+                                if chatter > 0 { WARNING } else { TEXT_3 },
+                            ))
+                            .child(
+                                label(format!("{count}"), 12.5, if count > 0 { TEXT } else { TEXT_3 })
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let scroll_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(if scroll_dir > 0 { SELECTED_PILL } else { WELL })
+                    .border_1()
+                    .border_color(if scroll_dir > 0 { ACCENT.alpha(0.75) } else { HAIRLINE })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label("Scroll up", 12.0, TEXT_2).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        label(format!("{}", self.btn_test.scroll_up), 12.5, TEXT)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(if scroll_dir < 0 { SELECTED_PILL } else { WELL })
+                    .border_1()
+                    .border_color(if scroll_dir < 0 { ACCENT.alpha(0.75) } else { HAIRLINE })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label("Scroll down", 12.0, TEXT_2).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        label(format!("{}", self.btn_test.scroll_down), 12.5, TEXT)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            );
+
+        let right_panel = panel()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_heading("Button & switch tester"))
+                    .child(
+                        button("btn-test-reset", "Reset", ButtonKind::Ghost)
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.btn_test.reset();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(test_pad)
+            .child(div().w_full().flex().flex_col().gap(px(6.0)).children(rows))
+            .child(scroll_row);
+
+        let mut container = div()
+            .w_full()
+            .flex()
+            .items_stretch()
+            .gap(px(16.0))
+            .on_any_mouse_down(cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                if let Some(btn) = TestButton::from_mouse_button(ev.button) {
+                    this.btn_test.on_down(btn);
+                    cx.notify();
+                }
+            }));
+
+        for (mb, tb) in [
+            (MouseButton::Left, TestButton::Left),
+            (MouseButton::Right, TestButton::Right),
+            (MouseButton::Middle, TestButton::Middle),
+            (MouseButton::Navigate(NavigationDirection::Back), TestButton::Back),
+            (MouseButton::Navigate(NavigationDirection::Forward), TestButton::Forward),
+        ] {
+            container = container
+                .on_mouse_up(
+                    mb,
+                    cx.listener(move |this, _, _, cx| {
+                        this.btn_test.on_up(tb);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    mb,
+                    cx.listener(move |this, _, _, cx| {
+                        this.btn_test.on_up(tb);
+                        cx.notify();
+                    }),
+                );
+        }
+
+        container
+            .child(reveal(("btn-left-in", epoch), Reveal::nav(dir, 0), left_showcase))
+            .child(reveal(("btn-right-in", epoch), Reveal::nav(dir, 45), right_panel))
             .into_any_element()
     }
 
