@@ -1,6 +1,6 @@
 [package]
 name = "gearapp"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 description = "GearApp — Cross-platform native HID control center for ATK gaming mice"
 license = "MIT"
