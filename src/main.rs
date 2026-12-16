@@ -72,7 +72,10 @@ impl StudioTab {
 }
 
 enum UpdaterMsg {
-    CheckFinished(Result<Option<ReleaseInfo>, String>),
+    CheckFinished {
+        result: Result<Option<ReleaseInfo>, String>,
+        manual: bool,
+    },
     InstallFinished(Result<String, String>),
 }
 
@@ -93,6 +96,9 @@ pub struct GearCore {
     update_status: UpdateStatus,
     updater_tx: Sender<UpdaterMsg>,
     updater_rx: Receiver<UpdaterMsg>,
+    last_update_check: Instant,
+    notified_update_version: Option<String>,
+    auto_install_attempted_version: Option<String>,
     last_battery_alert: HashMap<String, u8>,
     last_charging_state: HashMap<String, (bool, Option<u8>)>,
     last_known_dpi: HashMap<String, (usize, u32)>,
@@ -141,6 +147,9 @@ impl GearCore {
             update_status: UpdateStatus::Idle,
             updater_tx,
             updater_rx,
+            last_update_check: Instant::now(),
+            notified_update_version: None,
+            auto_install_attempted_version: None,
             last_battery_alert: HashMap::new(),
             last_charging_state: HashMap::new(),
             last_known_dpi: HashMap::new(),
@@ -155,7 +164,7 @@ impl GearCore {
         }
 
         if auto_check {
-            core.trigger_update_check(cx);
+            core.trigger_update_check(false, cx);
         }
 
         cx.spawn(async move |this, cx| {
@@ -265,23 +274,55 @@ impl GearCore {
         while let Ok(msg) = self.updater_rx.try_recv() {
             changed = true;
             match msg {
-                UpdaterMsg::CheckFinished(Ok(Some(release))) => {
+                UpdaterMsg::CheckFinished {
+                    result: Ok(Some(release)),
+                    manual,
+                } => {
                     let ver = release.version.clone();
-                    self.update_status = UpdateStatus::Available(release);
-                    cx.show_system_notification(SystemNotification {
-                        tag: "gearapp-update".into(),
-                        title: format!("GearApp v{ver} available").into(),
-                        body: "Open Settings to download and install the update.".into(),
-                        actions: Vec::new(),
-                    });
+                    let can_auto_install = self.settings.auto_check_updates
+                        && self.settings.auto_install_updates
+                        && release.asset_download_url.is_some()
+                        && self.auto_install_attempted_version.as_deref() != Some(ver.as_str());
+
+                    if can_auto_install {
+                        self.auto_install_attempted_version = Some(ver.clone());
+                        let relaunch_in_background = cx.windows().is_empty();
+                        cx.show_system_notification(SystemNotification {
+                            tag: "gearapp-update".into(),
+                            title: format!("Updating GearApp to v{ver}").into(),
+                            body: "Downloading and installing automatically…".into(),
+                            actions: Vec::new(),
+                        });
+                        self.trigger_update_install(release, relaunch_in_background, cx);
+                    } else {
+                        self.update_status = UpdateStatus::Available(release);
+                        if manual || self.notified_update_version.as_deref() != Some(ver.as_str()) {
+                            self.notified_update_version = Some(ver.clone());
+                            cx.show_system_notification(SystemNotification {
+                                tag: "gearapp-update".into(),
+                                title: format!("GearApp v{ver} available").into(),
+                                body: "Open Settings to download and install the update.".into(),
+                                actions: Vec::new(),
+                            });
+                        }
+                    }
                 }
-                UpdaterMsg::CheckFinished(Ok(None)) => {
+                UpdaterMsg::CheckFinished {
+                    result: Ok(None), ..
+                } => {
                     self.update_status = UpdateStatus::UpToDate {
                         checked_version: CURRENT_VERSION.to_string(),
                     };
                 }
-                UpdaterMsg::CheckFinished(Err(err)) => {
-                    self.update_status = UpdateStatus::Error(err);
+                UpdaterMsg::CheckFinished {
+                    result: Err(err),
+                    manual,
+                } => {
+                    if manual {
+                        self.update_status = UpdateStatus::Error(err);
+                    } else if matches!(self.update_status, UpdateStatus::Checking) {
+                        self.update_status = UpdateStatus::Idle;
+                    }
                 }
                 UpdaterMsg::InstallFinished(Ok(version)) => {
                     self.update_status = UpdateStatus::InstalledRestarting {
@@ -299,6 +340,20 @@ impl GearCore {
                     self.status_banner = Some((err.clone(), true));
                     self.update_status = UpdateStatus::Error(err);
                 }
+            }
+        }
+
+        if self.settings.auto_check_updates
+            && !matches!(
+                self.update_status,
+                UpdateStatus::Checking
+                    | UpdateStatus::Downloading { .. }
+                    | UpdateStatus::InstalledRestarting { .. }
+            )
+        {
+            let interval_hours = u64::from(self.settings.update_check_interval_hours.clamp(1, 168));
+            if self.last_update_check.elapsed() >= Duration::from_secs(interval_hours * 3600) {
+                self.trigger_update_check(false, cx);
             }
         }
 
@@ -502,12 +557,16 @@ impl GearCore {
         cx.notify();
     }
 
-    fn trigger_update_check(&mut self, cx: &mut Context<Self>) {
+    fn trigger_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if matches!(
             self.update_status,
             UpdateStatus::Checking | UpdateStatus::Downloading { .. }
         ) {
             return;
+        }
+        self.last_update_check = Instant::now();
+        if manual {
+            self.auto_install_attempted_version = None;
         }
         self.update_status = UpdateStatus::Checking;
         let tx = self.updater_tx.clone();
@@ -515,13 +574,21 @@ impl GearCore {
             .name("gearapp-updater-check".into())
             .spawn(move || {
                 let res = updater::check_latest_release();
-                let _ = tx.send(UpdaterMsg::CheckFinished(res));
+                let _ = tx.send(UpdaterMsg::CheckFinished {
+                    result: res,
+                    manual,
+                });
             })
             .ok();
         cx.notify();
     }
 
-    fn trigger_update_install(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
+    fn trigger_update_install(
+        &mut self,
+        release: ReleaseInfo,
+        relaunch_in_background: bool,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(self.update_status, UpdateStatus::Downloading { .. }) {
             return;
         }
@@ -533,7 +600,8 @@ impl GearCore {
         std::thread::Builder::new()
             .name("gearapp-updater-install".into())
             .spawn(move || {
-                let res = updater::download_and_install(&release).map(|()| ver);
+                let res =
+                    updater::download_and_install(&release, relaunch_in_background).map(|()| ver);
                 let _ = tx.send(UpdaterMsg::InstallFinished(res));
             })
             .ok();
@@ -1432,7 +1500,7 @@ impl GearAppView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let r = rel_install.clone();
                                         this.core.update(cx, |core, cx| {
-                                            core.trigger_update_install(r, cx);
+                                            core.trigger_update_install(r, false, cx);
                                         });
                                     })),
                                 )
@@ -3169,7 +3237,7 @@ impl GearAppView {
                                                 move |this, _, _, cx| {
                                                     let r = rel.clone();
                                                     this.core.update(cx, |core, cx| {
-                                                        core.trigger_update_install(r, cx);
+                                                        core.trigger_update_install(r, false, cx);
                                                     });
                                                 },
                                             )),
@@ -3183,7 +3251,7 @@ impl GearAppView {
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.core.update(cx, |core, cx| {
-                                                core.trigger_update_check(cx)
+                                                core.trigger_update_check(true, cx)
                                             });
                                         })),
                                     ),
@@ -3193,8 +3261,8 @@ impl GearAppView {
                     .child(
                         toggle_row(
                             "set-auto-check",
-                            "Check automatically on launch",
-                            None,
+                            "Check for updates automatically",
+                            Some("On launch and on a background schedule".into()),
                             s.auto_check_updates,
                             true,
                         )
@@ -3202,10 +3270,110 @@ impl GearAppView {
                             this.core.update(cx, |core, cx| {
                                 core.settings.auto_check_updates =
                                     !core.settings.auto_check_updates;
+                                core.last_update_check = Instant::now();
                                 core.save_settings();
                                 cx.notify();
                             });
                         })),
+                    )
+                    .child(divider())
+                    .child({
+                        let intervals = [1u32, 6, 24];
+                        let active_idx = intervals
+                            .iter()
+                            .position(|&h| h == s.update_check_interval_hours)
+                            .or(Some(1));
+                        let enabled = s.auto_check_updates;
+                        let seg_items: Vec<AnyElement> = intervals
+                            .into_iter()
+                            .map(|hrs| {
+                                let active = s.update_check_interval_hours == hrs;
+                                segment(
+                                    ("set-update-interval", hrs as usize),
+                                    format!("{hrs}h"),
+                                    active,
+                                    enabled,
+                                )
+                                .when(enabled, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.core.update(cx, |core, cx| {
+                                            core.settings.update_check_interval_hours = hrs;
+                                            core.save_settings();
+                                            cx.notify();
+                                        });
+                                    }))
+                                })
+                                .into_any_element()
+                            })
+                            .collect();
+                        div()
+                            .px(px(16.0))
+                            .py(px(10.5))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(18.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        label(
+                                            "Check interval",
+                                            13.0,
+                                            if enabled { TEXT } else { TEXT_DISABLED },
+                                        )
+                                        .font_weight(FontWeight::MEDIUM),
+                                    )
+                                    .child(label(
+                                        if enabled {
+                                            "How often GearApp checks GitHub Releases"
+                                        } else {
+                                            "Enable automatic checks first"
+                                        },
+                                        12.0,
+                                        if enabled { TEXT_3 } else { TEXT_DISABLED },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w(px(168.0))
+                                    .flex_none()
+                                    .child(segmented_spring(
+                                        "set-update-interval-pill",
+                                        if enabled { active_idx } else { None },
+                                        intervals.len(),
+                                        seg_items,
+                                    )),
+                            )
+                    })
+                    .child(divider())
+                    .child(
+                        toggle_row(
+                            "set-auto-install",
+                            "Install updates automatically",
+                            Some(
+                                if s.auto_check_updates {
+                                    "Download, install, and restart automatically when found"
+                                } else {
+                                    "Enable automatic checks first"
+                                }
+                                .into(),
+                            ),
+                            s.auto_check_updates && s.auto_install_updates,
+                            s.auto_check_updates,
+                        )
+                        .when(s.auto_check_updates, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| {
+                                this.core.update(cx, |core, cx| {
+                                    core.settings.auto_install_updates =
+                                        !core.settings.auto_install_updates;
+                                    core.save_settings();
+                                    cx.notify();
+                                });
+                            }))
+                        }),
                     ),
             );
 

@@ -185,9 +185,12 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     }))
 }
 
-/// Download the release archive, extract the binary, replace the running executable,
-/// and spawn the updated GearApp process.
-pub fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
+/// Download the release archive, extract the binary (or full macOS `.app` bundle),
+/// replace the running installation, and spawn the updated GearApp process.
+pub fn download_and_install(
+    release: &ReleaseInfo,
+    relaunch_in_background: bool,
+) -> Result<(), String> {
     let download_url = release
         .asset_download_url
         .as_deref()
@@ -250,7 +253,12 @@ pub fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
 
     // Relaunch the newly installed executable (`--relaunch` waits briefly for this
     // process to release the single-instance lock cleanly).
-    let _ = Command::new(&current_exe).arg("--relaunch").spawn();
+    let mut cmd = Command::new(&current_exe);
+    cmd.arg("--relaunch");
+    if relaunch_in_background {
+        cmd.arg("--background");
+    }
+    let _ = cmd.spawn();
     let _ = fs::remove_dir_all(&staging_dir);
     Ok(())
 }

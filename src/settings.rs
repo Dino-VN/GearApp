@@ -14,8 +14,12 @@ pub struct AppSettings {
     pub run_in_background: bool,
     /// When launched at boot (`--background`), start hidden in the tray without opening a window.
     pub start_minimized: bool,
-    /// Automatically check GitHub Releases for newer GearApp versions on startup.
+    /// Automatically check GitHub Releases on startup and periodically in the background.
     pub auto_check_updates: bool,
+    /// Periodic update check interval in hours (1, 6, or 24).
+    pub update_check_interval_hours: u32,
+    /// Automatically download, install, and restart when a newer release is found.
+    pub auto_install_updates: bool,
     /// Send native notifications at 20%, 15%, 10%, 1% battery.
     pub low_battery_alert: bool,
     /// Send native notifications on charging / fully charged / unplugged transitions.
@@ -31,6 +35,8 @@ impl Default for AppSettings {
             run_in_background: true,
             start_minimized: true,
             auto_check_updates: true,
+            update_check_interval_hours: 6,
+            auto_install_updates: true,
             low_battery_alert: true,
             charging_alert: true,
             dpi_change_alert: true,
