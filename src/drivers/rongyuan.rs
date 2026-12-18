@@ -352,7 +352,7 @@ fn fallback_spec_for_vid_pid(
 ) -> KeyboardModelSpec {
     let lower = product_name.to_ascii_lowercase();
     let is_fun60 = lower.contains("fun60")
-        || matches!((vid, pid), (0x3151, 0x502C | 0x502D | 0x502E) | (0x39AB, 0x9016));
+        || matches!((vid, pid), (0x3151, 0x502C..=0x502E) | (0x39AB, 0x9016));
     let is_ry5088 = has_e6_feature_list
         || is_fun60
         || matches!(vid, 0x38EE | 0x39AB)
@@ -363,7 +363,11 @@ fn fallback_spec_for_vid_pid(
             layout: KeyboardLayoutKind::Layout60,
             proto: KeyboardProtocol::Ry5088,
             max_wired_hz: 8000,
-            max_dongle_hz: if is_8k_dongle_vid_pid(vid, pid) { 8000 } else { 1000 },
+            max_dongle_hz: if is_8k_dongle_vid_pid(vid, pid) {
+                8000
+            } else {
+                1000
+            },
             max_travel_um10: 340,
             has_side_led: false,
         }
@@ -373,7 +377,11 @@ fn fallback_spec_for_vid_pid(
             layout: KeyboardLayoutKind::Layout75,
             proto: KeyboardProtocol::Ry5088,
             max_wired_hz: 8000,
-            max_dongle_hz: if is_8k_dongle_vid_pid(vid, pid) { 8000 } else { 1000 },
+            max_dongle_hz: if is_8k_dongle_vid_pid(vid, pid) {
+                8000
+            } else {
+                1000
+            },
             max_travel_um10: 340,
             has_side_led: false,
         }
@@ -831,7 +839,7 @@ impl RongYuanTransport {
             return Err("Empty HID feature report".into());
         }
         let mut out = [0u8; PAYLOAD_LEN];
-        if n >= PAYLOAD_LEN + 1 {
+        if n > PAYLOAD_LEN {
             out.copy_from_slice(&buf[1..=PAYLOAD_LEN]);
         } else {
             // Some macOS/Windows drivers omit leading report ID 0x00 when len == 64.
@@ -862,8 +870,7 @@ impl RongYuanTransport {
             }
             if st.can_send {
                 if !self.dongle_selected {
-                    let sel =
-                        encode_packet(&[DONGLE_SELECT, DONGLE_TARGET_KB], ChecksumMode::None);
+                    let sel = encode_packet(&[DONGLE_SELECT, DONGLE_TARGET_KB], ChecksumMode::None);
                     self.send_feature_raw(&sel)?;
                     thread::sleep(Duration::from_millis(10));
                     self.dongle_selected = true;
@@ -958,7 +965,9 @@ impl RongYuanKeyboardDriver {
         let proto = self.kb().proto;
         match proto {
             KeyboardProtocol::Ry5088 => {
-                if let Ok(r) = self.transport.query_cmd(&[CMD_GET_DEVICE_ID], ChecksumMode::Bit7)
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_GET_DEVICE_ID], ChecksumMode::Bit7)
                     && r[0] == CMD_GET_DEVICE_ID
                 {
                     let usb_v = u16::from_le_bytes([r[7], r[8]]);
@@ -966,7 +975,9 @@ impl RongYuanKeyboardDriver {
                         self.usb_fw_u16 = usb_v;
                     }
                 }
-                if let Ok(r) = self.transport.query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
                     && r[0] == CMD_GET_RF_VER
                 {
                     self.rf_fw_u16 = u16::from_le_bytes([r[1], r[2]]);
@@ -1021,7 +1032,9 @@ impl RongYuanKeyboardDriver {
                             self.usb_fw_u16 = v;
                         }
                     }
-                    if let Ok(r) = self.transport.query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
+                    if let Ok(r) = self
+                        .transport
+                        .query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
                         && r[0] == CMD_GET_RF_VER
                     {
                         let v = u16::from_le_bytes([r[1], r[2]]);
@@ -1029,7 +1042,9 @@ impl RongYuanKeyboardDriver {
                             self.rf_fw_u16 = v;
                         }
                     }
-                } else if let Ok(r) = self.transport.query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
+                } else if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_GET_RF_VER], ChecksumMode::Bit7)
                     && r[0] == CMD_GET_RF_VER
                 {
                     let v = u16::from_le_bytes([r[1], r[2]]);
@@ -1065,7 +1080,9 @@ impl RongYuanKeyboardDriver {
 
         if self.state.online
             && self.kb().proto == KeyboardProtocol::Ry5088
-            && let Ok(r) = self.transport.query_cmd(&[CMD_RY_GET_BATTERY], ChecksumMode::Bit7)
+            && let Ok(r) = self
+                .transport
+                .query_cmd(&[CMD_RY_GET_BATTERY], ChecksumMode::Bit7)
             && r[0] == CMD_RY_GET_BATTERY
             && r[1] <= 100
         {
@@ -1100,7 +1117,12 @@ impl RongYuanKeyboardDriver {
         Ok(())
     }
 
-    fn write_magnetism_bulk(&mut self, sub_cmd: u8, data: &[u8], commit: bool) -> Result<(), String> {
+    fn write_magnetism_bulk(
+        &mut self,
+        sub_cmd: u8,
+        data: &[u8],
+        commit: bool,
+    ) -> Result<(), String> {
         let chunks: Vec<&[u8]> = data.chunks(56).collect();
         let total = chunks.len();
         for (idx, chunk) in chunks.into_iter().enumerate() {
@@ -1179,14 +1201,12 @@ impl RongYuanKeyboardDriver {
         let mut ok = true;
         for page in 0u8..8 {
             let res = match proto {
-                KeyboardProtocol::Ry5088 => self.transport.query_cmd(
-                    &[CMD_GET_FN, sys, 0, 0xFF, page],
-                    ChecksumMode::Bit7,
-                ),
-                KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge => self.transport.query_cmd(
-                    &[CMD_GET_FN, 0, page],
-                    ChecksumMode::Bit7,
-                ),
+                KeyboardProtocol::Ry5088 => self
+                    .transport
+                    .query_cmd(&[CMD_GET_FN, sys, 0, 0xFF, page], ChecksumMode::Bit7),
+                KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge => self
+                    .transport
+                    .query_cmd(&[CMD_GET_FN, 0, page], ChecksumMode::Bit7),
             };
             match res {
                 Ok(r) => fn_raw.extend_from_slice(&r),
@@ -1198,10 +1218,7 @@ impl RongYuanKeyboardDriver {
         }
         if ok && fn_raw.len() >= 512 && fn_raw.iter().any(|&b| b != 0) {
             let kb = self.kb_mut();
-            for i in 0..128 {
-                let off = i * 4;
-                kb.fn_keymap[i] = [fn_raw[off], fn_raw[off + 1], fn_raw[off + 2], fn_raw[off + 3]];
-            }
+            kb.fn_keymap[..128].copy_from_slice(&fn_raw.as_chunks::<4>().0[..128]);
         }
         Ok(())
     }
@@ -1267,10 +1284,12 @@ impl RongYuanKeyboardDriver {
                     &[CMD_RY_GET_KEYMAP, profile, 0xFF, page, 0],
                     ChecksumMode::Bit7,
                 ),
-                KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge => self.transport.query_cmd(
-                    &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4), page],
-                    ChecksumMode::Bit7,
-                ),
+                KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge => {
+                    self.transport.query_cmd(
+                        &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4), page],
+                        ChecksumMode::Bit7,
+                    )
+                }
             };
             match res {
                 Ok(r) => keymap_raw.extend_from_slice(&r),
@@ -1420,7 +1439,8 @@ impl RongYuanKeyboardDriver {
                                 }
                                 _ => kb.keys[i].dks_travel_um10,
                             };
-                            kb.keys[i].dks_travel_um10 = um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
+                            kb.keys[i].dks_travel_um10 =
+                                um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
                         }
                     }
                     if let Ok(trig) = self.read_magnetism_pages(MAG_DKS_TRIGGERS_GET, 8)
@@ -1428,18 +1448,12 @@ impl RongYuanKeyboardDriver {
                     {
                         let kb = self.kb_mut();
                         for i in 0..128 {
-                            kb.keys[i].dks_triggers = [
-                                trig[i],
-                                trig[128 + i],
-                                trig[256 + i],
-                                trig[384 + i],
-                            ];
+                            kb.keys[i].dks_triggers =
+                                [trig[i], trig[128 + i], trig[256 + i], trig[384 + i]];
                         }
                     }
                 }
-                if has_mt
-                    && let Ok(mt_b) = self.read_magnetism_pages(MAG_MT_TIME, travel_pages)
-                {
+                if has_mt && let Ok(mt_b) = self.read_magnetism_pages(MAG_MT_TIME, travel_pages) {
                     let kb = self.kb_mut();
                     for i in 0..128 {
                         let ms = match proto {
@@ -1503,12 +1517,18 @@ impl RongYuanKeyboardDriver {
         // Profile
         match proto {
             KeyboardProtocol::Ry5088 => {
-                if let Ok(r) = self.transport.query_cmd(&[CMD_RY_GET_PROFILE], ChecksumMode::Bit7) {
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_RY_GET_PROFILE], ChecksumMode::Bit7)
+                {
                     self.kb_mut().profile_index = r[1].min(3);
                 }
             }
             KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge => {
-                if let Ok(r) = self.transport.query_cmd(&[CMD_YC_GET_PROFILE], ChecksumMode::Bit7) {
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_YC_GET_PROFILE], ChecksumMode::Bit7)
+                {
                     self.kb_mut().profile_index = (r[1] / 4).min(3);
                 }
             }
@@ -1517,7 +1537,10 @@ impl RongYuanKeyboardDriver {
         // Polling rate
         match proto {
             KeyboardProtocol::Ry5088 => {
-                if let Ok(r) = self.transport.query_cmd(&[CMD_RY_GET_POLLING], ChecksumMode::Bit7) {
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_RY_GET_POLLING], ChecksumMode::Bit7)
+                {
                     self.kb_mut().polling_rate_hz = decode_polling_rate(proto, r[2]);
                 }
             }
@@ -1534,7 +1557,9 @@ impl RongYuanKeyboardDriver {
         }
 
         // RGB backlight
-        if let Ok(r) = self.transport.query_cmd(&[CMD_GET_LEDPARAM], ChecksumMode::Bit7)
+        if let Ok(r) = self
+            .transport
+            .query_cmd(&[CMD_GET_LEDPARAM], ChecksumMode::Bit7)
             && r[0] == CMD_GET_LEDPARAM
             && let Some(rgb) = decode_rgb_get_response(&r)
         {
@@ -1545,7 +1570,9 @@ impl RongYuanKeyboardDriver {
         // RongYuan firmware keeps a dummy 0x88 EEPROM slot even on keyboards without side strips
         // (such as Akko MOD 007 HE and MonsGeek FUN60).
         if self.has_side_led {
-            if let Ok(r) = self.transport.query_cmd(&[CMD_GET_SLEDPARAM], ChecksumMode::Bit7)
+            if let Ok(r) = self
+                .transport
+                .query_cmd(&[CMD_GET_SLEDPARAM], ChecksumMode::Bit7)
                 && r[0] == CMD_GET_SLEDPARAM
                 && !is_magnetism_echo(&[CMD_GET_SLEDPARAM], &r)
                 && let Some(srgb) = decode_rgb_get_response(&r)
@@ -1570,7 +1597,10 @@ impl RongYuanKeyboardDriver {
         // Keyboard options
         match proto {
             KeyboardProtocol::Ry5088 => {
-                if let Ok(r) = self.transport.query_cmd(&[CMD_RY_GET_OPTIONS], ChecksumMode::Bit7) {
+                if let Ok(r) = self
+                    .transport
+                    .query_cmd(&[CMD_RY_GET_OPTIONS], ChecksumMode::Bit7)
+                {
                     let kb = self.kb_mut();
                     kb.mac_mode = r[1] == 1;
                     kb.anti_mistouch = r[3] != 0;
@@ -1744,7 +1774,11 @@ impl MouseDriver for RongYuanKeyboardDriver {
         let scale = kb.travel_scale;
         let clamped = actuation_um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
 
-        let mut buf = Vec::with_capacity(if proto == KeyboardProtocol::Ry5088 { 256 } else { 128 });
+        let mut buf = Vec::with_capacity(if proto == KeyboardProtocol::Ry5088 {
+            256
+        } else {
+            128
+        });
         for _ in 0..128 {
             match proto {
                 KeyboardProtocol::Ry5088 => {
@@ -1778,7 +1812,11 @@ impl MouseDriver for RongYuanKeyboardDriver {
         let press_c = press_um10.clamp(step, 250);
         let release_c = release_um10.clamp(step, 250);
 
-        let cap = if proto == KeyboardProtocol::Ry5088 { 256 } else { 128 };
+        let cap = if proto == KeyboardProtocol::Ry5088 {
+            256
+        } else {
+            128
+        };
         let mut p_buf = Vec::with_capacity(cap);
         let mut r_buf = Vec::with_capacity(cap);
         let mut m_buf = Vec::with_capacity(128);
@@ -1816,7 +1854,11 @@ impl MouseDriver for RongYuanKeyboardDriver {
         let bot = bottom_um10.min(100);
         let top = top_um10.min(100);
 
-        let mut b_buf = Vec::with_capacity(if proto == KeyboardProtocol::Ry5088 { 256 } else { 128 });
+        let mut b_buf = Vec::with_capacity(if proto == KeyboardProtocol::Ry5088 {
+            256
+        } else {
+            128
+        });
         for _ in 0..128 {
             match proto {
                 KeyboardProtocol::Ry5088 => {
@@ -1857,7 +1899,9 @@ impl MouseDriver for RongYuanKeyboardDriver {
         let supports_top = kb.supports_top_deadzone;
 
         let mut cfg = config;
-        cfg.actuation_um10 = cfg.actuation_um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
+        cfg.actuation_um10 = cfg
+            .actuation_um10
+            .clamp(kb.min_travel_um10, kb.max_travel_um10);
         cfg.rt_press_um10 = cfg.rt_press_um10.clamp(step, 250);
         cfg.rt_release_um10 = cfg.rt_release_um10.clamp(step, 250);
         cfg.bottom_deadzone_um10 = cfg.bottom_deadzone_um10.min(100);
@@ -2149,7 +2193,11 @@ impl MouseDriver for RongYuanKeyboardDriver {
         Ok(())
     }
 
-    fn kb_write_macro(&mut self, macro_slot: u8, mut macro_data: KeyboardMacro) -> Result<(), String> {
+    fn kb_write_macro(
+        &mut self,
+        macro_slot: u8,
+        mut macro_data: KeyboardMacro,
+    ) -> Result<(), String> {
         let slot = macro_slot.min(15);
         macro_data.index = slot;
         let proto = self.kb().proto;
@@ -2375,7 +2423,8 @@ pub fn discover_rongyuan_devices(api: &HidApi) -> RongYuanDiscovery {
             (true, _) => ConnectionKind::Wireless1K,
         };
 
-        let mut kb = KeyboardState::default_for(spec.layout, spec.proto, firmware_device_id, is_dongle);
+        let mut kb =
+            KeyboardState::default_for(spec.layout, spec.proto, firmware_device_id, is_dongle);
         kb.max_travel_um10 = spec.max_travel_um10;
         kb.supported_polling_rates = match (spec.proto, max_hz) {
             (KeyboardProtocol::Ry5088, 8000) => vec![125, 250, 500, 1000, 2000, 4000, 8000],

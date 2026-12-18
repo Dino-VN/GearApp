@@ -31,9 +31,22 @@ pub struct AppSettings {
     pub dpi_change_alert: bool,
     /// Show interactive rotatable 3D mouse models when available (falls back to 2D renders when off).
     pub show_3d_models: bool,
+    /// Active UI theme (`false` = light mist studio, `true` = dark pine slate).
+    #[serde(default)]
+    pub dark_mode: bool,
+    /// Low-battery notification threshold percent (20, 15, 10, 5, or 1).
+    #[serde(default = "default_low_battery_threshold")]
+    pub low_battery_threshold: u8,
+    /// Whether the user has started or dismissed the interactive Studio guide banner.
+    #[serde(default)]
+    pub tour_seen: bool,
     /// Selected product colorway per device ID (e.g. `"black"`, `"white"`, `"rose-red"`).
     #[serde(default)]
     pub mouse_colors: HashMap<String, String>,
+}
+
+fn default_low_battery_threshold() -> u8 {
+    15
 }
 
 impl Default for AppSettings {
@@ -50,6 +63,9 @@ impl Default for AppSettings {
             charging_alert: true,
             dpi_change_alert: true,
             show_3d_models: true,
+            dark_mode: false,
+            low_battery_threshold: 15,
+            tour_seen: false,
             mouse_colors: HashMap::new(),
         }
     }

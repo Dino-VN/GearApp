@@ -17,7 +17,6 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Debug)]
 pub struct ReleaseInfo {
     pub version: String,
-    pub html_url: String,
     #[allow(dead_code)]
     pub notes: String,
     #[allow(dead_code)]
@@ -34,15 +33,18 @@ pub enum UpdateStatus {
         checked_version: String,
     },
     Available(ReleaseInfo),
-    Downloading { version: String },
-    InstalledRestarting { version: String },
+    Downloading {
+        version: String,
+    },
+    InstalledRestarting {
+        version: String,
+    },
     Error(String),
 }
 
 #[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
-    html_url: String,
     #[serde(default)]
     body: String,
     #[serde(default)]
@@ -170,16 +172,19 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     }
 
     let wanted = platform_asset_name();
-    let matched = release.assets.iter().find(|a| a.name == wanted).or_else(|| {
-        release
-            .assets
-            .iter()
-            .find(|a| a.name.to_lowercase().contains(&wanted.to_lowercase()))
-    });
+    let matched = release
+        .assets
+        .iter()
+        .find(|a| a.name == wanted)
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_lowercase().contains(&wanted.to_lowercase()))
+        });
 
     Ok(Some(ReleaseInfo {
         version: latest_ver,
-        html_url: release.html_url,
         notes: release.body,
         asset_name: matched.map(|a| a.name.clone()),
         asset_download_url: matched.map(|a| a.browser_download_url.clone()),
@@ -192,16 +197,13 @@ pub fn download_and_install(
     release: &ReleaseInfo,
     relaunch_in_background: bool,
 ) -> Result<(), String> {
-    let download_url = release
-        .asset_download_url
-        .as_deref()
-        .ok_or_else(|| {
-            format!(
-                "No release asset matching {} found in v{}",
-                platform_asset_name(),
-                release.version
-            )
-        })?;
+    let download_url = release.asset_download_url.as_deref().ok_or_else(|| {
+        format!(
+            "No release asset matching {} found in v{}",
+            platform_asset_name(),
+            release.version
+        )
+    })?;
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Cannot resolve current executable path: {e}"))?;
@@ -238,16 +240,19 @@ pub fn download_and_install(
             ) {
                 replace_macos_app_bundle(&current_app, &new_app)?;
             } else {
-                let extracted_bin = find_binary_recursive(&staging_dir, "gearapp").ok_or_else(
-                    || "Updated `gearapp` binary not found inside tar.gz archive".to_string(),
-                )?;
+                let extracted_bin =
+                    find_binary_recursive(&staging_dir, "gearapp").ok_or_else(|| {
+                        "Updated `gearapp` binary not found inside tar.gz archive".to_string()
+                    })?;
                 replace_running_binary(&current_exe, &extracted_bin)?;
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let extracted_bin = find_binary_recursive(&staging_dir, "gearapp")
-                .ok_or_else(|| "Updated `gearapp` binary not found inside tar.gz archive".to_string())?;
+            let extracted_bin =
+                find_binary_recursive(&staging_dir, "gearapp").ok_or_else(|| {
+                    "Updated `gearapp` binary not found inside tar.gz archive".to_string()
+                })?;
             replace_running_binary(&current_exe, &extracted_bin)?;
         }
     }
@@ -279,7 +284,11 @@ fn find_app_bundle_recursive(dir: &Path) -> Option<PathBuf> {
         let path = entry.path();
         if path.is_dir() {
             if path.extension().and_then(|e| e.to_str()) == Some("app")
-                && path.join("Contents").join("MacOS").join("gearapp").is_file()
+                && path
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("gearapp")
+                    .is_file()
             {
                 return Some(path);
             }
@@ -335,7 +344,7 @@ fn extract_binary_from_zip(bytes: &[u8], out_dir: &Path) -> Result<PathBuf, Stri
         let mut entry = zip
             .by_index(i)
             .map_err(|e| format!("Failed reading zip entry: {e}"))?;
-        let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
+        let Some(rel) = entry.enclosed_name() else {
             continue;
         };
         let target = out_dir.join(rel);
@@ -371,10 +380,10 @@ fn find_binary_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
             {
                 return Some(path);
             }
-        } else if path.is_dir() {
-            if let Some(found) = find_binary_recursive(&path, filename) {
-                return Some(found);
-            }
+        } else if path.is_dir()
+            && let Some(found) = find_binary_recursive(&path, filename)
+        {
+            return Some(found);
         }
     }
     None
@@ -406,21 +415,6 @@ fn replace_running_binary(current_exe: &Path, new_bin: &Path) -> Result<(), Stri
             return Err(format!("Failed installing new gearapp.exe: {e}"));
         }
         Ok(())
-    }
-}
-
-pub fn open_url_in_browser(url: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("open").arg(url).spawn();
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 }
 

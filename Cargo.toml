@@ -1,6 +1,6 @@
 [package]
 name = "gearapp"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "GearApp — Cross-platform native HID control center for ATK mice & Hall Effect / mechanical keyboards"
 license = "MIT"
@@ -33,6 +33,7 @@ tray-icon = { version = "0.28", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 

@@ -32,15 +32,15 @@ pub struct DiscoveryResult {
 
 #[derive(Clone, Debug)]
 pub enum HardwareEvent {
-    DpiChanged {
+    Dpi {
         device_name: String,
         stage_index: usize,
         dpi: u32,
     },
-    PollingRateChanged {
+    PollingRate {
         hz: u32,
     },
-    ProfileChanged {
+    Profile {
         profile: u8,
     },
 }

@@ -128,7 +128,7 @@ impl GearTray {
     }
 }
 
-/// Embed GearApp's DPI Precision Dial tray icon:
+/// Embed GearApp’s G tray icon:
 /// - macOS: 44x44 (@2x = 22pt) crisp monochrome transparent template glyph (auto-tints white/black)
 /// - Windows/other: 32x32 full-color transparent RGBA icon
 fn build_tray_icon() -> Result<Icon, String> {

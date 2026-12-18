@@ -41,6 +41,12 @@ const MAX_TRIANGLES: usize = 120_000;
 mod mouse_parts;
 pub use mouse_parts::*;
 
+// These meshes point toward +Z. Face the wheel away from the viewer, keeping
+// the thumb buttons visible in the three-quarter and side views.
+pub const THREE_QUARTER: (f32, f32) = (0.66 - std::f32::consts::PI, 0.81);
+pub const TOP: (f32, f32) = (std::f32::consts::PI, std::f32::consts::FRAC_PI_2);
+pub const SIDE: (f32, f32) = (-std::f32::consts::FRAC_PI_2, 0.08);
+
 const GITHUB_MODEL_BASE: &str =
     "https://raw.githubusercontent.com/Dino-VN/GearApp/main/assets/models";
 
@@ -159,11 +165,11 @@ fn local_asset_candidates(slug: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let rel = format!("assets/models/{slug}.gm3d.enc");
     out.push(PathBuf::from(&rel));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            out.push(dir.join(&rel));
-            out.push(dir.join(format!("../Resources/models/{slug}.gm3d.enc")));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        out.push(dir.join(&rel));
+        out.push(dir.join(format!("../Resources/models/{slug}.gm3d.enc")));
     }
     out
 }
@@ -626,11 +632,11 @@ impl Finish {
         {
             let f = &mut finishes[id as usize];
             if pressed & (1 << bit) != 0 {
-                *f = Self::new(0x329eff, 0.51, 0.17, 0.0);
+                *f = Self::new(0xfc7c5e, 0.56, 0.14, 0.0);
             } else if hover == Some(id) {
-                let blue = Self::new(0x4eacff, 0.56, 0.1, 0.0);
-                for (c, b) in f.diffuse.iter_mut().zip(blue.diffuse) {
-                    *c = 0.5 * (*c + b);
+                let coral = Self::new(0xff9478, 0.58, 0.1, 0.0);
+                for (c, b) in f.diffuse.iter_mut().zip(coral.diffuse) {
+                    *c = 0.45 * *c + 0.55 * b;
                 }
             }
         }
@@ -707,7 +713,7 @@ pub fn render_mouse_3d(
     // Two staggered samples per pixel cover silhouettes and internal seams.
     // Each row of the sample grid has one point per pixel, alternating X phase.
     let mut samples = vec![Sample::default(); 2 * w * w];
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let [i, j, k] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
         let [x0, y0, q0] = projected[i];
         let [x1, y1, q1] = projected[j];
@@ -909,7 +915,27 @@ mod tests {
             let mut tampered = bytes;
             *tampered.last_mut().unwrap() ^= 1;
             assert!(open_encrypted_model(&tampered, slug).is_none());
-            let rendered = render_mouse_3d(&mesh, -0.62, 0.76, x1::WHITE, None, 0, 320);
+            let rendered = render_mouse_3d(
+                &mesh,
+                THREE_QUARTER.0,
+                THREE_QUARTER.1,
+                x1::WHITE,
+                None,
+                0,
+                320,
+            );
+            let mut wheel = (0, 0, 0);
+            for (i, &part) in rendered.pick_map.iter().enumerate() {
+                if part == PART_SCROLL_WHEEL {
+                    wheel.0 += i % 320;
+                    wheel.1 += i / 320;
+                    wheel.2 += 1;
+                }
+            }
+            assert!(
+                wheel.0 < 160 * wheel.2 && wheel.1 < 160 * wheel.2,
+                "{slug}: default view should put the wheel in the upper left"
+            );
             assert!(rendered.pick_map.iter().filter(|&&p| p != 0xff).count() > 5000);
             for part in [
                 PART_LEFT_CLICK,
@@ -929,7 +955,9 @@ mod tests {
                     .image
                     .as_bytes(0)
                     .unwrap()
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .any(|p| p[3] == 128)
             );
             if let Some(sheet) = &mut gallery {
@@ -938,8 +966,8 @@ mod tests {
                     .1
                     .swatch;
                 for (col, (yaw, pitch, paint, mask)) in [
-                    (-0.62, 0.76, x1::BLACK, 0),
-                    (-0.62, 0.76, color, 0),
+                    (THREE_QUARTER.0, THREE_QUARTER.1, x1::BLACK, 0),
+                    (THREE_QUARTER.0, THREE_QUARTER.1, color, 0),
                     (-1.43, 0.17, color, 0),
                     (-1.43, 0.17, x1::WHITE, 24),
                     (-std::f32::consts::PI, 1.45, x1::WHITE, 5),
@@ -991,12 +1019,12 @@ mod tests {
         let cell = 540u32;
         let mut sheet = RgbaImage::from_pixel(cell * 3, cell * 3, image::Rgba([18, 21, 27, 255]));
         let views = [
-            (-0.62, 0.76, x1::BLACK, None, 0),
-            (-0.62, 0.76, x1::WHITE, None, 0),
-            (-0.62, 0.76, x1::RED, None, 0),
-            (-0.62, 0.76, x1::SILVER, None, 0),
-            (-0.62, 0.76, x1::PURPLE, None, 0),
-            (-0.62, 0.76, x1::ORANGE, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::BLACK, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::WHITE, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::RED, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::SILVER, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::PURPLE, None, 0),
+            (THREE_QUARTER.0, THREE_QUARTER.1, x1::ORANGE, None, 0),
             (-1.12, -0.24, x1::ORANGE, None, 0),
             (-1.36, 0.35, x1::BLACK, Some(PART_SIDE_BACK), 1 << 4),
             (

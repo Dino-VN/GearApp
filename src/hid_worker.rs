@@ -861,7 +861,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
             for ev in drv.poll_events(25) {
                 snapshot_dirty = true;
                 match ev {
-                    HardwareEvent::DpiChanged {
+                    HardwareEvent::Dpi {
                         device_name,
                         stage_index,
                         dpi,
@@ -873,13 +873,13 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                             from_mouse_button: true,
                         });
                     }
-                    HardwareEvent::PollingRateChanged { hz } => {
+                    HardwareEvent::PollingRate { hz } => {
                         let _ = evt_tx.send(HidEvent::StatusNotice {
                             text: format!("Polling rate changed on mouse: {hz} Hz"),
                             is_error: false,
                         });
                     }
-                    HardwareEvent::ProfileChanged { profile } => {
+                    HardwareEvent::Profile { profile } => {
                         let _ = evt_tx.send(HidEvent::StatusNotice {
                             text: format!("Profile switched on mouse: Profile {}", profile + 1),
                             is_error: false,

@@ -372,38 +372,42 @@ impl CompxDriver {
         let voltage_mv = u16::from_be_bytes([reply[BASE_OFFSET + 2], reply[BASE_OFFSET + 3]]);
         self.state.battery = Some(level);
         self.state.charging = charging;
-        self.state.voltage_mv = if voltage_mv > 0 { Some(voltage_mv) } else { None };
+        self.state.voltage_mv = if voltage_mv > 0 {
+            Some(voltage_mv)
+        } else {
+            None
+        };
         Ok(())
     }
 
     fn read_versions(&mut self) {
         let mouse_ver_pkt = build_packet(CMD_GET_MOUSE_VERSION, 0, 0, &[]);
-        if let Ok(reply) = self.transfer_fast(&mouse_ver_pkt) {
-            if reply[1] == STATUS_SUCCESS {
-                let ver = format_bcd_version(reply[BASE_OFFSET], reply[BASE_OFFSET + 1]);
-                if ver != "0.00" {
-                    self.state.firmware = ver;
-                }
+        if let Ok(reply) = self.transfer_fast(&mouse_ver_pkt)
+            && reply[1] == STATUS_SUCCESS
+        {
+            let ver = format_bcd_version(reply[BASE_OFFSET], reply[BASE_OFFSET + 1]);
+            if ver != "0.00" {
+                self.state.firmware = ver;
             }
         }
 
         let dongle_ver_pkt = build_packet(CMD_GET_DONGLE_VERSION, 0, 0, &[]);
-        if let Ok(reply) = self.transfer_fast(&dongle_ver_pkt) {
-            if reply[1] == STATUS_SUCCESS {
-                let ver = format_bcd_version(reply[BASE_OFFSET], reply[BASE_OFFSET + 1]);
-                if ver != "0.00" {
-                    self.state.dongle_firmware = Some(ver);
-                }
+        if let Ok(reply) = self.transfer_fast(&dongle_ver_pkt)
+            && reply[1] == STATUS_SUCCESS
+        {
+            let ver = format_bcd_version(reply[BASE_OFFSET], reply[BASE_OFFSET + 1]);
+            if ver != "0.00" {
+                self.state.dongle_firmware = Some(ver);
             }
         }
     }
 
     fn read_profile(&mut self) {
         let pkt = build_packet(CMD_GET_CURRENT_CONFIG, 0, 0, &[]);
-        if let Ok(reply) = self.transfer_fast(&pkt) {
-            if reply[1] == STATUS_SUCCESS {
-                self.state.settings.profile_index = reply[BASE_OFFSET].min(3);
-            }
+        if let Ok(reply) = self.transfer_fast(&pkt)
+            && reply[1] == STATUS_SUCCESS
+        {
+            self.state.settings.profile_index = reply[BASE_OFFSET].min(3);
         }
     }
 
@@ -426,15 +430,15 @@ impl CompxDriver {
     fn read_dpi_stages(&mut self) -> Result<(), String> {
         let mut colors = [(139u8, 242u8, 46u8); 8];
         for (chunk_idx, &addr) in ADDR_DPI_COLOR.iter().enumerate() {
-            if let Ok(reply) = self.get_eeprom(addr, 8) {
-                if reply[1] == STATUS_SUCCESS {
-                    for slot in 0..2 {
-                        let off = BASE_OFFSET + slot * 4;
-                        let r = reply[off];
-                        let g = reply[off + 1];
-                        let b = reply[off + 2];
-                        colors[chunk_idx * 2 + slot] = (r, g, b);
-                    }
+            if let Ok(reply) = self.get_eeprom(addr, 8)
+                && reply[1] == STATUS_SUCCESS
+            {
+                for slot in 0..2 {
+                    let off = BASE_OFFSET + slot * 4;
+                    let r = reply[off];
+                    let g = reply[off + 1];
+                    let b = reply[off + 2];
+                    colors[chunk_idx * 2 + slot] = (r, g, b);
                 }
             }
         }
@@ -491,52 +495,52 @@ impl CompxDriver {
     }
 
     fn read_motion_and_sensor(&mut self) {
-        if let Ok(reply) = self.get_eeprom(ADDR_STABILIZATION_TIME, 10) {
-            if reply[1] == STATUS_SUCCESS {
-                self.raw_motion_block
-                    .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 10]);
-                self.state.settings.debounce_ms = self.raw_motion_block[0];
-                self.state.settings.motion_sync = self.raw_motion_block[2] != 0;
-                let led_sleep = (self.raw_motion_block[4] as u16) * 10;
-                if led_sleep > 0 {
-                    self.state.settings.sleep_secs = led_sleep;
-                }
-                self.state.settings.angle_snapping = self.raw_motion_block[6] != 0;
-                self.state.settings.ripple_control = self.raw_motion_block[8] != 0;
+        if let Ok(reply) = self.get_eeprom(ADDR_STABILIZATION_TIME, 10)
+            && reply[1] == STATUS_SUCCESS
+        {
+            self.raw_motion_block
+                .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 10]);
+            self.state.settings.debounce_ms = self.raw_motion_block[0];
+            self.state.settings.motion_sync = self.raw_motion_block[2] != 0;
+            let led_sleep = (self.raw_motion_block[4] as u16) * 10;
+            if led_sleep > 0 {
+                self.state.settings.sleep_secs = led_sleep;
             }
+            self.state.settings.angle_snapping = self.raw_motion_block[6] != 0;
+            self.state.settings.ripple_control = self.raw_motion_block[8] != 0;
         }
 
-        if let Ok(reply) = self.get_eeprom(ADDR_SENSOR_ENABLE, 6) {
-            if reply[1] == STATUS_SUCCESS {
-                self.raw_sensor_block
-                    .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 6]);
-                self.state.settings.sleep_enabled = self.raw_sensor_block[0] != 0;
-                let sensor_sleep = (self.raw_sensor_block[2] as u16) * 10;
-                if sensor_sleep > 0 {
-                    self.state.settings.sleep_secs = sensor_sleep;
-                }
-                self.state.settings.sensor_mode = self.raw_sensor_block[4].min(2);
+        if let Ok(reply) = self.get_eeprom(ADDR_SENSOR_ENABLE, 6)
+            && reply[1] == STATUS_SUCCESS
+        {
+            self.raw_sensor_block
+                .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 6]);
+            self.state.settings.sleep_enabled = self.raw_sensor_block[0] != 0;
+            let sensor_sleep = (self.raw_sensor_block[2] as u16) * 10;
+            if sensor_sleep > 0 {
+                self.state.settings.sleep_secs = sensor_sleep;
             }
+            self.state.settings.sensor_mode = self.raw_sensor_block[4].min(2);
         }
 
-        if let Ok(reply) = self.get_eeprom(ADDR_SILENT_HEIGHT, 2) {
-            if reply[1] == STATUS_SUCCESS {
-                self.state.settings.lod_level = reply[BASE_OFFSET];
-            }
+        if let Ok(reply) = self.get_eeprom(ADDR_SILENT_HEIGHT, 2)
+            && reply[1] == STATUS_SUCCESS
+        {
+            self.state.settings.lod_level = reply[BASE_OFFSET];
         }
 
         if self.state.has_dpi_led {
-            if let Ok(reply) = self.get_eeprom(ADDR_DPI_RGB_EFFECT, 8) {
-                if reply[1] == STATUS_SUCCESS {
-                    self.raw_dpi_led_block
-                        .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
-                    let (enabled, mode, brightness, speed) =
-                        decode_dpi_led_block(&self.raw_dpi_led_block);
-                    self.state.settings.dpi_led_enabled = enabled;
-                    self.state.settings.dpi_led_mode = mode;
-                    self.state.settings.dpi_led_brightness = brightness;
-                    self.state.settings.dpi_led_speed = speed;
-                }
+            if let Ok(reply) = self.get_eeprom(ADDR_DPI_RGB_EFFECT, 8)
+                && reply[1] == STATUS_SUCCESS
+            {
+                self.raw_dpi_led_block
+                    .copy_from_slice(&reply[BASE_OFFSET..BASE_OFFSET + 8]);
+                let (enabled, mode, brightness, speed) =
+                    decode_dpi_led_block(&self.raw_dpi_led_block);
+                self.state.settings.dpi_led_enabled = enabled;
+                self.state.settings.dpi_led_mode = mode;
+                self.state.settings.dpi_led_brightness = brightness;
+                self.state.settings.dpi_led_speed = speed;
             }
         } else {
             self.state.settings.dpi_led_enabled = false;
@@ -544,10 +548,10 @@ impl CompxDriver {
 
         if self.state.has_long_range {
             let pkt = build_packet(CMD_GET_FAR_DISTANCE_MODE, 0, 0, &[]);
-            if let Ok(reply) = self.transfer_fast(&pkt) {
-                if reply[1] == STATUS_SUCCESS {
-                    self.state.settings.long_range_mode = reply[BASE_OFFSET] != 0;
-                }
+            if let Ok(reply) = self.transfer_fast(&pkt)
+                && reply[1] == STATUS_SUCCESS
+            {
+                self.state.settings.long_range_mode = reply[BASE_OFFSET] != 0;
             }
         } else {
             self.state.settings.long_range_mode = false;
@@ -605,12 +609,11 @@ impl CompxDriver {
         }
         let mut buf = [0u8; 19];
         buf[..9].copy_from_slice(&p0[BASE_OFFSET + 1..BASE_OFFSET + 10]);
-        if count >= 3 {
-            if let Ok(p1) = self.get_eeprom(base + 10, 10) {
-                if p1[1] == STATUS_SUCCESS {
-                    buf[9..19].copy_from_slice(&p1[BASE_OFFSET..BASE_OFFSET + 10]);
-                }
-            }
+        if count >= 3
+            && let Ok(p1) = self.get_eeprom(base + 10, 10)
+            && p1[1] == STATUS_SUCCESS
+        {
+            buf[9..19].copy_from_slice(&p1[BASE_OFFSET..BASE_OFFSET + 10]);
         }
         decode_compx_shortcut_events(count, &buf)
     }
@@ -626,7 +629,7 @@ impl CompxDriver {
             let _ = self.read_report_rate_and_dpi_meta();
             let _ = self.read_dpi_stages();
             if self.state.settings.profile_index != prev_profile {
-                out.push(HardwareEvent::ProfileChanged {
+                out.push(HardwareEvent::Profile {
                     profile: self.state.settings.profile_index,
                 });
             }
@@ -635,14 +638,14 @@ impl CompxDriver {
         if (flags & 0x03) != 0 {
             let _ = self.read_report_rate_and_dpi_meta();
             if (flags & 0x01) != 0 || self.state.settings.active_dpi_index != prev_dpi_idx {
-                out.push(HardwareEvent::DpiChanged {
+                out.push(HardwareEvent::Dpi {
                     device_name: self.state.name.clone(),
                     stage_index: self.state.settings.active_dpi_index,
                     dpi: self.state.settings.active_dpi(),
                 });
             }
             if (flags & 0x02) != 0 && self.state.settings.polling_rate_hz != prev_hz {
-                out.push(HardwareEvent::PollingRateChanged {
+                out.push(HardwareEvent::PollingRate {
                     hz: self.state.settings.polling_rate_hz,
                 });
             }
@@ -668,13 +671,13 @@ impl MouseDriver for CompxDriver {
         let wireless_online = self.check_wireless_online();
         let is_wired = self.state.connection.is_wired();
 
-        if let Some(false) = wireless_online {
-            if !is_wired {
-                self.state.online = false;
-                self.state.connection = ConnectionKind::Sleeping;
-                self.state.last_synced_label = "Mouse sleeping".into();
-                return Ok(());
-            }
+        if let Some(false) = wireless_online
+            && !is_wired
+        {
+            self.state.online = false;
+            self.state.connection = ConnectionKind::Sleeping;
+            self.state.last_synced_label = "Mouse sleeping".into();
+            return Ok(());
         }
 
         self.state.online = true;
@@ -693,14 +696,12 @@ impl MouseDriver for CompxDriver {
         let mut buf = [0u8; 65];
 
         // Drain any non-blocking reports waiting in the kernel HID ring buffer.
-        if let Ok(n) = self.device.read_timeout(&mut buf, timeout_ms) {
-            if n > 0 {
-                if let Some(reply) = extract_compx_payload(&buf[..n]) {
-                    if reply[0] == CMD_REPORT_MOUSE_STATUS {
-                        self.pending_status_flags.push_back(reply[BASE_OFFSET]);
-                    }
-                }
-            }
+        if let Ok(n) = self.device.read_timeout(&mut buf, timeout_ms)
+            && n > 0
+            && let Some(reply) = extract_compx_payload(&buf[..n])
+            && reply[0] == CMD_REPORT_MOUSE_STATUS
+        {
+            self.pending_status_flags.push_back(reply[BASE_OFFSET]);
         }
 
         while let Some(flags) = self.pending_status_flags.pop_front() {
@@ -787,8 +788,7 @@ impl MouseDriver for CompxDriver {
                     .copied()
                     .unwrap_or_else(|| DpiStage::new(800, (139, 242, 46)));
                 let (x_raw, y_raw, ex) = self.state.sensor.encode_classic_dpi(stage.x, stage.y);
-                let crc = 0x55u8
-                    .wrapping_sub(x_raw.wrapping_add(y_raw).wrapping_add(ex));
+                let crc = 0x55u8.wrapping_sub(x_raw.wrapping_add(y_raw).wrapping_add(ex));
                 let off = slot * 4;
                 block[off] = x_raw;
                 block[off + 1] = y_raw;
@@ -963,7 +963,11 @@ impl MouseDriver for CompxDriver {
         Ok(())
     }
 
-    fn set_button_binding(&mut self, slot: ButtonSlot, binding: ButtonBinding) -> Result<(), String> {
+    fn set_button_binding(
+        &mut self,
+        slot: ButtonSlot,
+        binding: ButtonBinding,
+    ) -> Result<(), String> {
         let (entry, shortcut) = encode_compx_binding(binding);
         if let Some(events) = shortcut {
             let count = events.len().min(6) as u8;
@@ -971,7 +975,10 @@ impl MouseDriver for CompxDriver {
             for ev in events.iter().take(count as usize) {
                 payload.extend_from_slice(ev);
             }
-            let sum = payload.iter().copied().fold(count, |a, b| a.wrapping_add(b));
+            let sum = payload
+                .iter()
+                .copied()
+                .fold(count, |a, b| a.wrapping_add(b));
             payload.push(0x55u8.wrapping_sub(sum));
 
             let base = ADDR_SHORTCUT_BASE + (slot.index() as u16) * 32;
@@ -989,11 +996,7 @@ impl MouseDriver for CompxDriver {
                 self.set_eeprom(base + 10, &pkt1)?;
             }
         }
-        let crc = 0x55u8.wrapping_sub(
-            entry[0]
-                .wrapping_add(entry[1])
-                .wrapping_add(entry[2]),
-        );
+        let crc = 0x55u8.wrapping_sub(entry[0].wrapping_add(entry[1]).wrapping_add(entry[2]));
         let addr = ADDR_KEY_BASE + (slot.index() as u16) * 4;
         self.set_eeprom(addr, &[entry[0], entry[1], entry[2], crc])?;
         self.state.settings.button_bindings[slot.index()] = binding;
@@ -1121,7 +1124,7 @@ fn encode_compx_binding(binding: ButtonBinding) -> ([u8; 3], Option<Vec<[u8; 3]>
 }
 
 fn extract_compx_payload(buf: &[u8]) -> Option<[u8; PACKET_LEN]> {
-    if buf.len() >= PACKET_LEN + 1 && buf[0] == REPORT_ID {
+    if buf.len() > PACKET_LEN && buf[0] == REPORT_ID {
         let mut out = [0u8; PACKET_LEN];
         out.copy_from_slice(&buf[1..1 + PACKET_LEN]);
         return Some(out);
@@ -1260,10 +1263,41 @@ pub fn discover_compx_devices(api: &HidApi) -> CompxDiscovery {
         let mut driver = CompxDriver {
             device: hid_dev,
             state,
-            raw_report_block: [1, eeprom_crc(1), 4, eeprom_crc(4), 0, eeprom_crc(0), 0, eeprom_crc(0), 0, eeprom_crc(0)],
-            raw_motion_block: [4, eeprom_crc(4), 1, eeprom_crc(1), 18, eeprom_crc(18), 0, eeprom_crc(0), 0, eeprom_crc(0)],
+            raw_report_block: [
+                1,
+                eeprom_crc(1),
+                4,
+                eeprom_crc(4),
+                0,
+                eeprom_crc(0),
+                0,
+                eeprom_crc(0),
+                0,
+                eeprom_crc(0),
+            ],
+            raw_motion_block: [
+                4,
+                eeprom_crc(4),
+                1,
+                eeprom_crc(1),
+                18,
+                eeprom_crc(18),
+                0,
+                eeprom_crc(0),
+                0,
+                eeprom_crc(0),
+            ],
             raw_sensor_block: [1, eeprom_crc(1), 18, eeprom_crc(18), 0, eeprom_crc(0)],
-            raw_dpi_led_block: [1, eeprom_crc(1), 128, eeprom_crc(128), 3, eeprom_crc(3), 1, eeprom_crc(1)],
+            raw_dpi_led_block: [
+                1,
+                eeprom_crc(1),
+                128,
+                eeprom_crc(128),
+                3,
+                eeprom_crc(3),
+                1,
+                eeprom_crc(1),
+            ],
             pending_status_flags: pending,
         };
 
@@ -1457,9 +1491,18 @@ mod tests {
             ButtonBinding::PlayPause,
             ButtonBinding::VolumeUp,
             ButtonBinding::Mute,
-            ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x06 }, // Ctrl+C
-            ButtonBinding::KeyCombo { modifiers: 0x04, keycode: 0x2B }, // Alt+Tab
-            ButtonBinding::KeyCombo { modifiers: 0x00, keycode: 0x28 }, // Enter
+            ButtonBinding::KeyCombo {
+                modifiers: 0x01,
+                keycode: 0x06,
+            }, // Ctrl+C
+            ButtonBinding::KeyCombo {
+                modifiers: 0x04,
+                keycode: 0x2B,
+            }, // Alt+Tab
+            ButtonBinding::KeyCombo {
+                modifiers: 0x00,
+                keycode: 0x28,
+            }, // Enter
         ] {
             let (entry, shortcut) = encode_compx_binding(shortcut_binding);
             assert_eq!(entry, [5, 0, 0]);

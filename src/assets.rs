@@ -1,5 +1,4 @@
-//! Embedded vector assets: official Lucide SVG icon pack (MIT, uniform 24×24
-//! stroke-2 via `assets/icons/ui/*.svg`) plus the sculpted mouse fallback layers.
+//! Embedded Studio and Lucide SVGs, plus the sculpted mouse fallback layers.
 
 use std::borrow::Cow;
 
@@ -13,6 +12,8 @@ impl AssetSource for EmbeddedAssets {
             "icons/gear.svg" => Some(include_bytes!("../assets/icons/ui/gear.svg")),
             "icons/chevron-left.svg" => Some(include_bytes!("../assets/icons/ui/chevron-left.svg")),
             "icons/chevron-right.svg" => Some(include_bytes!("../assets/icons/ui/chevron-right.svg")),
+            "icons/radio.svg" => Some(ICON_RADIO.as_bytes()),
+            "icons/studio-usb.svg" => Some(ICON_STUDIO_USB.as_bytes()),
             "icons/wireless.svg" => Some(include_bytes!("../assets/icons/ui/wireless.svg")),
             "icons/usb.svg" => Some(include_bytes!("../assets/icons/ui/usb.svg")),
             "icons/bolt.svg" => Some(include_bytes!("../assets/icons/ui/bolt.svg")),
@@ -21,6 +22,28 @@ impl AssetSource for EmbeddedAssets {
             "icons/folder.svg" => Some(include_bytes!("../assets/icons/ui/folder.svg")),
             "icons/bell.svg" => Some(include_bytes!("../assets/icons/ui/bell.svg")),
             "icons/alert.svg" => Some(include_bytes!("../assets/icons/ui/alert.svg")),
+            "icons/logo.svg" => Some(ICON_LOGO.as_bytes()),
+            "icons/moon.svg" => Some(ICON_MOON.as_bytes()),
+            "icons/sun.svg" => Some(ICON_SUN.as_bytes()),
+            "icons/help.svg" => Some(ICON_HELP.as_bytes()),
+            "icons/info.svg" => Some(ICON_INFO.as_bytes()),
+            "icons/play.svg" => Some(ICON_PLAY.as_bytes()),
+            "icons/close.svg" => Some(ICON_CLOSE.as_bytes()),
+            "icons/check.svg" => Some(ICON_CHECK.as_bytes()),
+            "icons/exit.svg" => Some(ICON_EXIT.as_bytes()),
+            "icons/dpi.svg" => Some(include_bytes!("../assets/icons/ui/dpi.svg")),
+            "icons/perf.svg" => Some(include_bytes!("../assets/icons/ui/perf.svg")),
+            "icons/mouse-click.svg" => Some(include_bytes!("../assets/icons/ui/mouse-click.svg")),
+            "icons/keymap.svg" => Some(include_bytes!("../assets/icons/ui/keymap.svg")),
+            "icons/actuation.svg" => Some(include_bytes!("../assets/icons/ui/actuation.svg")),
+            "icons/test.svg" => Some(include_bytes!("../assets/icons/ui/test.svg")),
+            "icons/backlight.svg" => Some(include_bytes!("../assets/icons/ui/backlight.svg")),
+            "icons/sliders.svg" => Some(include_bytes!("../assets/icons/ui/sliders.svg")),
+            "icons/download.svg" => Some(include_bytes!("../assets/icons/ui/download.svg")),
+            "icons/extra.svg" => Some(ICON_EXTRA.as_bytes()),
+            "icons/mouse.svg" => Some(ICON_MOUSE.as_bytes()),
+            "icons/keyboard.svg" => Some(ICON_KEYBOARD.as_bytes()),
+            "icons/battery.svg" => Some(ICON_BATTERY.as_bytes()),
             "mouse/shadow.svg" => Some(MOUSE_SHADOW.as_bytes()),
             "mouse/body.svg" => Some(MOUSE_BODY.as_bytes()),
             "mouse/triggers.svg" => Some(MOUSE_TRIGGERS.as_bytes()),
@@ -151,3 +174,22 @@ const MOUSE_SIDE_BUTTONS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" vie
   <path fill="currentColor" d="M 30.8 83 C 28.4 83.6, 28.0 88.5, 28.8 103.5 C 29.2 108.5, 30.4 109.8, 32.0 109.5 L 33.2 83.4 Z"/>
   <path fill="currentColor" d="M 31.8 113.5 C 29.5 114.0, 29.0 119.5, 29.4 134.5 C 29.8 139.5, 31.0 141.0, 32.6 140.8 L 33.8 113.8 Z"/>
 </svg>"##;
+
+// The GearApp mark is a single, angular G. It keeps enough negative space at
+// 16–20 px for the header and tray, while the same silhouette scales cleanly
+// into the desktop application icon.
+const ICON_LOGO: &str = include_str!("../assets/icons/ui/logo.svg");
+const ICON_MOON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></svg>"##;
+const ICON_SUN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4.2 4.2l1.4 1.4m12.8 12.8 1.4 1.4M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>"##;
+const ICON_HELP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1-1 2M12 17v.2"/></svg>"##;
+const ICON_INFO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.5"/></svg>"##;
+const ICON_PLAY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l13 8-13 8z"/></svg>"##;
+const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>"##;
+const ICON_CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5 11-11"/></svg>"##;
+const ICON_EXIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H4v16h6m-2-8h13m-5-5 5 5-5 5"/></svg>"##;
+const ICON_EXTRA: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>"##;
+const ICON_MOUSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9a7 7 0 0 1 14 0v6a7 7 0 0 1-14 0ZM12 2v8M5 10h14"/></svg>"##;
+const ICON_KEYBOARD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.5M10 9h.5M14 9h.5M18 9h.5M6 12.5h.5M10 12.5h.5M14 12.5h.5M18 12.5h.5M8 16h8"/></svg>"##;
+const ICON_BATTERY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h15q1 0 1 1v10q0 1-1 1H3q-2 0-2-2V8q0-2 2-2ZM22 10v4M5 9v6m3-6v6m3-6v6m3-6v6"/></svg>"##;
+const ICON_RADIO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"/></svg>"##;
+const ICON_STUDIO_USB: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V3m-3 3 3-3 3 3M6 9v4l6 4m6-10v4l-6 4"/></svg>"##;

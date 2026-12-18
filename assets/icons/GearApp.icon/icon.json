@@ -1,47 +1,30 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "srgb:0.11373,0.12941,0.16471,1.00000",
-      "srgb:0.04314,0.04706,0.05882,1.00000"
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.208,0.306,0.282,1.000",
+      "srgb:0.051,0.102,0.090,1.000"
     ]
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "glass" : false,
-          "image-name" : "gauge.svg",
-          "name" : "Gauge"
+          "glass": false,
+          "image-name": "mark.svg",
+          "name": "GearApp G"
         }
       ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.35
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.38
       },
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.35
-      }
-    },
-    {
-      "layers" : [
-        {
-          "glass" : true,
-          "image-name" : "dial.svg",
-          "name" : "Dial"
-        }
-      ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.55
-      },
-      "specular" : true
+      "specular": true
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }

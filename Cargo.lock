@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "gearapp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "block2 0.6.2",
@@ -1841,6 +1841,7 @@ dependencies = [
  "hidapi",
  "image",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "serde",

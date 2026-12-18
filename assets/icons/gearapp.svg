@@ -1,106 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <title>GearApp — Concept 3: DPI Precision Dial</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>GearApp</title>
   <defs>
-    <!-- Frame -->
-    <linearGradient id="bg" x1="0" y1="64" x2="0" y2="960" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1D212A"/>
-      <stop offset="0.55" stop-color="#12151B"/>
-      <stop offset="1" stop-color="#0B0C0F"/>
+    <linearGradient id="pine" x1="28%" y1="0%" x2="70%" y2="100%">
+      <stop stop-color="#354E48"/>
+      <stop offset=".55" stop-color="#1C2C28"/>
+      <stop offset="1" stop-color="#0D1A17"/>
     </linearGradient>
-    <radialGradient id="sheen" cx="512" cy="40" r="620" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="rim" x1="0" y1="64" x2="0" y2="960" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.40"/>
-      <stop offset="0.22" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="0.8" stop-color="#FFFFFF" stop-opacity="0.03"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.16"/>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#69877D"/>
+      <stop offset=".48" stop-color="#304A41"/>
+      <stop offset="1" stop-color="#0A1613"/>
     </linearGradient>
-    <filter id="frameShadow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="20"/>
-    </filter>
-    <clipPath id="frameClip">
-      <rect x="64" y="64" width="896" height="896" rx="200"/>
-    </clipPath>
-
-    <!-- Gauge -->
-    <linearGradient id="arcBlue" x1="292" y1="731" x2="763" y2="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1F5FD1"/>
-      <stop offset="0.6" stop-color="#3B8BFF"/>
-      <stop offset="1" stop-color="#9CC6FF"/>
-    </linearGradient>
-    <filter id="arcGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="14"/>
-    </filter>
-
-    <!-- Knob -->
-    <linearGradient id="bezel" x1="330" y1="290" x2="694" y2="734" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#F4F7FB"/>
-      <stop offset="0.35" stop-color="#9AA3B2"/>
-      <stop offset="0.6" stop-color="#454B59"/>
-      <stop offset="0.85" stop-color="#A7AFBC"/>
-      <stop offset="1" stop-color="#5C6372"/>
-    </linearGradient>
-    <radialGradient id="face" cx="470" cy="440" r="260" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#3A404D"/>
-      <stop offset="0.6" stop-color="#1D212A"/>
-      <stop offset="1" stop-color="#101217"/>
-    </radialGradient>
-    <linearGradient id="faceSheen" x1="0" y1="312" x2="0" y2="712" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <radialGradient id="dish" cx="512" cy="512" r="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#0B0C0F"/>
-      <stop offset="0.85" stop-color="#171A21"/>
-      <stop offset="1" stop-color="#2A2F3A"/>
-    </radialGradient>
-    <filter id="knobShadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="22"/>
-    </filter>
-    <filter id="dotGlow" x="-300%" y="-300%" width="700%" height="700%">
-      <feGaussianBlur stdDeviation="12"/>
-    </filter>
   </defs>
-
-  <!-- Drop shadow -->
-  <rect x="84" y="100" width="856" height="872" rx="196" fill="#000000" opacity="0.5" filter="url(#frameShadow)"/>
-
-  <!-- Squircle body -->
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
-  <g clip-path="url(#frameClip)">
-    <rect x="64" y="64" width="896" height="896" fill="url(#sheen)"/>
+  <rect x="36" y="36" width="952" height="952" rx="222" fill="url(#pine)" stroke="url(#rim)" stroke-width="8"/>
+  <defs>
+    <linearGradient id="coral" x1="20%" y1="0%" x2="65%" y2="100%">
+      <stop stop-color="#FFB195"/>
+      <stop offset=".50" stop-color="#FF8263"/>
+      <stop offset="1" stop-color="#ED4829"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(207 195) scale(19)">
+    <path d="M13 2h16l-4 7H13l-5 8 4 7h7l3-5h-9l4-7h15L21 31H8L0 17z" transform="translate(0 .36)" fill="#A53420"/>
+    <path d="M13 2h16l-4 7H13l-5 8 4 7h7l3-5h-9l4-7h15L21 31H8L0 17z" fill="url(#coral)"/>
+    <path d="M13 2h16L13 9l-5 8L0 17Z" fill="#FFF4D8" opacity=".11"/>
+    <path d="M22 19h-9l4-7h15Z" fill="#FFDFBC" opacity=".23"/>
+    <path d="M0 17l12 7h7l2 7H8Z" fill="#B42A16" opacity=".14"/>
   </g>
-  <rect x="66" y="66" width="892" height="892" rx="198" fill="none" stroke="url(#rim)" stroke-width="4"/>
-
-  <!-- Gauge ticks (270°) -->
-  <path d="M326.7 697.3 A262 262 0 1 1 697.3 697.3" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="16" stroke-dasharray="4 41.73"/>
-
-  <!-- Gauge track -->
-  <path d="M292.8 731.2 A310 310 0 1 1 731.2 731.2" fill="none" stroke="#05060A" stroke-opacity="0.85" stroke-width="40" stroke-linecap="round"/>
-  <path d="M292.8 731.2 A310 310 0 1 1 731.2 731.2" fill="none" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="40" stroke-linecap="round"/>
-
-  <!-- Gauge value (DPI ~70%) -->
-  <path d="M292.8 731.2 A310 310 0 1 1 762.8 329.8" fill="none" stroke="#3B8BFF" stroke-opacity="0.7" stroke-width="34" stroke-linecap="round" filter="url(#arcGlow)"/>
-  <path d="M292.8 731.2 A310 310 0 1 1 762.8 329.8" fill="none" stroke="url(#arcBlue)" stroke-width="30" stroke-linecap="round"/>
-
-  <!-- Knob -->
-  <circle cx="512" cy="540" r="222" fill="#000000" opacity="0.7" filter="url(#knobShadow)"/>
-  <circle cx="512" cy="512" r="222" fill="url(#bezel)"/>
-  <circle cx="512" cy="512" r="202" fill="url(#face)"/>
-  <circle cx="512" cy="512" r="210" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="10" stroke-dasharray="3 7.996"/>
-  <circle cx="512" cy="512" r="202" fill="url(#faceSheen)"/>
-  <circle cx="512" cy="512" r="120" fill="url(#dish)"/>
-  <circle cx="512" cy="512" r="120" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
-
-  <!-- Pointer (aimed at 324°) -->
-  <g transform="rotate(-36 512 512)">
-    <rect x="626" y="503" width="56" height="18" rx="9" fill="#3B8BFF" filter="url(#dotGlow)"/>
-    <rect x="626" y="503" width="56" height="18" rx="9" fill="#7FB4FF"/>
-  </g>
-
-  <!-- Status LED -->
-  <circle cx="800" cy="224" r="12" fill="#3B8BFF" filter="url(#dotGlow)"/>
-  <circle cx="800" cy="224" r="9" fill="#8FC0FF"/>
 </svg>

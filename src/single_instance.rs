@@ -127,10 +127,10 @@ fn acquire_unix(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
             let _ = stream.write_all(cmd);
             let _ = stream.flush();
             let mut reply = [0u8; 16];
-            if let Ok(n) = stream.read(&mut reply) {
-                if reply[..n].starts_with(b"OK") {
-                    return AcquireResult::AlreadyRunning;
-                }
+            if let Ok(n) = stream.read(&mut reply)
+                && reply[..n].starts_with(b"OK")
+            {
+                return AcquireResult::AlreadyRunning;
             }
             // Peer accepted connection even if reply timed out; treat as running.
             return AcquireResult::AlreadyRunning;

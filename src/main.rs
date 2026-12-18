@@ -10,7 +10,6 @@ mod drivers;
 mod hid_worker;
 mod hotplug;
 mod i18n;
-mod keyboard_rk84;
 mod keyboard_studio;
 mod keyboard_ui;
 mod models;
@@ -18,6 +17,12 @@ mod mouse_3d;
 mod mouse_images;
 mod settings;
 mod single_instance;
+mod studio_keyboard;
+mod studio_modals;
+mod studio_mouse;
+mod studio_shell;
+mod studio_state;
+mod studio_theme;
 mod theme;
 mod tray;
 mod updater;
@@ -35,11 +40,10 @@ use device::{
 };
 use drivers::{BlockedDevice, request_hid_permission_macos};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
-    FontWeight, Global, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
-    NavigationDirection, Pixels, Point, QuitMode, Render, Rgba, ScrollHandle, SharedString, Size,
-    SystemNotification, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div,
-    point, prelude::*, pulsating_between, px, rgb, size,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Global, IntoElement,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, Point, QuitMode, Render, Rgba,
+    SharedString, Size, SystemNotification, Window, WindowBounds, WindowControlArea, WindowOptions,
+    actions, div, point, prelude::*, px, rgb, size,
 };
 
 actions!(
@@ -61,44 +65,6 @@ use settings::AppSettings;
 use theme::*;
 use tray::{GearTray, TrayAction};
 use updater::{CURRENT_VERSION, ReleaseInfo, UpdateStatus};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen {
-    Devices,
-    Studio,
-    Settings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StudioTab {
-    Overview,
-    Performance,
-    Buttons,
-    /// Keyboard-only dedicated RGB studio.
-    Lighting,
-}
-
-impl StudioTab {
-    const ALL: [Self; 3] = [Self::Overview, Self::Performance, Self::Buttons];
-    const KEYBOARD: [Self; 4] = [Self::Overview, Self::Performance, Self::Buttons, Self::Lighting];
-    const KEYBOARD_MECH_RGB: [Self; 3] = [Self::Overview, Self::Buttons, Self::Lighting];
-    const KEYBOARD_MECH_SINGLE: [Self; 2] = [Self::Overview, Self::Lighting];
-
-    fn label(self, lang: &str) -> String {
-        match self {
-            Self::Overview => i18n::tr(lang, "nav.overview"),
-            Self::Performance => i18n::tr(lang, "nav.performance"),
-            Self::Buttons => i18n::tr(lang, "nav.buttons"),
-            Self::Lighting => i18n::tr(lang, "kb.tab_lighting"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ButtonsMode {
-    Remap = 0,
-    Tester = 1,
-}
 
 fn button_slot_label(slot: ButtonSlot, lang: &str) -> String {
     match slot {
@@ -163,25 +129,80 @@ fn keystroke_to_hid_binding(ks: &gpui::Keystroke) -> Option<ButtonBinding> {
     }
     let key = ks.key.to_ascii_lowercase();
     let keycode = match key.as_str() {
-        "a" => 0x04, "b" => 0x05, "c" => 0x06, "d" => 0x07, "e" => 0x08, "f" => 0x09,
-        "g" => 0x0A, "h" => 0x0B, "i" => 0x0C, "j" => 0x0D, "k" => 0x0E, "l" => 0x0F,
-        "m" => 0x10, "n" => 0x11, "o" => 0x12, "p" => 0x13, "q" => 0x14, "r" => 0x15,
-        "s" => 0x16, "t" => 0x17, "u" => 0x18, "v" => 0x19, "w" => 0x1A, "x" => 0x1B,
-        "y" => 0x1C, "z" => 0x1D,
-        "1" => 0x1E, "2" => 0x1F, "3" => 0x20, "4" => 0x21, "5" => 0x22,
-        "6" => 0x23, "7" => 0x24, "8" => 0x25, "9" => 0x26, "0" => 0x27,
+        "a" => 0x04,
+        "b" => 0x05,
+        "c" => 0x06,
+        "d" => 0x07,
+        "e" => 0x08,
+        "f" => 0x09,
+        "g" => 0x0A,
+        "h" => 0x0B,
+        "i" => 0x0C,
+        "j" => 0x0D,
+        "k" => 0x0E,
+        "l" => 0x0F,
+        "m" => 0x10,
+        "n" => 0x11,
+        "o" => 0x12,
+        "p" => 0x13,
+        "q" => 0x14,
+        "r" => 0x15,
+        "s" => 0x16,
+        "t" => 0x17,
+        "u" => 0x18,
+        "v" => 0x19,
+        "w" => 0x1A,
+        "x" => 0x1B,
+        "y" => 0x1C,
+        "z" => 0x1D,
+        "1" => 0x1E,
+        "2" => 0x1F,
+        "3" => 0x20,
+        "4" => 0x21,
+        "5" => 0x22,
+        "6" => 0x23,
+        "7" => 0x24,
+        "8" => 0x25,
+        "9" => 0x26,
+        "0" => 0x27,
         "enter" | "numpadenter" => 0x28,
         "escape" => 0x29,
         "backspace" => 0x2A,
         "tab" => 0x2B,
         "space" => 0x2C,
-        "-" => 0x2D, "=" => 0x2E, "[" => 0x2F, "]" => 0x30, "\\" => 0x31,
-        ";" => 0x33, "'" => 0x34, "`" => 0x35, "," => 0x36, "." => 0x37, "/" => 0x38,
-        "f1" => 0x3A, "f2" => 0x3B, "f3" => 0x3C, "f4" => 0x3D, "f5" => 0x3E, "f6" => 0x3F,
-        "f7" => 0x40, "f8" => 0x41, "f9" => 0x42, "f10" => 0x43, "f11" => 0x44, "f12" => 0x45,
-        "insert" => 0x49, "home" => 0x4A, "pageup" => 0x4B, "delete" => 0x4C,
-        "end" => 0x4D, "pagedown" => 0x4E,
-        "right" => 0x4F, "left" => 0x50, "down" => 0x51, "up" => 0x52,
+        "-" => 0x2D,
+        "=" => 0x2E,
+        "[" => 0x2F,
+        "]" => 0x30,
+        "\\" => 0x31,
+        ";" => 0x33,
+        "'" => 0x34,
+        "`" => 0x35,
+        "," => 0x36,
+        "." => 0x37,
+        "/" => 0x38,
+        "f1" => 0x3A,
+        "f2" => 0x3B,
+        "f3" => 0x3C,
+        "f4" => 0x3D,
+        "f5" => 0x3E,
+        "f6" => 0x3F,
+        "f7" => 0x40,
+        "f8" => 0x41,
+        "f9" => 0x42,
+        "f10" => 0x43,
+        "f11" => 0x44,
+        "f12" => 0x45,
+        "insert" => 0x49,
+        "home" => 0x4A,
+        "pageup" => 0x4B,
+        "delete" => 0x4C,
+        "end" => 0x4D,
+        "pagedown" => 0x4E,
+        "right" => 0x4F,
+        "left" => 0x50,
+        "down" => 0x51,
+        "up" => 0x52,
         _ => return None,
     };
     Some(ButtonBinding::KeyCombo { modifiers, keycode })
@@ -221,7 +242,14 @@ fn button_binding_label(binding: ButtonBinding, lang: &str) -> String {
                 parts.push("Alt".into());
             }
             if (modifiers & 0x88) != 0 {
-                parts.push(if cfg!(target_os = "macos") { "Cmd" } else { "Win" }.into());
+                parts.push(
+                    if cfg!(target_os = "macos") {
+                        "Cmd"
+                    } else {
+                        "Win"
+                    }
+                    .into(),
+                );
             }
             if keycode != 0 {
                 parts.push(hid_keycode_name(keycode));
@@ -252,16 +280,6 @@ impl TestButton {
         Self::Back,
         Self::Forward,
     ];
-
-    fn from_mouse_button(b: MouseButton) -> Option<Self> {
-        match b {
-            MouseButton::Left => Some(Self::Left),
-            MouseButton::Right => Some(Self::Right),
-            MouseButton::Middle => Some(Self::Middle),
-            MouseButton::Navigate(NavigationDirection::Back) => Some(Self::Back),
-            MouseButton::Navigate(NavigationDirection::Forward) => Some(Self::Forward),
-        }
-    }
 
     fn label(self, lang: &str) -> String {
         match self {
@@ -886,8 +904,9 @@ fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand) {
                 kb.keymap[idx] = config.keys[0];
                 kb.keys[idx].mode = 2;
                 kb.keys[idx].socd_partner = 0xFF;
-                kb.keys[idx].dks_travel_um10 =
-                    config.dynamic_travel_um10.clamp(kb.min_travel_um10, kb.max_travel_um10);
+                kb.keys[idx].dks_travel_um10 = config
+                    .dynamic_travel_um10
+                    .clamp(kb.min_travel_um10, kb.max_travel_um10);
                 kb.keys[idx].dks_triggers = config.triggers;
             }
         }
@@ -1048,7 +1067,9 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
         } => devices
             .iter()
             .find(|d| &d.id == device_id)
-            .is_some_and(|d| d.settings.sleep_enabled == *enabled && d.settings.sleep_secs == *secs),
+            .is_some_and(|d| {
+                d.settings.sleep_enabled == *enabled && d.settings.sleep_secs == *secs
+            }),
         DeviceCommand::SetSensorMode { device_id, mode } => devices
             .iter()
             .find(|d| &d.id == device_id)
@@ -1063,12 +1084,15 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
             mode,
             brightness,
             speed,
-        } => devices.iter().find(|d| &d.id == device_id).is_some_and(|d| {
-            d.settings.dpi_led_enabled == *enabled
-                && d.settings.dpi_led_mode == *mode
-                && d.settings.dpi_led_brightness == (*brightness).min(2)
-                && d.settings.dpi_led_speed == (*speed).min(2)
-        }),
+        } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .is_some_and(|d| {
+                d.settings.dpi_led_enabled == *enabled
+                    && d.settings.dpi_led_mode == *mode
+                    && d.settings.dpi_led_brightness == (*brightness).min(2)
+                    && d.settings.dpi_led_speed == (*speed).min(2)
+            }),
         DeviceCommand::SetButtonBinding {
             device_id,
             slot,
@@ -1136,7 +1160,10 @@ fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> bool
                 let a = kb.keys.get(*key_a as usize).copied().unwrap_or_default();
                 let b = kb.keys.get(*key_b as usize).copied().unwrap_or_default();
                 if *enabled {
-                    a.mode == 7 && a.socd_partner == *key_b && b.mode == 7 && b.socd_partner == *key_a
+                    a.mode == 7
+                        && a.socd_partner == *key_b
+                        && b.mode == 7
+                        && b.socd_partner == *key_a
                 } else {
                     a.mode != 7 && b.mode != 7
                 }
@@ -1542,10 +1569,7 @@ pub struct GearCore {
 }
 
 impl GearCore {
-    fn new(
-        instance_guard: single_instance::SingleInstanceGuard,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(instance_guard: single_instance::SingleInstanceGuard, cx: &mut Context<Self>) -> Self {
         let mut settings = AppSettings::load();
         settings.launch_at_login = autostart::is_autostart_enabled();
 
@@ -1757,19 +1781,20 @@ impl GearCore {
                                 .is_none_or(|id| !self.real_devices.iter().any(|d| &d.id == id))
                         {
                             #[cfg(debug_assertions)]
-                            let preferred = match std::env::var("GEARAPP_INITIAL_DEVICE").ok().as_deref() {
-                                Some("keyboard") => self
-                                    .real_devices
-                                    .iter()
-                                    .find(|d| d.is_keyboard())
-                                    .map(|d| d.id.clone()),
-                                Some(id) => self
-                                    .real_devices
-                                    .iter()
-                                    .find(|d| d.id == id)
-                                    .map(|d| d.id.clone()),
-                                None => None,
-                            };
+                            let preferred =
+                                match std::env::var("GEARAPP_INITIAL_DEVICE").ok().as_deref() {
+                                    Some("keyboard") => self
+                                        .real_devices
+                                        .iter()
+                                        .find(|d| d.is_keyboard())
+                                        .map(|d| d.id.clone()),
+                                    Some(id) => self
+                                        .real_devices
+                                        .iter()
+                                        .find(|d| d.id == id)
+                                        .map(|d| d.id.clone()),
+                                    None => None,
+                                };
                             #[cfg(not(debug_assertions))]
                             let preferred: Option<String> = None;
                             self.selected_device_id = preferred
@@ -1843,8 +1868,7 @@ impl GearCore {
                     );
                     if from_mouse_button {
                         if let Some(d) = self.real_devices.iter().find(|d| d.name == device_name) {
-                            self.last_known_dpi
-                                .insert(d.id.clone(), (stage_index, dpi));
+                            self.last_known_dpi.insert(d.id.clone(), (stage_index, dpi));
                         }
                         let clean_name = if device_name.starts_with("ATK ") {
                             device_name
@@ -2122,10 +2146,10 @@ impl GearCore {
         if list.is_empty() {
             return None;
         }
-        if let Some(id) = &self.selected_device_id {
-            if let Some(found) = list.iter().find(|d| &d.id == id) {
-                return Some(found);
-            }
+        if let Some(id) = &self.selected_device_id
+            && let Some(found) = list.iter().find(|d| &d.id == id)
+        {
+            return Some(found);
         }
         list.first()
     }
@@ -2135,10 +2159,10 @@ impl GearCore {
             return None;
         }
         let target_id = self.selected_device_id.clone();
-        if let Some(id) = target_id {
-            if let Some(pos) = self.demo_devices.iter().position(|d| d.id == id) {
-                return self.demo_devices.get_mut(pos);
-            }
+        if let Some(id) = target_id
+            && let Some(pos) = self.demo_devices.iter().position(|d| d.id == id)
+        {
+            return self.demo_devices.get_mut(pos);
         }
         self.demo_devices.first_mut()
     }
@@ -2156,70 +2180,61 @@ impl GearCore {
             let lang = self.settings.language.clone();
             let bat_str = battery.to_string();
             let dev_name = display_name(&dev);
-            if let Some(&(prev_charging, prev_bat)) = self.last_charging_state.get(&dev.id) {
-                if self.settings.charging_alert {
-                    if !prev_charging && dev.charging {
-                        cx.show_system_notification(SystemNotification {
-                            tag: format!("gearapp-charge-{}", dev.id).into(),
-                            title: i18n::tr_fmt(
-                                &lang,
-                                "notify.charging_title",
-                                &[("device", &dev_name)],
-                            )
+            if let Some(&(prev_charging, prev_bat)) = self.last_charging_state.get(&dev.id)
+                && self.settings.charging_alert
+            {
+                if !prev_charging && dev.charging {
+                    cx.show_system_notification(SystemNotification {
+                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        title: i18n::tr_fmt(
+                            &lang,
+                            "notify.charging_title",
+                            &[("device", &dev_name)],
+                        )
+                        .into(),
+                        body: i18n::tr_fmt(&lang, "notify.charging_body", &[("battery", &bat_str)])
                             .into(),
-                            body: i18n::tr_fmt(
-                                &lang,
-                                "notify.charging_body",
-                                &[("battery", &bat_str)],
-                            )
+                        actions: Vec::new(),
+                    });
+                } else if dev.charging && battery >= 100 && prev_bat.is_some_and(|b| b < 100) {
+                    cx.show_system_notification(SystemNotification {
+                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        title: i18n::tr_fmt(&lang, "notify.full_title", &[("device", &dev_name)])
                             .into(),
-                            actions: Vec::new(),
-                        });
-                    } else if dev.charging
-                        && battery >= 100
-                        && prev_bat.is_some_and(|b| b < 100)
-                    {
-                        cx.show_system_notification(SystemNotification {
-                            tag: format!("gearapp-charge-{}", dev.id).into(),
-                            title: i18n::tr_fmt(
-                                &lang,
-                                "notify.full_title",
-                                &[("device", &dev_name)],
-                            )
-                            .into(),
-                            body: i18n::tr(&lang, "notify.full_body").into(),
-                            actions: Vec::new(),
-                        });
-                    } else if prev_charging && !dev.charging {
-                        cx.show_system_notification(SystemNotification {
-                            tag: format!("gearapp-charge-{}", dev.id).into(),
-                            title: i18n::tr_fmt(
-                                &lang,
-                                "notify.unplugged_title",
-                                &[("device", &dev_name)],
-                            )
-                            .into(),
-                            body: i18n::tr_fmt(
-                                &lang,
-                                "notify.unplugged_body",
-                                &[("battery", &bat_str)],
-                            )
-                            .into(),
-                            actions: Vec::new(),
-                        });
-                    }
+                        body: i18n::tr(&lang, "notify.full_body").into(),
+                        actions: Vec::new(),
+                    });
+                } else if prev_charging && !dev.charging {
+                    cx.show_system_notification(SystemNotification {
+                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        title: i18n::tr_fmt(
+                            &lang,
+                            "notify.unplugged_title",
+                            &[("device", &dev_name)],
+                        )
+                        .into(),
+                        body: i18n::tr_fmt(
+                            &lang,
+                            "notify.unplugged_body",
+                            &[("battery", &bat_str)],
+                        )
+                        .into(),
+                        actions: Vec::new(),
+                    });
                 }
             }
             self.last_charging_state
                 .insert(dev.id.clone(), (dev.charging, Some(battery)));
 
-            if dev.charging || battery > 20 {
+            let user_thresh = self.settings.low_battery_threshold.clamp(1, 20);
+            if dev.charging || battery > user_thresh {
                 self.last_battery_alert.remove(&dev.id);
                 continue;
             }
-            let threshold = match battery {
-                0..=5 => 5,
-                _ => 20,
+            let threshold = if battery <= 5 && user_thresh > 5 {
+                5
+            } else {
+                user_thresh
             };
             if self.settings.low_battery_alert
                 && self.last_battery_alert.get(&dev.id).copied() != Some(threshold)
@@ -2582,7 +2597,7 @@ impl GearCore {
                 DeviceCommand::SetButtonBinding { slot, binding, .. } => {
                     d.settings.button_bindings[slot.index()] = binding;
                 }
-                DeviceCommand::RefreshDevice { .. } | DeviceCommand::RescanAll | _ => {}
+                _ => {}
             }
         }
     }
@@ -2658,7 +2673,7 @@ impl Snapshot {
 }
 
 fn format_num_hz(hz: u32) -> String {
-    if hz >= 1000 && hz % 1000 == 0 {
+    if hz >= 1000 && hz.is_multiple_of(1000) {
         format!("{}K Hz", hz / 1000)
     } else {
         format!("{hz} Hz")
@@ -2697,33 +2712,6 @@ fn link_label(dev: &DeviceState, lang: &str) -> String {
     }
 }
 
-fn connection_label(conn: device::ConnectionKind, lang: &str) -> String {
-    use device::ConnectionKind::*;
-    let key = match conn {
-        Wireless1K => "connection.wireless_1k",
-        Wireless2K => "connection.wireless_2k",
-        Wireless4K => "connection.wireless_4k",
-        Wireless8K => "connection.wireless_8k",
-        NearLink => "connection.nearlink",
-        Wired1K => "connection.wired_1k",
-        Wired2K => "connection.wired_2k",
-        Wired4K => "connection.wired_4k",
-        Wired8K => "connection.wired_8k",
-        Bluetooth => "connection.bluetooth",
-        Sleeping => "connection.sleeping",
-        Disconnected => "connection.disconnected",
-    };
-    i18n::tr(lang, key)
-}
-
-fn link_icon_path(dev: &DeviceState) -> &'static str {
-    if dev.connection.is_wired() {
-        "icons/usb.svg"
-    } else {
-        "icons/wireless.svg"
-    }
-}
-
 fn battery_text(dev: &DeviceState) -> String {
     match dev.battery {
         Some(b) => format!("{b}%"),
@@ -2736,7 +2724,7 @@ fn format_hours_number(hours: f32) -> String {
         (hours.round() as u32).to_string()
     } else {
         let tenths = (hours * 10.0).round() as u32;
-        if tenths % 10 == 0 {
+        if tenths.is_multiple_of(10) {
             (tenths / 10).to_string()
         } else {
             format!("{}.{}", tenths / 10, tenths % 10)
@@ -2778,22 +2766,6 @@ fn firmware_label(dev: &DeviceState, lang: &str) -> String {
     }
 }
 
-fn battery_warning(dev: &DeviceState, lang: &str) -> Option<(String, Rgba)> {
-    if !dev.online {
-        return Some((i18n::tr(lang, "devices.battery_sleeping_hint"), TEXT_2));
-    }
-    if dev.charging {
-        return None;
-    }
-    match dev.battery? {
-        0..=1 => Some((i18n::tr(lang, "devices.battery_critical"), CRITICAL)),
-        2..=10 => Some((i18n::tr(lang, "devices.battery_very_low"), CRITICAL)),
-        11..=15 => Some((i18n::tr(lang, "devices.battery_low_15"), WARNING)),
-        16..=20 => Some((i18n::tr(lang, "devices.battery_low_20"), WARNING)),
-        _ => None,
-    }
-}
-
 fn open_locales_folder() {
     let Some(dir) = i18n::locales_dir() else {
         return;
@@ -2805,85 +2777,6 @@ fn open_locales_folder() {
     let _ = std::process::Command::new("explorer").arg(&dir).spawn();
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutTier {
-    /// Minimum / default window (`1000×701` up to `<1360px` wide or `<780px` tall).
-    Compact,
-    /// Medium widescreen (`>=1360px` wide).
-    Wide,
-    /// Fullscreen / 1080p+ Studio (`>=1600px` wide and `>=860px` tall).
-    Stage,
-}
-
-impl LayoutTier {
-    fn from_viewport(vp: Size<Pixels>) -> Self {
-        let w = f32::from(vp.width);
-        let h = f32::from(vp.height);
-        if w >= 1600.0 && h >= 860.0 {
-            Self::Stage
-        } else if w >= 1360.0 {
-            Self::Wide
-        } else {
-            Self::Compact
-        }
-    }
-}
-
-fn colorway_label(id: &str, fallback: &str, lang: &str) -> String {
-    if !lang.eq_ignore_ascii_case("vi") {
-        return fallback.to_string();
-    }
-    match id {
-        "black" => "Đen",
-        "white" => "Trắng",
-        "red" => "Đỏ",
-        "scarlet" => "Đỏ thẫm",
-        "rose-red" => "Đỏ hồng",
-        "metal-red" => "Đỏ kim loại",
-        "orange" => "Cam",
-        "pink" => "Hồng",
-        "silver" => "Bạc",
-        "purple" => "Tím",
-        "metal-purple" => "Tím kim loại",
-        "blue" => "Xanh dương",
-        "green" => "Xanh lá",
-        "yellow" => "Vàng",
-        "white-gold" => "Trắng vàng",
-        "gold" => "Vàng ánh kim",
-        "cyan" => "Xanh ngọc",
-        "gray" | "grey" => "Xám",
-        _ => fallback,
-    }
-    .to_string()
-}
-
-/// Adaptive content container that scales smoothly with viewport width
-/// (`960px` at `1000×701` up to `1560px` on `1920×991`) without abrupt resize snaps.
-fn content_wrap_for(vp: Size<Pixels>) -> Div {
-    let w = f32::from(vp.width);
-    let max_w = if w <= 1040.0 {
-        960.0
-    } else {
-        (w * 0.84).clamp(960.0, 1560.0)
-    };
-    div().w_full().max_w(px(max_w)).mx_auto().px(px(28.0))
-}
-
-/// Hero-probe key of the Overview showcase illustration slot.
-const SHOWCASE_HERO_KEY: &str = "showcase";
-
-/// Hero-probe key of a device card's illustration slot on the Devices screen.
-fn card_hero_key(device_id: &str) -> String {
-    format!("card:{device_id}")
-}
-
-/// A shared-element mouse flight queued for the screen being entered.
-#[derive(Clone)]
-struct PendingHero {
-    flight: HeroFlight,
-    device_id: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2905,33 +2798,16 @@ struct CachedRender3D {
 pub struct GearAppView {
     core: Entity<GearCore>,
     focus_handle: FocusHandle,
-    screen: Screen,
-    studio_tab: StudioTab,
-    settings_return: Screen,
-    active_studio_device_id: Option<String>,
-    nav_epoch: usize,
-    screen_epoch: usize,
-    nav_dir: NavDir,
-    last_nav_at: Option<Instant>,
-    hero: Option<PendingHero>,
-    hero_probe: HeroProbe,
-    #[allow(dead_code)]
+    #[cfg(target_os = "macos")]
     last_titlebar_click: Option<(Instant, Point<Pixels>)>,
     dpi_edit_text: Option<String>,
     dpi_edit_fresh: bool,
     dpi_roll: NumberRollTracker,
     btn_test: ButtonTesterState,
-    buttons_mode: ButtonsMode,
     selected_button_slot: ButtonSlot,
     remap_category: usize,
     recording_key_slot: Option<ButtonSlot>,
     pending_left_click_warn: Option<(String, ButtonSlot, ButtonBinding)>,
-    pending_reset_buttons_confirm: Option<String>,
-    dpi_bar_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    dpi_bar_dragging: bool,
-    devices_scroll: ScrollHandle,
-    studio_scroll: ScrollHandle,
-    settings_scroll: ScrollHandle,
     orbit_yaw: f32,
     orbit_pitch: f32,
     orbit_dragging: Option<(Point<Pixels>, f32, f32)>,
@@ -2941,18 +2817,15 @@ pub struct GearAppView {
     kb_selection: Vec<u8>,
     kb_remap_slot: u8,
     kb_remap_category: usize,
-    kb_inspector_tab: usize,
-    kb_light_dock: usize,
     kb_rt_linked: bool,
-    kb_slider_drag: Option<keyboard_studio::KbDrag>,
     kb_slider_bounds: keyboard_studio::KbSliderBounds,
     kb_layer: u8,
-    kb_keymap_dock: usize,
     kb_combo_mods: u8,
-    kb_adv: Option<keyboard_studio::KbAdvDraft>,
-    kb_reset_confirm: Option<String>,
     /// Odometer history of keyboard slider value pills.
     kb_rolls: keyboard_studio::KbRolls,
+    /// Unified Adaptive Pro-App Studio V2 UI state.
+    studio: studio_state::StudioUiState,
+    started: Instant,
 }
 
 impl GearAppView {
@@ -2961,66 +2834,21 @@ impl GearAppView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         #[allow(unused_mut)]
-        let (mut screen, mut studio_tab, mut settings_return) =
-            (Screen::Devices, StudioTab::Overview, Screen::Devices);
-        #[cfg(debug_assertions)]
-        if let Ok(view) = std::env::var("GEARAPP_INITIAL_VIEW") {
-            match view.as_str() {
-                "overview" => {
-                    screen = Screen::Studio;
-                    studio_tab = StudioTab::Overview;
-                }
-                "performance" => {
-                    screen = Screen::Studio;
-                    studio_tab = StudioTab::Performance;
-                }
-                "buttons" => {
-                    screen = Screen::Studio;
-                    studio_tab = StudioTab::Buttons;
-                }
-                "lighting" => {
-                    screen = Screen::Studio;
-                    studio_tab = StudioTab::Lighting;
-                }
-                "settings" => {
-                    screen = Screen::Settings;
-                    settings_return = Screen::Studio;
-                }
-                _ => {}
-            }
-        }
-        #[allow(unused_mut)]
         let mut view = Self {
             core,
             focus_handle,
-            screen,
-            studio_tab,
-            settings_return,
-            active_studio_device_id: None,
-            nav_epoch: 0,
-            screen_epoch: 0,
-            nav_dir: NavDir::Up,
-            last_nav_at: None,
-            hero: None,
-            hero_probe: HeroProbe::default(),
+            #[cfg(target_os = "macos")]
             last_titlebar_click: None,
             dpi_edit_text: None,
             dpi_edit_fresh: false,
             dpi_roll: NumberRollTracker::default(),
             btn_test: ButtonTesterState::default(),
-            buttons_mode: ButtonsMode::Remap,
             selected_button_slot: ButtonSlot::Left,
             remap_category: 0,
             recording_key_slot: None,
             pending_left_click_warn: None,
-            pending_reset_buttons_confirm: None,
-            dpi_bar_bounds: Rc::new(RefCell::new(None)),
-            dpi_bar_dragging: false,
-            devices_scroll: ScrollHandle::new(),
-            studio_scroll: ScrollHandle::new(),
-            settings_scroll: ScrollHandle::new(),
-            orbit_yaw: -0.62,
-            orbit_pitch: 0.76,
+            orbit_yaw: mouse_3d::THREE_QUARTER.0,
+            orbit_pitch: mouse_3d::THREE_QUARTER.1,
             orbit_dragging: None,
             orbit_drag_moved: false,
             orbit_bounds: Rc::new(RefCell::new(None)),
@@ -3028,77 +2856,80 @@ impl GearAppView {
             kb_selection: Vec::new(),
             kb_remap_slot: 14,
             kb_remap_category: 0,
-            kb_inspector_tab: 0,
-            kb_light_dock: 0,
             kb_rt_linked: true,
-            kb_slider_drag: None,
             kb_slider_bounds: keyboard_studio::KbSliderBounds::default(),
             kb_layer: 0,
-            kb_keymap_dock: 0,
             kb_combo_mods: 0x01,
-            kb_adv: None,
-            kb_reset_confirm: None,
             kb_rolls: keyboard_studio::KbRolls::default(),
+            studio: studio_state::StudioUiState::default(),
+            started: Instant::now(),
         };
-        // Snapshot helpers: preselect keyboard dock sub-tab / Fn layer.
+        // Snapshot helpers: preselect view, dark mode, or keyboard sub-states in debug builds.
         #[cfg(debug_assertions)]
         {
-            if let Some(n) = std::env::var("GEARAPP_KB_DOCK").ok().and_then(|v| v.parse::<usize>().ok()) {
-                view.kb_inspector_tab = n;
-                view.kb_keymap_dock = n;
-                view.kb_light_dock = n;
+            if let Ok(view_name) = std::env::var("GEARAPP_INITIAL_VIEW") {
+                // Keep the requested demo tool through the initial device sync.
+                view.studio.tool_synced_device =
+                    view.core.read(cx).selected_device().map(|d| d.id.clone());
+                match view_name.as_str() {
+                    "dpi" | "overview" => view.studio.tool = studio_state::StudioTool::Dpi,
+                    "performance" | "perf" => view.studio.tool = studio_state::StudioTool::Perf,
+                    "buttons" | "map" => view.studio.tool = studio_state::StudioTool::Map,
+                    "test" => view.studio.tool = studio_state::StudioTool::Test,
+                    "key" | "actuation" => view.studio.tool = studio_state::StudioTool::Key,
+                    "extra" | "advanced" => view.studio.tool = studio_state::StudioTool::Extra,
+                    "lighting" | "light" => view.studio.tool = studio_state::StudioTool::Light,
+                    "settings" => {
+                        view.studio.dialog = studio_state::StudioDialog::Settings { tab: 0 };
+                    }
+                    "settings:notifications" => {
+                        view.studio.dialog = studio_state::StudioDialog::Settings { tab: 1 };
+                    }
+                    "settings:updates" => {
+                        view.studio.dialog = studio_state::StudioDialog::Settings { tab: 2 };
+                    }
+                    "help" => view.studio.dialog = studio_state::StudioDialog::HelpMenu,
+                    "tour" | "tour:2" | "tour:3" | "tour:4" => {
+                        if let Some(dev) = view.core.read(cx).selected_device() {
+                            view.studio.tool = studio_state::StudioTool::default_for(dev);
+                        }
+                        let step = view_name
+                            .strip_prefix("tour:")
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            - 1;
+                        view.studio.dialog = studio_state::StudioDialog::Walkthrough { step };
+                    }
+                    "explainer:rt" => {
+                        view.studio.dialog =
+                            studio_state::StudioDialog::Explainer(studio_state::HelpTopic::Rt);
+                    }
+                    "explainer:dks" => {
+                        view.studio.dialog =
+                            studio_state::StudioDialog::Explainer(studio_state::HelpTopic::Dks);
+                    }
+                    "explainer:motion" => {
+                        view.studio.dialog =
+                            studio_state::StudioDialog::Explainer(studio_state::HelpTopic::Motion);
+                    }
+                    _ => {}
+                }
+            }
+            if std::env::var("GEARAPP_DARK_MODE").is_ok_and(|v| v == "1" || v == "true") {
+                view.core.update(cx, |core, _| {
+                    core.settings.dark_mode = true;
+                });
+            }
+            if std::env::var("GEARAPP_DARK_MODE").is_ok_and(|v| v == "0" || v == "false") {
+                view.core.update(cx, |core, _| {
+                    core.settings.dark_mode = false;
+                });
             }
             if std::env::var("GEARAPP_KB_LAYER").is_ok_and(|v| v == "fn") {
                 view.kb_layer = 1;
             }
         }
         view
-    }
-
-    /// Starts a navigation: bumps the transition epochs that key every
-    /// entrance animation, and drops any stale hero flight.
-    fn begin_nav(&mut self, dir: NavDir, screen_changed: bool) {
-        self.nav_dir = dir;
-        self.nav_epoch = self.nav_epoch.wrapping_add(1);
-        if screen_changed {
-            self.screen_epoch = self.screen_epoch.wrapping_add(1);
-        }
-        self.last_nav_at = Some(Instant::now());
-        self.hero = None;
-        self.dpi_roll.settle();
-        self.recording_key_slot = None;
-        self.pending_left_click_warn = None;
-        self.pending_reset_buttons_confirm = None;
-        self.dpi_bar_dragging = false;
-        self.kb_slider_drag = None;
-        self.kb_reset_confirm = None;
-    }
-
-    /// Returns `true` only shortly after an actual screen/tab navigation so
-    /// resizing or maximizing the window across `LayoutTier` breakpoints never
-    /// replays entrance fade-ins mid-resize.
-    fn should_animate_nav(&self) -> bool {
-        self.last_nav_at
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(650))
-    }
-
-    /// Shared Studio tab entrance (mouse **and** keyboard): a directional
-    /// glide that follows the tab-switch direction, instant on first open or
-    /// on resize. `delay_ms` staggers cards (clamped to 60 ms by `Reveal::nav`).
-    fn nav_reveal(&self, delay_ms: u64) -> Reveal {
-        if !self.should_animate_nav() || self.nav_epoch == 0 {
-            Reveal::instant()
-        } else {
-            Reveal::nav(self.nav_dir, delay_ms)
-        }
-    }
-
-    /// Wraps a Studio card in the shared [`Self::nav_reveal`] entrance.
-    fn nav_in<E>(&self, id: &'static str, delay_ms: u64, el: E) -> AnyElement
-    where
-        E: Styled + IntoElement + 'static,
-    {
-        reveal((id, self.nav_epoch), self.nav_reveal(delay_ms), el)
     }
 
     fn request_button_binding(
@@ -3144,112 +2975,9 @@ impl GearAppView {
         );
     }
 
-    fn open_device(&mut self, device_id: String, cx: &mut Context<Self>) {
-        self.dpi_edit_text = None;
-        let from = self.hero_probe.get(&card_hero_key(&device_id));
-        let hero_device = device_id.clone();
-        let sync_device = device_id.clone();
-        self.active_studio_device_id = Some(device_id.clone());
-        self.core.update(cx, |core, cx| {
-            core.selected_device_id = Some(device_id);
-            core.refresh_tray_tooltip();
-            if !core.demo_mode && !core.real_devices.is_empty() {
-                core.worker.send(DeviceCommand::SyncDeviceOnOpen {
-                    device_id: sync_device,
-                });
-            }
-            cx.notify();
-        });
-        self.screen = Screen::Studio;
-        self.studio_tab = StudioTab::Overview;
-        // Keyboard UI state never leaks across devices.
-        self.kb_selection.clear();
-        self.kb_remap_slot = 14;
-        self.kb_layer = 0;
-        self.kb_adv = None;
-        self.kb_rolls.reset();
-        self.begin_nav(NavDir::Forward, true);
-        // Shared-element flight: card illustration → Overview showcase.
-        self.hero = from.map(|from| PendingHero {
-            flight: HeroFlight {
-                from,
-                epoch: self.nav_epoch,
-            },
-            device_id: hero_device,
-        });
-        cx.notify();
-    }
-
-    fn show_devices(&mut self, cx: &mut Context<Self>) {
-        self.commit_dpi_edit(cx);
-        if self.screen != Screen::Devices {
-            let from_showcase =
-                self.screen == Screen::Studio && self.studio_tab == StudioTab::Overview;
-            let device_id = self.core.read(cx).selected_device().map(|d| d.id.clone());
-            self.screen = Screen::Devices;
-            self.active_studio_device_id = None;
-            self.begin_nav(NavDir::Back, true);
-            // Reverse shared-element flight: showcase → the device's card.
-            if from_showcase
-                && let (Some(device_id), Some(from)) =
-                    (device_id, self.hero_probe.get(SHOWCASE_HERO_KEY))
-            {
-                self.hero = Some(PendingHero {
-                    flight: HeroFlight {
-                        from,
-                        epoch: self.nav_epoch,
-                    },
-                    device_id,
-                });
-            }
-            cx.notify();
-        }
-    }
-
-    fn set_studio_tab(&mut self, tab: StudioTab, cx: &mut Context<Self>) {
-        self.commit_dpi_edit(cx);
-        if self.studio_tab != tab {
-            let dir = if (tab as usize) > (self.studio_tab as usize) {
-                NavDir::Forward
-            } else {
-                NavDir::Back
-            };
-            self.studio_tab = tab;
-            self.begin_nav(dir, false);
-            cx.notify();
-        }
-    }
-
-    fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.commit_dpi_edit(cx);
-        if self.screen != Screen::Settings {
-            self.settings_return = self.screen;
-            self.screen = Screen::Settings;
-            self.begin_nav(NavDir::Forward, true);
-            cx.notify();
-        }
-    }
-
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        let mut target = self.settings_return;
-        if target == Screen::Studio {
-            let core = self.core.read(cx);
-            let still_present = match &self.active_studio_device_id {
-                Some(id) => core.active_devices().iter().any(|d| &d.id == id),
-                None => core.selected_device().is_some(),
-            };
-            if !still_present {
-                target = Screen::Devices;
-                self.active_studio_device_id = None;
-            }
-        }
-        self.screen = target;
-        self.begin_nav(NavDir::Back, true);
-        cx.notify();
-    }
-
     fn send(&mut self, cmd: DeviceCommand, cx: &mut Context<Self>) {
-        self.core.update(cx, |core, cx| core.dispatch_command(cmd, cx));
+        self.core
+            .update(cx, |core, cx| core.dispatch_command(cmd, cx));
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -3294,63 +3022,6 @@ impl GearAppView {
             core.refresh_tray_tooltip();
             cx.notify();
         });
-        self.screen = Screen::Devices;
-        self.active_studio_device_id = None;
-        cx.notify();
-    }
-
-    fn adjust_dpi(&mut self, delta: i32, cx: &mut Context<Self>) {
-        self.commit_dpi_edit(cx);
-        let Some(dev) = self.core.read(cx).selected_device().cloned() else {
-            return;
-        };
-        let stage = dev.settings.active_dpi_index;
-        let next = (dev.settings.active_dpi() as i32 + delta)
-            .clamp(dev.sensor.min_dpi() as i32, dev.sensor.max_dpi() as i32) as u32;
-        self.send(
-            DeviceCommand::SetStageDpi {
-                device_id: dev.id,
-                stage_index: stage,
-                dpi: next,
-            },
-            cx,
-        );
-    }
-
-    fn set_dpi_from_bar_x(
-        &mut self,
-        x: Pixels,
-        min_dpi: u32,
-        max_dpi: u32,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(bounds) = *self.dpi_bar_bounds.borrow() else {
-            return;
-        };
-        let w = f32::from(bounds.size.width).max(1.0);
-        let ratio = (f32::from(x - bounds.origin.x) / w).clamp(0.0, 1.0);
-        let next = dpi_ratio_to_value(ratio, min_dpi, max_dpi, 50);
-        let Some(dev) = self.core.read(cx).selected_device().cloned() else {
-            return;
-        };
-        if next == dev.settings.active_dpi() {
-            return;
-        }
-        let stage = dev.settings.active_dpi_index;
-        self.send(
-            DeviceCommand::SetStageDpi {
-                device_id: dev.id,
-                stage_index: stage,
-                dpi: next,
-            },
-            cx,
-        );
-    }
-
-    fn start_dpi_edit(&mut self, active_dpi: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.dpi_edit_text = Some(active_dpi.to_string());
-        self.dpi_edit_fresh = true;
-        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -3360,34 +3031,87 @@ impl GearAppView {
         };
         self.dpi_edit_fresh = false;
         let trimmed = raw.trim();
-        if let Ok(parsed) = trimmed.parse::<u32>() {
-            if let Some(dev) = self.core.read(cx).selected_device().cloned() {
-                let clamped = parsed.clamp(dev.sensor.min_dpi(), dev.sensor.max_dpi());
-                let stage = dev.settings.active_dpi_index;
-                if clamped != dev.settings.active_dpi() {
-                    self.send(
-                        DeviceCommand::SetStageDpi {
-                            device_id: dev.id,
-                            stage_index: stage,
-                            dpi: clamped,
-                        },
-                        cx,
-                    );
-                }
+        if let Ok(parsed) = trimmed.parse::<u32>()
+            && let Some(dev) = self.core.read(cx).selected_device().cloned()
+        {
+            let clamped = parsed.clamp(dev.sensor.min_dpi(), dev.sensor.max_dpi());
+            let stage = dev.settings.active_dpi_index;
+            if clamped != dev.settings.active_dpi() {
+                self.send(
+                    DeviceCommand::SetStageDpi {
+                        device_id: dev.id,
+                        stage_index: stage,
+                        dpi: clamped,
+                    },
+                    cx,
+                );
             }
         }
         cx.notify();
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if (self.pending_left_click_warn.is_some()
-            || self.pending_reset_buttons_confirm.is_some()
-            || self.kb_reset_confirm.is_some())
+        // Handle ActionPicker search & live key capture first.
+        if let studio_state::StudioDialog::ActionPicker(ref mut ap) = self.studio.dialog {
+            let key = ev.keystroke.key.as_str();
+            if key == "escape" {
+                if ap.capture {
+                    ap.capture = false;
+                } else {
+                    self.studio.dialog = studio_state::StudioDialog::None;
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if ap.capture {
+                if let Some(ButtonBinding::KeyCombo { keycode: hid, .. }) =
+                    keystroke_to_hid_binding(&ev.keystroke)
+                {
+                    self.v2_apply_action_picker([0, 0, hid, 0], cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if key == "backspace" {
+                ap.query.pop();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if let Some(ch) = ev.keystroke.key_char.as_deref()
+                && !ev.keystroke.modifiers.control
+                && !ev.keystroke.modifiers.platform
+                && !ev.keystroke.modifiers.alt
+                && ch.chars().all(|c| !c.is_control())
+            {
+                ap.query.push_str(ch);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            return;
+        }
+        if !matches!(self.studio.dialog, studio_state::StudioDialog::None)
             && ev.keystroke.key.as_str() == "escape"
         {
+            self.studio.dialog = studio_state::StudioDialog::None;
             self.pending_left_click_warn = None;
-            self.pending_reset_buttons_confirm = None;
-            self.kb_reset_confirm = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if matches!(
+            self.studio.dialog,
+            studio_state::StudioDialog::HelpMenu
+                | studio_state::StudioDialog::Walkthrough { .. }
+                | studio_state::StudioDialog::Explainer(_)
+        ) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.pending_left_click_warn.is_some() && ev.keystroke.key.as_str() == "escape" {
+            self.pending_left_click_warn = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -3447,7 +3171,11 @@ impl GearAppView {
                 return;
             }
             "up" | "down" => {
-                let step = if ev.keystroke.modifiers.shift { 200 } else { 50 };
+                let step = if ev.keystroke.modifiers.shift {
+                    200
+                } else {
+                    50
+                };
                 let delta = if key == "up" { step } else { -step };
                 if let Some(dev) = self.core.read(cx).selected_device().cloned() {
                     let cur = self
@@ -3482,20 +3210,19 @@ impl GearAppView {
             .as_deref()
             .and_then(|s| s.chars().next())
             .or_else(|| (key.len() == 1).then(|| key.chars().next()).flatten())
+            && ch.is_ascii_digit()
         {
-            if ch.is_ascii_digit() {
-                if let Some(buf) = &mut self.dpi_edit_text {
-                    if self.dpi_edit_fresh {
-                        buf.clear();
-                        self.dpi_edit_fresh = false;
-                    }
-                    if buf.len() < 5 {
-                        buf.push(ch);
-                    }
+            if let Some(buf) = &mut self.dpi_edit_text {
+                if self.dpi_edit_fresh {
+                    buf.clear();
+                    self.dpi_edit_fresh = false;
                 }
-                cx.stop_propagation();
-                cx.notify();
+                if buf.len() < 5 {
+                    buf.push(ch);
+                }
             }
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 
@@ -3523,1247 +3250,12 @@ impl GearAppView {
             let origin_before = window.bounds().origin;
             window.start_window_move();
             let moved = window.bounds().origin != origin_before;
-            self.last_titlebar_click = if moved { None } else { Some((now, ev.position)) };
+            self.last_titlebar_click = if moved {
+                None
+            } else {
+                Some((now, ev.position))
+            };
         }
-    }
-
-    fn unified_bar(
-        &self,
-        window: &Window,
-        snap: &Snapshot,
-        left: AnyElement,
-        center: Option<(AnyElement, f32)>,
-        right: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let run_in_bg = snap.settings.run_in_background;
-        let is_fullscreen = window.is_fullscreen();
-        let mac_left_pad = if cfg!(target_os = "macos") && !is_fullscreen {
-            px(86.0)
-        } else {
-            px(20.0)
-        };
-        // Toolbar contents cross-fade cleanly on screen changes (instant on initial launch).
-        let epoch = self.screen_epoch;
-        let instant_bar = epoch == 0 || motion_disabled();
-        let bar_fade = move |name: &'static str, delay_ms: u64, el: Div| -> AnyElement {
-            if instant_bar {
-                el.into_any_element()
-            } else {
-                el.with_animation((name, epoch), motion(delay_ms, 160), |d, t| d.opacity(t))
-                    .into_any_element()
-            }
-        };
-        let bar = div()
-            .id("unified-titlebar")
-            .w_full()
-            .h(px(52.0))
-            .flex_none()
-            .bg(CHROME)
-            .border_b_1()
-            .border_color(HAIRLINE);
-        #[cfg(target_os = "macos")]
-        let bar = bar.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(Self::handle_titlebar_mouse_down),
-        );
-        let has_center = center.is_some();
-        let center_w = center.as_ref().map(|c| c.1).unwrap_or(312.0);
-        let center_extra = (center_w - 312.0) * 0.5;
-        bar
-            .relative()
-            .flex()
-            .items_center()
-            .pl(mac_left_pad)
-            .pr(if cfg!(target_os = "macos") {
-                px(20.0)
-            } else {
-                px(0.0)
-            })
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .when(has_center, |d| {
-                        // Compensate for macOS traffic lights shifting the flex midpoint rightward
-                        // so long device names (e.g. "MonsGeek FUN60 PRO") truncate cleanly before
-                        // the centered 312px Studio tab pill.
-                        let pad_r = if cfg!(target_os = "macos") && !is_fullscreen {
-                            198.0
-                        } else {
-                            168.0
-                        } + center_extra;
-                        d.pr(px(pad_r))
-                    })
-                    .child(bar_fade(
-                        "bar-left",
-                        0,
-                        div()
-                            .flex_initial()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .child(left),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(8.0))
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .when(has_center, |d| d.pl(px(164.0 + center_extra)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(8.0))
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .when(is_fullscreen, |d| {
-                        d.child(
-                            button(
-                                "exit-fullscreen",
-                                i18n::tr(&snap.settings.language, "nav.exit_fullscreen"),
-                                ButtonKind::Ghost,
-                            )
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .mr(px(8.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(|_, window, _| window.toggle_fullscreen()),
-                        )
-                    })
-                    .child(bar_fade(
-                        "bar-right",
-                        0,
-                        div().flex_none().flex().items_center().child(right),
-                    ))
-                    .when(!cfg!(target_os = "macos"), |d| {
-                        d.child(self.window_controls(window, run_in_bg))
-                    }),
-            )
-            .when_some(center, |bar, (c, cw)| {
-                // True mathematical window-center positioning (fixes macOS +33px traffic-light offset).
-                bar.child(
-                    div()
-                        .absolute()
-                        .left(gpui::relative(0.5))
-                        .ml(px(-cw * 0.5))
-                        .top(px(8.0))
-                        .w(px(cw))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(bar_fade("bar-center", 0, div().w_full().child(c))),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn window_controls(&self, window: &Window, run_in_bg: bool) -> impl IntoElement {
-        let maximized = window.is_maximized();
-        let _ = run_in_bg;
-        // On Windows, `WindowControlArea::{Min, Max, Close}` is handled natively by
-        // `gpui_platform_windows` (`WM_NCHITTEST` + `WM_NCLBUTTONUP`), which properly
-        // toggles `SW_MAXIMIZE` <-> `SW_NORMAL` (whereas `window.zoom_window()` only
-        // calls `SW_MAXIMIZE`), enables Windows 11 Snap Layouts on hover, and posts
-        // `WM_CLOSE` through `on_window_closed`. Do NOT intercept with `stop_propagation`
-        // or `on_click` on Windows.
-        let min_btn = div()
-            .id("win-btn-min")
-            .w(px(46.0))
-            .h_full()
-            .window_control_area(WindowControlArea::Min)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(11.0))
-            .text_color(TEXT_2)
-            .hover(|s| s.bg(HOVER).text_color(TEXT))
-            .child("—");
-        let max_btn = div()
-            .id("win-btn-max")
-            .w(px(46.0))
-            .h_full()
-            .window_control_area(WindowControlArea::Max)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(11.0))
-            .text_color(TEXT_2)
-            .hover(|s| s.bg(HOVER).text_color(TEXT))
-            .child(if maximized { "❐" } else { "□" });
-        let close_btn = div()
-            .id("win-btn-close")
-            .w(px(46.0))
-            .h_full()
-            .window_control_area(WindowControlArea::Close)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.0))
-            .text_color(TEXT_2)
-            .hover(|s| s.bg(rgb(0xe81123)).text_color(ON_ACCENT))
-            .child("✕");
-
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let (min_btn, max_btn, close_btn) = (
-            min_btn.on_click(|_, window, _| window.minimize_window()),
-            max_btn.on_click(|_, window, _| window.zoom_window()),
-            close_btn.on_click(move |_, window, cx| {
-                window.remove_window();
-                if !run_in_bg {
-                    cx.quit();
-                }
-            }),
-        );
-
-        div()
-            .h(px(52.0))
-            .ml(px(8.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .child(min_btn)
-            .child(max_btn)
-            .child(close_btn)
-    }
-
-    fn update_banner(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let UpdateStatus::Available(release) = &snap.update_status else {
-            return None;
-        };
-        let lang = &snap.settings.language;
-        let rel_install = release.clone();
-        let rel_url = release.html_url.clone();
-
-        Some(
-            panel()
-                .px(px(14.0))
-                .py(px(10.0))
-                .border_color(ACCENT.alpha(0.45))
-                .bg(SURFACE)
-                .shadow(elevation())
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().size(px(7.0)).rounded_full().bg(ACCENT))
-                        .child(
-                            label(
-                                i18n::tr_fmt(
-                                    lang,
-                                    "settings.update_banner_available",
-                                    &[("version", &release.version)],
-                                ),
-                                12.5,
-                                TEXT,
-                            )
-                            .font_weight(FontWeight::MEDIUM),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            button(
-                                "banner-install-update",
-                                i18n::tr(lang, "settings.update_and_restart"),
-                                ButtonKind::Primary,
-                            )
-                            .h(px(28.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let r = rel_install.clone();
-                                this.core.update(cx, |core, cx| {
-                                    core.trigger_update_install(r, false, cx);
-                                });
-                            })),
-                        )
-                        .child(
-                            button(
-                                "banner-release-notes",
-                                i18n::tr(lang, "settings.update_notes"),
-                                ButtonKind::Ghost,
-                            )
-                                .h(px(28.0))
-                                .on_click(move |_, _, _| {
-                                    updater::open_url_in_browser(&rel_url)
-                                }),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn error_banner(&self, snap: &Snapshot, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (msg, is_err) = snap.status_banner.as_ref()?;
-        if !*is_err {
-            return None;
-        }
-        Some(
-            panel()
-                .pl(px(14.0))
-                .pr(px(10.0))
-                .py(px(9.0))
-                .bg(SURFACE)
-                .border_color(CRITICAL.alpha(0.48))
-                .shadow(elevation())
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(icon("icons/alert.svg", 14.0, CRITICAL))
-                .child(label(msg.clone(), 12.5, CRITICAL).font_weight(FontWeight::MEDIUM))
-                .child(
-                    div()
-                        .id("error-banner-dismiss")
-                        .size(px(22.0))
-                        .flex_none()
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(CRITICAL.alpha(0.16)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core.update(cx, |core, cx| core.dismiss_status_banner(cx));
-                        }))
-                        .child(label("×", 15.0, CRITICAL).font_weight(FontWeight::SEMIBOLD)),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn hotplug_toast(&self, snap: &Snapshot) -> Option<AnyElement> {
-        let (msg, connected) = snap.hotplug_toast.as_ref()?;
-        let accent = if *connected { POSITIVE } else { WARNING };
-        Some(
-            panel()
-                .px(px(14.0))
-                .py(px(9.0))
-                .bg(SURFACE)
-                .border_color(accent.alpha(0.42))
-                .shadow(elevation())
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().size(px(7.0)).rounded_full().bg(accent))
-                .child(label(msg.clone(), 12.5, TEXT).font_weight(FontWeight::MEDIUM))
-                .into_any_element(),
-        )
-    }
-
-    // ── Screen 1: Devices (Dedicated Square-Card Gallery) ───────────────────
-
-    fn devices_screen(
-        &self,
-        window: &Window,
-        snap: &Snapshot,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lang = &snap.settings.language;
-        let left = div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(label("GearApp", 15.0, TEXT).font_weight(FontWeight::SEMIBOLD))
-            .when(snap.in_demo(), |d| {
-                d.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded_full()
-                        .bg(WARNING.alpha(0.14))
-                        .border_1()
-                        .border_color(WARNING.alpha(0.35))
-                        .child(
-                            label(i18n::tr(lang, "common.demo"), 11.0, WARNING)
-                                .font_weight(FontWeight::MEDIUM),
-                        ),
-                )
-            })
-            .into_any_element();
-
-        let right = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .when(snap.in_demo(), |d| {
-                d.child(
-                    button("exit-demo", i18n::tr(lang, "common.exit_demo"), ButtonKind::Ghost)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| this.exit_demo(cx))),
-                )
-            })
-            .child(
-                svg_icon_button("devices-settings", "icons/gear.svg", snap.has_update())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
-            )
-            .into_any_element();
-
-        let bar = self.unified_bar(window, snap, left, None, right, cx);
-
-        let viewport = window.viewport_size();
-        let tier = LayoutTier::from_viewport(viewport);
-
-        let body: AnyElement = if !snap.devices.is_empty() {
-            let single = snap.devices.len() == 1;
-            let (base_w, base_h, base_art) = match (single, tier) {
-                (true, LayoutTier::Stage) => (520.0, 480.0, 1.04),
-                (true, LayoutTier::Wide) => (448.0, 424.0, 0.94),
-                (true, LayoutTier::Compact) => (404.0, 388.0, 0.88),
-                (false, LayoutTier::Stage) => (468.0, 456.0, 0.96),
-                (false, LayoutTier::Wide) => (384.0, 384.0, 0.82),
-                (false, LayoutTier::Compact) => (336.0, 342.0, 0.72),
-            };
-            // Balanced grid: choose a column count that divides the device
-            // count evenly (4 → 4 columns, else 2×2) so no card is orphaned,
-            // shrinking cards by at most 15% to make the row fit.
-            let card_gap = if tier == LayoutTier::Stage { 28.0 } else { 22.0 };
-            let n_dev = snap.devices.len();
-            let avail_w = (f32::from(viewport.width) - 56.0).max(240.0);
-            let candidates: Vec<usize> = match n_dev {
-                1 => vec![1],
-                2 => vec![2, 1],
-                3 => vec![3, 1],
-                4 => vec![4, 2, 1],
-                n => (1..=n.min(5)).rev().collect(),
-            };
-            let (grid_cols, card_w) = candidates
-                .iter()
-                .find_map(|&c| {
-                    let w = ((avail_w - card_gap * (c as f32 - 1.0)) / c as f32).min(base_w);
-                    (w >= base_w * 0.85).then_some((c, w))
-                })
-                .unwrap_or((1, base_w.min(avail_w)));
-            let card_k = card_w / base_w;
-            let card_h = base_h * card_k;
-            let art_scale = base_art * card_k;
-            let show_stage_meta = true;
-            let cards: Vec<AnyElement> = snap
-                .devices
-                .iter()
-                .enumerate()
-                .map(|(i, dev)| {
-                    self.device_square_card(
-                        dev,
-                        snap.mouse_images.get(&dev.id).cloned(),
-                        i,
-                        card_w,
-                        card_h,
-                        art_scale,
-                        show_stage_meta,
-                        viewport,
-                        lang,
-                        cx,
-                    )
-                })
-                .collect();
-
-            let is_scanning = snap.scanning && !snap.in_demo();
-            let scan_btn = div()
-                .id("devices-rescan")
-                .h(px(30.0))
-                .min_w(px(136.0))
-                .px(px(12.0))
-                .rounded(px(7.5))
-                .bg(RAISED)
-                .border_1()
-                .border_color(HAIRLINE_STRONG)
-                .cursor_pointer()
-                .hover(|s| s.bg(HOVER))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .on_click(cx.listener(|this, _, _, cx| this.rescan(cx)))
-                .child(icon("icons/refresh.svg", 13.0, TEXT_2))
-                .child(
-                    label(
-                        if is_scanning {
-                            i18n::tr(lang, "devices.scanning")
-                        } else {
-                            i18n::tr(lang, "devices.scan")
-                        },
-                        12.5,
-                        TEXT,
-                    )
-                    .font_weight(FontWeight::MEDIUM),
-                );
-            let header_w = card_w * grid_cols as f32 + card_gap * (grid_cols as f32 - 1.0);
-
-            div()
-                .relative()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("devices-scroll")
-                        .track_scroll(&self.devices_scroll)
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .w_full()
-                                .my_auto()
-                                .py(px(24.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(px(18.0))
-                                .child(
-                                    div()
-                                        .w(px(header_w))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            label(
-                                                i18n::tr_fmt(
-                                                    lang,
-                                                    "devices.connected_count",
-                                                    &[("count", &snap.devices.len().to_string())],
-                                                ),
-                                                if tier == LayoutTier::Stage { 15.0 } else { 14.0 },
-                                                TEXT,
-                                            )
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .child(scan_btn),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(header_w + 1.0))
-                                        .flex()
-                                        .flex_wrap()
-                                        .justify_center()
-                                        .gap(px(card_gap))
-                                        .children(cards),
-                                ),
-                        ),
-                )
-                .child(vertical_scrollbar(self.devices_scroll.clone()))
-                .into_any_element()
-        } else if let Some(blocked) = snap.blocked.first() {
-            self.blocked_state(blocked, lang, cx)
-        } else {
-            self.empty_state(snap.scanning && !snap.in_demo(), lang, cx)
-        };
-
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .child(body)
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn device_square_card(
-        &self,
-        dev: &DeviceState,
-        image: Option<Arc<gpui::RenderImage>>,
-        index: usize,
-        card_w: f32,
-        card_h: f32,
-        art_scale: f32,
-        show_stage_meta: bool,
-        viewport: Size<Pixels>,
-        lang: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let dev_id = dev.id.clone();
-        let led = stage_led(dev);
-        let led_lit = dev.online && dev.has_dpi_led && dev.settings.dpi_led_enabled;
-        let led_breathing = dev.settings.dpi_led_mode == 2;
-        let bat_col = battery_color(dev.battery, dev.charging, dev.online);
-        let epoch = self.nav_epoch;
-        let anim_ix = epoch.wrapping_mul(64).wrapping_add(index);
-        let hero = self
-            .hero
-            .as_ref()
-            .filter(|h| h.device_id == dev.id)
-            .map(|h| h.flight);
-        let returning = self.hero.is_some();
-
-        // The surface lives on its own absolute layer (hover via group) so it
-        // can settle in independently while the hero illustration stays opaque.
-        let group: SharedString = format!("device-card-{index}").into();
-        let surface = div()
-            .rounded(px(16.0))
-            .bg(SURFACE)
-            .border_1()
-            .border_color(HAIRLINE)
-            .shadow(elevation())
-            .group_hover(group.clone(), |s| s.bg(RAISED).border_color(HAIRLINE_STRONG));
-
-        let header = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(icon(
-                        link_icon_path(dev),
-                        15.0,
-                        if dev.online { TEXT_2 } else { TEXT_DISABLED },
-                    ))
-                    .child(
-                        label(
-                            link_label(dev, lang),
-                            12.5,
-                            if dev.online { TEXT_2 } else { TEXT_3 },
-                        )
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .when(dev.online && (!dev.is_keyboard() || dev.battery.is_some()), |d| {
-                let card_rem = (!dev.connection.is_wired() && !dev.charging)
-                    .then(|| dev.remaining_battery_estimate())
-                    .flatten()
-                    .map(|rem| format!("· ~{}", format_duration_compact(rem.mid_hours(), lang)));
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 12.0, POSITIVE)))
-                        .child(
-                            label(battery_text(dev), 13.0, bat_col).font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .when_some(card_rem, |d, txt| d.child(label(txt, 11.5, TEXT_3))),
-                )
-            });
-
-        let metrics_text = if let Some(kb) = &dev.keyboard {
-            if kb.has_hall_effect {
-                let ap = keyboard_ui::format_mm(kb.primary_key().actuation_um10);
-                let hz = fmt_num(kb.polling_rate_hz);
-                if kb.rapid_trigger_key_count() > 0 {
-                    i18n::tr_fmt(lang, "kb.card_metrics_rt", &[("ap", &ap), ("hz", &hz)])
-                } else {
-                    i18n::tr_fmt(lang, "kb.card_metrics", &[("ap", &ap), ("hz", &hz)])
-                }
-            } else if kb.rgb.mode == 0 || kb.rgb.brightness == 0 {
-                let keys = keyboard_ui::layout_slots(kb).len().to_string();
-                i18n::tr_fmt(lang, "kb.card_metrics_mech_off", &[("keys", &keys)])
-            } else {
-                let mode = i18n::tr(lang, keyboard_ui::rgb_mode_i18n_key_for(kb, kb.rgb.mode));
-                let pct = ((kb.rgb.brightness.min(kb.max_brightness) as u32 * 100)
-                    / kb.max_brightness.max(1) as u32)
-                    .to_string();
-                i18n::tr_fmt(lang, "kb.card_metrics_mech", &[("mode", &mode), ("bright", &pct)])
-            }
-        } else {
-            i18n::tr_fmt(
-                lang,
-                "devices.card_metrics",
-                &[
-                    ("dpi", &fmt_num(dev.settings.active_dpi())),
-                    ("hz", &fmt_num(dev.settings.polling_rate_hz)),
-                ],
-            )
-        };
-        let subtitle_meta = if let Some(kb) = &dev.keyboard {
-            format!("{} · {}", kb.layout.short_label(), kb.proto.label())
-        } else {
-            dev.sensor.label().to_string()
-        };
-
-        let footer = div()
-            .w_full()
-            .pt(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        label(display_name(dev), if show_stage_meta { 18.0 } else { 16.5 }, TEXT)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .child(label(metrics_text, 12.5, TEXT_2))
-                    .when(show_stage_meta, |d| {
-                        d.child(label(subtitle_meta, 11.5, TEXT_3))
-                    }),
-            )
-            .child(
-                div()
-                    .id(("device-open", index))
-                    .h(px(32.0))
-                    .px(px(14.0))
-                    .rounded(px(7.5))
-                    .bg(RAISED)
-                    .border_1()
-                    .border_color(HAIRLINE_STRONG)
-                    .hover(|s| s.bg(HOVER))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        label(i18n::tr(lang, "common.open"), 12.5, TEXT)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(icon("icons/chevron-right.svg", 13.5, TEXT_2)),
-            );
-
-        // Keep the mouse visual comfortably nested inside the MagSafe battery arc
-        // (height = 240 * art_scale <= ring_d * 0.85) so it never clips the ring.
-        let ring_d = (240.0 * art_scale / 0.78).clamp(206.0, 296.0);
-        let art = if let Some(kb) = &dev.keyboard {
-            // Fit the 2.5D chassis to the card's inner width (23px padding each side).
-            let body_u = if matches!(
-                kb.layout,
-                device::KeyboardLayoutKind::Layout75 | device::KeyboardLayoutKind::Layout75Compact84
-            ) {
-                216.0
-            } else {
-                196.0
-            };
-            let kb_scale = ((card_w - 46.0 - 18.0) / body_u).clamp(0.9, 1.9);
-            let (glow_tint, glow_i) = keyboard_ui::rgb_ambient_for(kb)
-                .unwrap_or((Rgba { r: 0.55, g: 0.62, b: 0.75, a: 1.0 }, 0.35));
-            div()
-                .relative()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .pt(px(card_w * 0.18))
-                        .child(keyboard_ui::floor_glow(
-                            card_w * 0.62,
-                            card_w * 0.07,
-                            glow_tint,
-                            0.10 + 0.16 * glow_i,
-                        )),
-                )
-                .child(keyboard_ui::keyboard_chassis_preview(kb, kb_scale))
-        } else {
-            div()
-                .relative()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mouse_stage_spotlight(ring_d * 0.90)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(magsafe_battery_ring(
-                            ring_d,
-                            5.5,
-                            dev.battery,
-                            dev.charging,
-                            dev.online,
-                        )),
-                )
-                .child(hero_mouse(
-                    &self.hero_probe,
-                    card_hero_key(&dev.id),
-                    art_scale,
-                    MouseLook {
-                        led,
-                        lit: led_lit,
-                        breathing: led_breathing,
-                        image,
-                    },
-                    hero,
-                    viewport,
-                ))
-        };
-
-        // Border width is folded into the padding (22 + 1) so the absolute
-        // surface layer covers the exact original card footprint.
-        let card = div()
-            .id(("device-card", index))
-            .group(group)
-            .relative()
-            .w(px(card_w))
-            .h(px(card_h))
-            .flex_none()
-            .p(px(23.0))
-            .cursor_pointer()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .on_click(cx.listener(move |this, _, _, cx| this.open_device(dev_id.clone(), cx)));
-
-        if hero.is_some() {
-            // Reverse hero destination: the card stays put (so the flight lands
-            // exactly), its surface settles in around the arriving mouse, and
-            // the header/footer copy floats in just behind it.
-            card.child(settle_surface(("card-surface", anim_ix), 0, 460, 10.0, surface))
-                .child(reveal(
-                    ("card-header-in", anim_ix),
-                    Reveal::new(140, 380).offset(0.0, 6.0),
-                    header,
-                ))
-                .child(art)
-                .child(reveal(
-                    ("card-footer-in", anim_ix),
-                    Reveal::new(190, 380).offset(0.0, 6.0),
-                    footer,
-                ))
-                .into_any_element()
-        } else {
-            let animate = self.should_animate_nav();
-            let entrance = if !animate || (epoch == 0 && !returning) {
-                Reveal::instant()
-            } else if returning {
-                Reveal::new(100 + 30 * index as u64, 240).offset(0.0, 8.0)
-            } else {
-                Reveal::nav(self.nav_dir, 25 * index as u64)
-            };
-            reveal(
-                ("device-card-in", anim_ix),
-                entrance,
-                card.child(surface.absolute().inset_0())
-                    .child(header)
-                    .child(art)
-                    .child(footer),
-            )
-        }
-    }
-
-    fn blocked_state(
-        &self,
-        blocked: &BlockedDevice,
-        lang: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(28.0))
-            .child(
-                panel()
-                    .w(px(480.0))
-                    .p(px(28.0))
-                    .shadow(elevation())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .size(px(46.0))
-                            .rounded_full()
-                            .bg(WARNING.alpha(0.14))
-                            .border_1()
-                            .border_color(WARNING.alpha(0.4))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(label("!", 19.0, WARNING).font_weight(FontWeight::BOLD)),
-                    )
-                    .child(
-                        label(
-                            i18n::tr_fmt(
-                                lang,
-                                "devices.permission_title",
-                                &[("device", &blocked.product_name)],
-                            ),
-                            16.0,
-                            TEXT,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_center(),
-                    )
-                    .child(
-                        label(
-                            if blocked.is_permission_error {
-                                i18n::tr(lang, "devices.permission_macos_hint")
-                            } else {
-                                i18n::tr(lang, "devices.permission_hid_blocked")
-                            },
-                            13.0,
-                            TEXT_2,
-                        )
-                        .text_center(),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                button(
-                                    "grant-input-monitoring",
-                                    i18n::tr(lang, "devices.grant_input_monitoring"),
-                                    ButtonKind::Primary,
-                                )
-                                .on_click(cx.listener(|_, _, _, _| {
-                                    request_hid_permission_macos();
-                                })),
-                            )
-                            .child(
-                                button(
-                                    "blocked-rescan",
-                                    i18n::tr(lang, "devices.rescan"),
-                                    ButtonKind::Secondary,
-                                )
-                                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
-                            )
-                            .child(
-                                button(
-                                    "blocked-demo",
-                                    i18n::tr(lang, "common.preview_demo"),
-                                    ButtonKind::Ghost,
-                                )
-                                    .on_click(cx.listener(|this, _, _, cx| this.enter_demo(cx))),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn empty_state(&self, scanning: bool, lang: &str, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(28.0))
-            .child(
-                panel()
-                    .w(px(440.0))
-                    .p(px(30.0))
-                    .shadow(elevation())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(mouse_art(0.55, TEXT_DISABLED, false, false))
-                    .child(
-                        label(
-                            if scanning {
-                                i18n::tr(lang, "devices.empty_scanning")
-                            } else {
-                                i18n::tr(lang, "devices.empty_title")
-                            },
-                            16.5,
-                            TEXT,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        label(i18n::tr(lang, "devices.empty_hint"), 13.0, TEXT_2).text_center(),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                button(
-                                    "empty-rescan",
-                                    i18n::tr(lang, "devices.rescan"),
-                                    ButtonKind::Primary,
-                                )
-                                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
-                            )
-                            .child(
-                                button(
-                                    "empty-demo",
-                                    i18n::tr(lang, "common.preview_demo"),
-                                    ButtonKind::Secondary,
-                                )
-                                    .on_click(cx.listener(|this, _, _, cx| this.enter_demo(cx))),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    // ── Screen 2: Device Studio (Overview | Performance) ────────────────────
-
-    fn studio_screen(
-        &self,
-        window: &Window,
-        snap: &Snapshot,
-        dev: &DeviceState,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lang = &snap.settings.language;
-        let bat_col = battery_color(dev.battery, dev.charging, dev.online);
-
-        let left = div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .id("back-devices")
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.0))
-                    .hover(|s| s.bg(HOVER))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| this.show_devices(cx)))
-                    .child(icon("icons/chevron-left.svg", 15.0, TEXT_2))
-                    .when(!(dev.is_keyboard() && f32::from(window.viewport_size().width) < 1200.0), |d| {
-                        d.child(
-                            label(i18n::tr(lang, "nav.devices"), 13.0, TEXT_2)
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                    }),
-            )
-            .child(vdivider(16.0))
-            .child(
-                label(display_name(dev), 14.5, TEXT)
-                    .min_w(px(0.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate(),
-            )
-            .into_any_element();
-
-        let is_kb = dev.is_keyboard();
-        let (studio_tabs, center_w): (&[StudioTab], f32) = if let Some(kb) = &dev.keyboard {
-            if kb.has_hall_effect {
-                (&StudioTab::KEYBOARD, 388.0)
-            } else if kb.supports_keymap {
-                (&StudioTab::KEYBOARD_MECH_RGB, 312.0)
-            } else {
-                (&StudioTab::KEYBOARD_MECH_SINGLE, 228.0)
-            }
-        } else {
-            (&StudioTab::ALL, 312.0)
-        };
-        let kb_single_led = dev
-            .keyboard
-            .as_ref()
-            .is_some_and(|kb| !kb.supports_rgb_color);
-        let tab_items: Vec<AnyElement> = studio_tabs
-            .iter()
-            .copied()
-            .map(|tab| {
-                let active = self.studio_tab == tab;
-                let tab_lbl = if is_kb {
-                    match tab {
-                        StudioTab::Overview => i18n::tr(lang, "nav.overview"),
-                        StudioTab::Performance => i18n::tr(lang, "kb.tab_hall_effect"),
-                        StudioTab::Buttons => i18n::tr(lang, "kb.tab_keymap"),
-                        StudioTab::Lighting => i18n::tr(
-                            lang,
-                            if kb_single_led {
-                                "kb.tab_backlight"
-                            } else {
-                                "kb.tab_lighting"
-                            },
-                        ),
-                    }
-                } else {
-                    tab.label(lang)
-                };
-                segment(("studio-tab", tab as usize), tab_lbl, active, true)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_studio_tab(tab, cx)))
-                    .into_any_element()
-            })
-            .collect();
-
-        let active_ix = studio_tabs.iter().position(|t| *t == self.studio_tab);
-        let center = Some((
-            segmented_spring("spring-studio-tabs", active_ix, studio_tabs.len(), tab_items)
-                .w(px(center_w))
-                .into_any_element(),
-            center_w,
-        ));
-
-        let right = div()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(icon(
-                        link_icon_path(dev),
-                        14.0,
-                        if dev.online { TEXT_2 } else { TEXT_DISABLED },
-                    ))
-                    .child(label(link_label(dev, lang), 12.5, TEXT_2)),
-            )
-            .when(dev.online && (!is_kb || dev.battery.is_some()), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .when(dev.charging, |d| d.child(icon("icons/bolt.svg", 11.5, POSITIVE)))
-                        .child(
-                            label(battery_text(dev), 12.5, bat_col).font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-            })
-            .child(vdivider(16.0))
-            .child(
-                svg_icon_button("studio-settings", "icons/gear.svg", snap.has_update())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
-            )
-            .into_any_element();
-
-        let bar = self.unified_bar(window, snap, left, center, right, cx);
-
-        let viewport = window.viewport_size();
-        let tier = LayoutTier::from_viewport(viewport);
-        let body = if let Some(kb) = &dev.keyboard {
-            match self.studio_tab {
-                StudioTab::Overview => self.keyboard_overview_tab(dev, kb, viewport, lang, cx),
-                StudioTab::Performance if kb.has_hall_effect => {
-                    self.keyboard_hall_effect_tab(dev, kb, viewport, lang, cx)
-                }
-                StudioTab::Buttons if kb.supports_keymap => {
-                    self.keyboard_keymap_tab(dev, kb, viewport, lang, cx)
-                }
-                StudioTab::Lighting => self.keyboard_lighting_tab(dev, kb, viewport, lang, cx),
-                _ => self.keyboard_overview_tab(dev, kb, viewport, lang, cx),
-            }
-        } else {
-            match self.studio_tab {
-                StudioTab::Overview | StudioTab::Lighting => self.overview_tab(
-                    dev,
-                    snap.mouse_images.get(&dev.id).cloned(),
-                    snap.mouse_models.get(&dev.id).cloned(),
-                    snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
-                    viewport,
-                    lang,
-                    cx,
-                ),
-                StudioTab::Performance => self.performance_tab(dev, viewport, lang, cx),
-                StudioTab::Buttons => self.buttons_tab(
-                    dev,
-                    snap.mouse_images.get(&dev.id).cloned(),
-                    snap.mouse_models.get(&dev.id).cloned(),
-                    snap.settings.mouse_colors.get(&dev.id).map(String::as_str),
-                    viewport,
-                    lang,
-                    cx,
-                ),
-            }
-        };
-
-        // Consistent top alignment across all Studio tabs prevents vertical jumps.
-        let top_pad = match tier {
-            LayoutTier::Stage => 30.0,
-            LayoutTier::Wide => 22.0,
-            LayoutTier::Compact => 16.0,
-        };
-        let bot_pad = if tier == LayoutTier::Compact { 20.0 } else { 32.0 };
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("studio-scroll")
-                            .track_scroll(&self.studio_scroll)
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .w_full()
-                            .overflow_y_scroll()
-                            .child(
-                                content_wrap_for(viewport)
-                                    .pt(px(top_pad))
-                                    .pb(px(bot_pad))
-                                    .child(body),
-                            ),
-                    )
-                    .child(vertical_scrollbar(self.studio_scroll.clone())),
-            )
-            .into_any_element()
     }
 
     /// Memoized 3D raster frame + interactive 360° orbit & per-pixel button pick viewport.
@@ -4864,13 +3356,11 @@ impl GearAppView {
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                     if ev.click_count >= 2 {
-                        this.orbit_yaw = -0.62;
-                        this.orbit_pitch = 0.76;
+                        (this.orbit_yaw, this.orbit_pitch) = mouse_3d::THREE_QUARTER;
                         this.orbit_dragging = None;
                         this.orbit_drag_moved = false;
                     } else {
-                        this.orbit_dragging =
-                            Some((ev.position, this.orbit_yaw, this.orbit_pitch));
+                        this.orbit_dragging = Some((ev.position, this.orbit_yaw, this.orbit_pitch));
                         this.orbit_drag_moved = false;
                     }
                     cx.stop_propagation();
@@ -4886,12 +3376,11 @@ impl GearAppView {
                     }
                     if this.orbit_drag_moved {
                         this.orbit_yaw = start_yaw + dx * 0.013;
-                        this.orbit_pitch = (start_pitch + dy * 0.012).clamp(-1.35, 1.45);
+                        this.orbit_pitch =
+                            (start_pitch + dy * 0.012).clamp(-1.35, std::f32::consts::FRAC_PI_2);
                         cx.notify();
                     }
-                } else if enable_button_pick
-                    && let Some(b) = *bounds_for_move.borrow()
-                {
+                } else if enable_button_pick && let Some(b) = *bounds_for_move.borrow() {
                     let bw = f32::from(b.size.width).max(1.0);
                     let bh = f32::from(b.size.height).max(1.0);
                     let u = f32::from(ev.position.x - b.origin.x) / bw;
@@ -4934,6 +3423,7 @@ impl GearAppView {
                             this.selected_button_slot = slot;
                             this.recording_key_slot = None;
                             this.pending_left_click_warn = None;
+                            this.studio.tool = studio_state::StudioTool::Map;
                         }
                     }
                     cx.notify();
@@ -4966,4190 +3456,27 @@ impl GearAppView {
             )
             .into_any_element()
     }
-
-    /// Compact camera preset bar (`Góc 3/4 | Mặt trên | Cạnh hông`) for 3D mouse stages.
-    fn camera_presets_bar(&self, id_prefix: &'static str, lang: &str, cx: &mut Context<Self>) -> Div {
-        let presets: [(&'static str, f32, f32); 3] = [
-            ("buttons.cam_34", -0.62, 0.76),
-            ("buttons.cam_top", std::f32::consts::PI, 1.38),
-            ("buttons.cam_side", -1.48, 0.14),
-        ];
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .children(presets.into_iter().enumerate().map(|(ix, (k, yaw, pitch))| {
-                let dyaw = ((self.orbit_yaw - yaw + std::f32::consts::PI)
-                    .rem_euclid(std::f32::consts::TAU)
-                    - std::f32::consts::PI)
-                    .abs();
-                let active = dyaw < 0.22 && (self.orbit_pitch - pitch).abs() < 0.22;
-                div()
-                    .id((id_prefix, ix))
-                    .h(px(24.0))
-                    .px(px(9.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .bg(if active { SELECTED_PILL } else { WELL })
-                    .border_1()
-                    .border_color(if active { ACCENT.alpha(0.55) } else { HAIRLINE })
-                    .hover(|s| s.bg(HOVER).border_color(HAIRLINE_STRONG))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.orbit_yaw = yaw;
-                        this.orbit_pitch = pitch;
-                        this.orbit_dragging = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        label(i18n::tr(lang, k), 11.0, if active { TEXT } else { TEXT_2 })
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-            }))
-    }
-
-    // ── Overview: Clean Equal-Height Cockpit (Zero Duplication, Real Hardware Info) ──
-
-    #[allow(clippy::too_many_arguments)]
-    fn overview_tab(
-        &self,
-        dev: &DeviceState,
-        image: Option<Arc<gpui::RenderImage>>,
-        mesh_3d: Option<Arc<MouseMesh3D>>,
-        selected_color: Option<&str>,
-        viewport: Size<Pixels>,
-        lang: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = &dev.settings;
-        let led = stage_led(dev);
-        let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
-        let led_breathing = s.dpi_led_mode == 2;
-        let stage_count = s.active_stage_count();
-        let epoch = self.nav_epoch;
-        let dir = self.nav_dir;
-        let hero = self
-            .hero
-            .as_ref()
-            .filter(|h| h.device_id == dev.id)
-            .map(|h| h.flight);
-        let hero_mode = hero.is_some();
-
-        // Showcase: an absolute surface layer + an opaque hero illustration.
-        // Border width is folded into the padding (20 + 1) so geometry matches
-        // the previous bordered panel exactly.
-        let battery_chip = battery_warning(dev, lang).map(|(msg, col)| {
-            div()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded_full()
-                .bg(col.alpha(0.10))
-                .child(label(msg, 12.0, col).font_weight(FontWeight::MEDIUM))
-        });
-
-        let disp_name = display_name(dev);
-        let variants = mouse_images::color_variants(&disp_name);
-        let active_color_id = selected_color
-            .filter(|cid| variants.iter().any(|v| v.id == *cid))
-            .or_else(|| variants.first().map(|v| v.id));
-        let tier = LayoutTier::from_viewport(viewport);
-        let (showcase_w, stage_box_w, stage_box_h, ring_d, model_3d_sz) = match tier {
-            LayoutTier::Stage => (432.0, 384.0, 392.0, 366.0, 340.0),
-            LayoutTier::Wide => (336.0, 290.0, 304.0, 278.0, 264.0),
-            LayoutTier::Compact => (284.0, 244.0, 256.0, 234.0, 220.0),
-        };
-        let active_variant = active_color_id
-            .and_then(|cid| variants.iter().find(|v| v.id == cid))
-            .or_else(|| variants.first());
-        let active_color_label = active_variant
-            .map(|v| colorway_label(v.id, v.label, lang))
-            .unwrap_or_else(|| colorway_label("black", "Black", lang));
-
-        let color_picker = (variants.len() > 1).then(|| {
-            let dots: Vec<AnyElement> = variants
-                .iter()
-                .enumerate()
-                .map(|(ix, v)| {
-                    let is_active = active_color_id == Some(v.id);
-                    let dev_id = dev.id.clone();
-                    let model_name = disp_name.clone();
-                    let cid = v.id.to_string();
-                    div()
-                        .id(("mouse-color", ix))
-                        .size(px(26.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .border_2()
-                        .border_color(if is_active { ACCENT } else { Rgba::default() })
-                        .when(is_active, |d| d.bg(ACCENT.alpha(0.14)))
-                        .hover(|s| {
-                            s.border_color(if is_active { ACCENT } else { HAIRLINE_STRONG })
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.core.update(cx, |core, cx| {
-                                core.set_mouse_color(
-                                    dev_id.clone(),
-                                    model_name.clone(),
-                                    cid.clone(),
-                                    cx,
-                                );
-                            });
-                        }))
-                        .child(
-                            div()
-                                .size(px(15.0))
-                                .rounded_full()
-                                .bg(rgb(v.swatch))
-                                .border_1()
-                                .border_color(if v.id == "black" {
-                                    HAIRLINE_STRONG
-                                } else {
-                                    rgb(0xffffff).alpha(0.22)
-                                }),
-                        )
-                        .into_any_element()
-                })
-                .collect();
-
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(5.0))
-                .child(label(
-                    i18n::tr_fmt(
-                        lang,
-                        "overview.colorway_active",
-                        &[("color", &active_color_label)],
-                    ),
-                    11.5,
-                    TEXT_2,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded_full()
-                        .bg(WELL)
-                        .border_1()
-                        .border_color(HAIRLINE)
-                        .children(dots),
-                )
-        });
-
-        let ring_caption = div()
-            .mt(px(if tier == LayoutTier::Stage { -28.0 } else { -20.0 }))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(2.0))
-            .child(
-                label(
-                    disp_name.clone(),
-                    if tier == LayoutTier::Stage { 15.5 } else { 13.5 },
-                    TEXT,
-                )
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate(),
-            );
-
-        let active_swatch_hex = active_variant
-            .map(|v| v.swatch)
-            .unwrap_or(mouse_images::x1::BLACK);
-
-        let has_3d = mesh_3d.is_some();
-        let showcase_visual: AnyElement = if let Some(ref mesh) = mesh_3d {
-            self.mouse_3d_viewport(
-                "ov-mouse-3d",
-                mesh,
-                active_swatch_hex,
-                model_3d_sz,
-                false,
-                None,
-                cx,
-            )
-        } else {
-            let scale_2d = match tier {
-                LayoutTier::Stage => 1.32,
-                LayoutTier::Wide => 1.16,
-                LayoutTier::Compact => 1.02,
-            };
-            hero_mouse(
-                &self.hero_probe,
-                SHOWCASE_HERO_KEY,
-                scale_2d,
-                MouseLook {
-                    led,
-                    lit: led_lit,
-                    breathing: led_breathing,
-                    image,
-                },
-                hero,
-                viewport,
-            )
-            .into_any_element()
-        };
-
-        let showcase = div()
-            .relative()
-            .w(px(showcase_w))
-            .flex_none()
-            .p(px(22.0))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .items_center()
-            .gap(px(12.0))
-            .child(if hero_mode {
-                settle_surface(("ov-surface", epoch), 30, 320, 10.0, panel())
-            } else {
-                panel().absolute().inset_0().into_any_element()
-            })
-            .child(
-                div()
-                    .relative()
-                    .w(px(stage_box_w))
-                    .h(px(stage_box_h))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(mouse_stage_spotlight(ring_d * 0.94)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(magsafe_battery_ring(
-                                ring_d,
-                                6.0,
-                                dev.battery,
-                                dev.charging,
-                                dev.online,
-                            )),
-                    )
-                    .child(showcase_visual),
-            )
-            .child(if hero_mode {
-                reveal(
-                    ("ov-name-in", epoch),
-                    Reveal::new(140, 220).offset(0.0, 6.0),
-                    ring_caption,
-                )
-            } else {
-                ring_caption.into_any_element()
-            })
-            .when(has_3d, |d| {
-                d.child(self.camera_presets_bar("ov-cam", lang, cx))
-            })
-            .children(color_picker.map(|picker| {
-                if hero_mode {
-                    reveal(
-                        ("ov-color-in", epoch),
-                        Reveal::new(165, 220).offset(0.0, 6.0),
-                        picker,
-                    )
-                } else {
-                    picker.into_any_element()
-                }
-            }))
-            .when(has_3d, |d| {
-                d.child(label(i18n::tr(lang, "overview.drag_3d_hint"), 11.0, TEXT_3))
-            })
-            .children(battery_chip.map(|chip| {
-                if hero_mode {
-                    reveal(
-                        ("ov-chip-in", epoch),
-                        Reveal::new(190, 220).offset(0.0, 6.0),
-                        chip,
-                    )
-                } else {
-                    chip.into_any_element()
-                }
-            }));
-        let animate = self.should_animate_nav();
-        let showcase = if hero_mode || epoch == 0 || !animate {
-            showcase.into_any_element()
-        } else {
-            reveal(("ov-showcase-in", epoch), Reveal::nav(dir, 0), showcase)
-        };
-
-        // Right-hand cards cascade in smoothly on tab navigation (instant on initial open or resize).
-        let card_in = |i: u64| {
-            if !animate || (epoch == 0 && !hero_mode) {
-                Reveal::instant()
-            } else if hero_mode {
-                Reveal::new(80 + 25 * i, 240).offset(0.0, 8.0)
-            } else {
-                Reveal::nav(dir, 20 * (i + 1))
-            }
-        };
-
-        // Onboard profile card.
-        let profile_pills: Vec<AnyElement> = (0u8..4)
-            .map(|p| {
-                let id = dev.id.clone();
-                let n_str = (p + 1).to_string();
-                segment(
-                    ("ov-profile", p as usize),
-                    i18n::tr_fmt(lang, "overview.profile_n", &[("n", &n_str)]),
-                    s.profile_index == p,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetProfile {
-                            device_id: id.clone(),
-                            profile: p,
-                        },
-                        cx,
-                    );
-                }))
-                .into_any_element()
-            })
-            .collect();
-
-        let card_pad = if tier == LayoutTier::Compact { 14.0 } else { 18.0 };
-        let card_gap = if tier == LayoutTier::Compact { 9.0 } else { 12.0 };
-        let profile_seg = segmented_spring(
-            "spring-ov-profile",
-            Some((s.profile_index as usize).min(3)),
-            4,
-            profile_pills,
-        );
-        let profile_card = if tier == LayoutTier::Stage {
-            panel()
-                .px(px(card_pad))
-                .py(px(14.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(18.0))
-                .child(section_heading(i18n::tr(lang, "overview.onboard_profile")))
-                .child(profile_seg.w(px(520.0)).flex_none())
-        } else {
-            panel()
-                .p(px(card_pad))
-                .flex()
-                .flex_col()
-                .gap(px(card_gap))
-                .child(section_heading(i18n::tr(lang, "overview.onboard_profile")))
-                .child(profile_seg.w_full())
-        };
-
-        // DPI stages card (smooth per-tile spring fill, border & glow).
-        let stage_cards: Vec<AnyElement> = s
-            .dpi_stages
-            .iter()
-            .take(stage_count)
-            .enumerate()
-            .map(|(i, st)| {
-                let id = dev.id.clone();
-                let is_active = i == s.active_dpi_index;
-                let c = stage_rgb(st.color);
-                let tile = div()
-                    .id(("ov-stage", i))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .rounded(px(9.0))
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .cursor_pointer()
-                    .border_1()
-                    .when(!is_active, |d| {
-                        d.hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.commit_dpi_edit(cx);
-                        this.send(
-                            DeviceCommand::SetActiveDpiStage {
-                                device_id: id.clone(),
-                                stage_index: i,
-                            },
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(stage_dot(c, 8.0, is_active))
-                            .child(label(
-                                i18n::tr_fmt(lang, "overview.stage_n", &[("n", &(i + 1).to_string())]),
-                                11.5,
-                                TEXT_2,
-                            )),
-                    )
-                    .child(rolling_number(
-                        "dpi-roll-ov",
-                        i,
-                        self.dpi_roll.stage_or(i, st.x),
-                        21.0,
-                        FontWeight::SEMIBOLD,
-                        TEXT,
-                    ));
-                stage_card_spring(("spring-ov-stage", i), is_active, tile)
-            })
-            .collect();
-
-        let dpi_card = panel()
-            .p(px(card_pad))
-            .flex()
-            .flex_col()
-            .gap(px(card_gap))
-            .child(section_heading(i18n::tr(lang, "overview.dpi_stages")))
-            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards));
-
-        // Hardware details (clean user-facing specs; no raw USB hex ID or "Unknown").
-        let dev_id = dev.id.clone();
-        let fw = firmware_label(dev, lang);
-        let battery_est_ov = dev.battery_life_estimate().map(|est| {
-            if dev.online && !dev.connection.is_wired()
-                && let Some(rem) = dev.remaining_battery_estimate()
-            {
-                let t = format_duration_compact(rem.mid_hours(), lang);
-                i18n::tr_fmt(lang, "perf.battery_life_remaining_single", &[("time", &t)])
-            } else if dev.connection.is_wired() {
-                let (lo, hi) = est.full_charge_hours_for_polling(s.polling_rate_hz);
-                let mid = format_hours_number((lo + hi) * 0.5);
-                i18n::tr_fmt(lang, "perf.battery_life_full", &[("hours", &mid)])
-            } else {
-                let min_s = est.headline_min_h.to_string();
-                let max_s = est.headline_max_h.to_string();
-                i18n::tr_fmt(
-                    lang,
-                    "perf.battery_life_range",
-                    &[("min", &min_s), ("max", &max_s)],
-                )
-            }
-        });
-        let spec_cell = |k: String, v: String| {
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(label(k, 12.0, TEXT_2))
-                .child(
-                    label(v, 13.0, TEXT)
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                )
-        };
-        let hardware_card = panel()
-            .p(px(card_pad))
-            .flex()
-            .flex_col()
-            .gap(px(if tier == LayoutTier::Compact { 10.0 } else { 14.0 }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(i18n::tr(lang, "overview.hardware")))
-                    .child(
-                        div()
-                            .id("ov-refresh-hw")
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(RAISED)
-                            .border_1()
-                            .border_color(HAIRLINE_STRONG)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(HOVER))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(5.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::RefreshDevice {
-                                        device_id: dev_id.clone(),
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(icon("icons/refresh.svg", 12.0, TEXT_2))
-                            .child(
-                                label(i18n::tr(lang, "common.refresh"), 12.0, TEXT)
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(16.0))
-                    .child(spec_cell(
-                        i18n::tr(lang, "overview.sensor"),
-                        dev.sensor.label().to_string(),
-                    ))
-                    .child(spec_cell(i18n::tr(lang, "overview.firmware"), fw)),
-            )
-            .child(divider())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(16.0))
-                    .child(spec_cell(
-                        i18n::tr(lang, "overview.connection"),
-                        connection_label(dev.connection, lang),
-                    ))
-                    .child(spec_cell(
-                        if battery_est_ov.is_some() {
-                            i18n::tr(lang, "overview.battery_life")
-                        } else {
-                            i18n::tr(lang, "overview.serial")
-                        },
-                        battery_est_ov.unwrap_or_else(|| dev.serial.clone()),
-                    )),
-            );
-
-        // Quick live performance summary KPIs (clicking any tile jumps directly to Performance).
-        let lod_str = s
-            .lod_tenths_mm(dev.sensor)
-            .map(|t| format!("{}.{} mm", t / 10, t % 10))
-            .unwrap_or_else(|| "—".into());
-        let sampling_str = match s.sensor_mode {
-            1 => i18n::tr(lang, "perf.sensor_sampling.competitive"),
-            2 => match dev.sensor {
-                crate::models::SensorKind::Paw3950
-                | crate::models::SensorKind::Paw3950Dm
-                | crate::models::SensorKind::Paw3950Ultra
-                | crate::models::SensorKind::Paw3955Master => {
-                    i18n::tr(lang, "perf.sensor_sampling.max_20k")
-                }
-                _ => i18n::tr(lang, "perf.sensor_sampling.max_13k"),
-            },
-            _ => i18n::tr(lang, "perf.sensor_sampling.standard"),
-        };
-        let kpi_tile = |id_ix: usize, k: String, v: String| {
-            div()
-                .id(("ov-kpi", id_ix))
-                .flex_1()
-                .min_w(px(0.0))
-                .px(px(12.0))
-                .py(px(if tier == LayoutTier::Compact { 8.0 } else { 10.0 }))
-                .rounded(px(9.0))
-                .bg(WELL)
-                .border_1()
-                .border_color(HAIRLINE)
-                .cursor_pointer()
-                .hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_studio_tab(StudioTab::Performance, cx);
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(4.0))
-                        .child(label(k, 11.0, TEXT_3).truncate())
-                        .child(icon("icons/chevron-right.svg", 11.0, TEXT_DISABLED)),
-                )
-                .child(
-                    label(v, 14.0, TEXT)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
-                )
-        };
-        let quick_config_card = panel()
-            .p(px(card_pad))
-            .flex()
-            .flex_col()
-            .gap(px(card_gap))
-            .child(section_heading(i18n::tr(lang, "overview.quick_config")))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(kpi_tile(
-                        0,
-                        i18n::tr(lang, "overview.kpi_polling"),
-                        format!("{} Hz", fmt_num(s.polling_rate_hz)),
-                    ))
-                    .child(kpi_tile(
-                        1,
-                        i18n::tr(lang, "overview.kpi_debounce"),
-                        format!("{} ms", s.debounce_ms),
-                    ))
-                    .child(kpi_tile(2, i18n::tr(lang, "overview.kpi_lod"), lod_str))
-                    .child(kpi_tile(
-                        3,
-                        i18n::tr(lang, "overview.kpi_sampling"),
-                        sampling_str,
-                    )),
-            );
-
-        div()
-            .w_full()
-            .flex()
-            .items_stretch()
-            .gap(px(if tier == LayoutTier::Stage { 22.0 } else { 16.0 }))
-            .child(showcase)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .gap(px(if tier == LayoutTier::Compact { 10.0 } else { 14.0 }))
-                    .child(reveal(("ov-profile-in", epoch), card_in(0), profile_card))
-                    .child(reveal(("ov-dpi-in", epoch), card_in(1), dpi_card))
-                    .child(reveal(("ov-kpi-in", epoch), card_in(2), quick_config_card))
-                    .child(reveal(("ov-hardware-in", epoch), card_in(3), hardware_card)),
-            )
-            .into_any_element()
-    }
-
-    // ── Performance: Balanced Grid, Aligned Log DPI Bar, All Real Controls ──
-
-    fn performance_tab(
-        &self,
-        dev: &DeviceState,
-        viewport: Size<Pixels>,
-        lang: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = &dev.settings;
-        let epoch = self.nav_epoch;
-        let tier = LayoutTier::from_viewport(viewport);
-        let active_dpi = s.active_dpi();
-        let min_dpi = dev.sensor.min_dpi();
-        let max_dpi = dev.sensor.max_dpi();
-        let stage_count = s.active_stage_count();
-        let stage_markers: Vec<(u32, Rgba)> = s
-            .dpi_stages
-            .iter()
-            .take(stage_count)
-            .map(|st| (st.x, stage_rgb(st.color)))
-            .collect();
-
-        // 4 DPI Stage tiles with smooth per-tile spring fill, border & glow.
-        let stage_cards: Vec<AnyElement> = s
-            .dpi_stages
-            .iter()
-            .take(stage_count)
-            .enumerate()
-            .map(|(i, st)| {
-                let id = dev.id.clone();
-                let is_active = i == s.active_dpi_index;
-                let c = stage_rgb(st.color);
-                let tile = div()
-                    .id(("perf-stage", i))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .rounded(px(9.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .cursor_pointer()
-                    .border_1()
-                    .when(!is_active, |d| {
-                        d.hover(|st| st.bg(RAISED).border_color(HAIRLINE_STRONG))
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.commit_dpi_edit(cx);
-                        this.send(
-                            DeviceCommand::SetActiveDpiStage {
-                                device_id: id.clone(),
-                                stage_index: i,
-                            },
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(stage_dot(c, 8.0, is_active))
-                            .child(label(
-                                i18n::tr_fmt(lang, "overview.stage_n", &[("n", &(i + 1).to_string())]),
-                                11.5,
-                                TEXT_2,
-                            )),
-                    )
-                    .child(rolling_number(
-                        "dpi-roll-perf",
-                        i,
-                        self.dpi_roll.stage_or(i, st.x),
-                        19.0,
-                        FontWeight::SEMIBOLD,
-                        TEXT,
-                    ));
-                stage_card_spring(("spring-perf-stage", i), is_active, tile)
-            })
-            .collect();
-
-        // Single clean joined stepper: [ − | 800 DPI (click to type) | + ] (±50 click, ±200 Shift+click).
-        let is_editing_dpi = self.dpi_edit_text.is_some();
-        let edit_display = self.dpi_edit_text.clone().unwrap_or_default();
-        let edit_fresh = self.dpi_edit_fresh;
-
-        let dpi_field = div()
-            .id("dpi-inline-input")
-            .w(px(124.0))
-            .flex_none()
-            .h_full()
-            .px(px(10.0))
-            .cursor_text()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(5.0))
-            .when(is_editing_dpi, |d| d.bg(ACCENT.alpha(0.12)))
-            .when(!is_editing_dpi, |d| d.hover(|st| st.bg(RAISED)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_dpi_edit(active_dpi, window, cx);
-            }))
-            .when(!is_editing_dpi, |d| {
-                d.child(rolling_number(
-                    "dpi-roll-stepper",
-                    0,
-                    self.dpi_roll.active_or(active_dpi),
-                    12.5,
-                    FontWeight::SEMIBOLD,
-                    TEXT,
-                ))
-                .child(label("DPI", 11.5, TEXT_3).font_weight(FontWeight::MEDIUM))
-            })
-            .when(is_editing_dpi, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .when(edit_fresh && !edit_display.is_empty(), |s| {
-                                    s.bg(ACCENT.alpha(0.32))
-                                })
-                                .child(
-                                    label(
-                                        if edit_display.is_empty() {
-                                            " ".to_string()
-                                        } else {
-                                            edit_display.clone()
-                                        },
-                                        12.5,
-                                        TEXT,
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(1.5))
-                                .h(px(14.0))
-                                .rounded_full()
-                                .bg(ACCENT)
-                                .with_animation(
-                                    "dpi-caret-blink",
-                                    Animation::new(Duration::from_millis(900))
-                                        .repeat()
-                                        .with_easing(pulsating_between(0.15, 1.0)),
-                                    |el, alpha| el.opacity(alpha),
-                                ),
-                        ),
-                )
-                .child(label("DPI", 11.5, TEXT_3).font_weight(FontWeight::MEDIUM))
-            });
-
-        let can_dec_dpi = active_dpi > min_dpi;
-        let can_inc_dpi = active_dpi < max_dpi;
-
-        // Joined stepper: concentric inner radii (7 = 8 − 1px border) on the end
-        // caps so hover/press fills hug the rounded track; while typing, an
-        // accent focus ring + glow (painted outside the clip mask, never cut).
-        let dpi_stepper = div()
-            .h(px(30.0))
-            .rounded(px(8.0))
-            .bg(WELL)
-            .border_1()
-            .border_color(if is_editing_dpi {
-                ACCENT.alpha(0.8)
-            } else {
-                HAIRLINE_STRONG
-            })
-            .when(is_editing_dpi, |d| d.shadow(vec![glow(ACCENT, 0.22, 8.0, 0.0)]))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .id("dpi-step-dec")
-                    .w(px(32.0))
-                    .h_full()
-                    .rounded_l(px(7.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(can_dec_dpi, |d| {
-                        d.cursor_pointer()
-                            .text_color(TEXT_2)
-                            .hover(|st| st.bg(HOVER).text_color(TEXT))
-                            .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
-                            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                let step = if ev.modifiers().shift { -200 } else { -50 };
-                                this.adjust_dpi(step, cx);
-                            }))
-                    })
-                    .when(!can_dec_dpi, |d| {
-                        d.text_color(TEXT_DISABLED).cursor_not_allowed()
-                    })
-                    .child("−"),
-            )
-            .child(vdivider(18.0))
-            .child(dpi_field)
-            .child(vdivider(18.0))
-            .child(
-                div()
-                    .id("dpi-step-inc")
-                    .w(px(32.0))
-                    .h_full()
-                    .rounded_r(px(7.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(can_inc_dpi, |d| {
-                        d.cursor_pointer()
-                            .text_color(TEXT_2)
-                            .hover(|st| st.bg(HOVER).text_color(TEXT))
-                            .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
-                            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                let step = if ev.modifiers().shift { 200 } else { 50 };
-                                this.adjust_dpi(step, cx);
-                            }))
-                    })
-                    .when(!can_inc_dpi, |d| {
-                        d.text_color(TEXT_DISABLED).cursor_not_allowed()
-                    })
-                    .child("+"),
-            );
-
-        let (dpi_track_el, dpi_tick_row) = dpi_scale_bar_parts(
-            active_dpi,
-            min_dpi,
-            max_dpi,
-            &stage_markers,
-            self.dpi_bar_bounds.clone(),
-        );
-        let dpi_slider = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                dpi_track_el
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                            this.commit_dpi_edit(cx);
-                            this.dpi_bar_dragging = true;
-                            this.set_dpi_from_bar_x(ev.position.x, min_dpi, max_dpi, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                        if this.dpi_bar_dragging {
-                            this.set_dpi_from_bar_x(ev.position.x, min_dpi, max_dpi, cx);
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.dpi_bar_dragging = false;
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.dpi_bar_dragging = false;
-                        }),
-                    ),
-            )
-            .child(dpi_tick_row);
-
-        let dpi_panel = panel()
-            .p(px(15.0))
-            .flex()
-            .flex_col()
-            .gap(px(11.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(10.0))
-                            .child(section_heading(i18n::tr(lang, "perf.sensitivity")))
-                            .child(label(
-                                i18n::tr_fmt(
-                                    lang,
-                                    "perf.stage_profile_meta",
-                                    &[
-                                        ("stage", &(s.active_dpi_index + 1).to_string()),
-                                        ("profile", &(s.profile_index + 1).to_string()),
-                                    ],
-                                ),
-                                12.0,
-                                TEXT_3,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(label(i18n::tr(lang, "perf.dpi_edit_hint"), 11.0, TEXT_3))
-                            .child(dpi_stepper),
-                    ),
-            )
-            .child(div().w_full().flex().gap(px(10.0)).children(stage_cards))
-            .child(dpi_slider);
-
-        // Left column: Polling rate (Hz) + Click debounce (ms) + Lift-off distance (mm).
-        // Units consistently placed in section headings across all three controls.
-        let supported = dev.supported_polling_rates();
-        let rates: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
-        let rate_active = rates.iter().position(|&hz| hz == s.polling_rate_hz);
-        let rate_pills: Vec<AnyElement> = rates
-            .into_iter()
-            .map(|hz| {
-                let id = dev.id.clone();
-                let ok = supported.contains(&hz);
-                let rate_lbl = if hz >= 1000 && hz % 1000 == 0 {
-                    format!("{}K", hz / 1000)
-                } else {
-                    hz.to_string()
-                };
-                segment(
-                    ("perf-rate", hz as usize),
-                    rate_lbl,
-                    s.polling_rate_hz == hz,
-                    ok,
-                )
-                .when(ok, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetPollingRate {
-                                device_id: id.clone(),
-                                hz,
-                            },
-                            cx,
-                        );
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let polling_panel = panel()
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(i18n::tr(lang, "perf.polling_rate")))
-                    .when(s.polling_rate_hz >= 4000, |d| {
-                        d.child(label(i18n::tr(lang, "perf.higher_battery_use"), 11.5, WARNING))
-                    }),
-            )
-            .child(segmented_spring("spring-perf-rate", rate_active, rates.len(), rate_pills).w_full());
-
-        let debounces: [u8; 7] = [0, 1, 2, 4, 8, 15, 20];
-        let debounce_active = debounces.iter().position(|&ms| ms == s.debounce_ms);
-        let debounce_pills: Vec<AnyElement> = debounces
-            .into_iter()
-            .map(|ms| {
-                let id = dev.id.clone();
-                segment(
-                    ("perf-debounce", ms as usize),
-                    format!("{ms}"),
-                    s.debounce_ms == ms,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetDebounceMs {
-                            device_id: id.clone(),
-                            ms,
-                        },
-                        cx,
-                    );
-                }))
-                .into_any_element()
-            })
-            .collect();
-
-        let debounce_panel = panel()
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(i18n::tr(lang, "perf.debounce")))
-                    .when(debounce_active.is_none(), |d| {
-                        d.child(label(format!("{} ms", s.debounce_ms), 11.5, TEXT_2))
-                    }),
-            )
-            .child(
-                segmented_spring(
-                    "spring-perf-debounce",
-                    debounce_active,
-                    debounces.len(),
-                    debounce_pills,
-                )
-                .w_full(),
-            );
-
-        // LOD Height Tolerance — matches ATK Hub v3 sensor capabilities:
-        // - PAW3950 Ultra / PAW3955 Master: 11-step fine LOD (0.7 → 1.7 mm, step 0.1 mm)
-        //   with a joined rolling [ − | 1.0 mm | + ] stepper + clickable 11-notch bar.
-        // - PAW3950 / PAW3950 DM: 3-step (0.7 / 1.0 / 2.0 mm).
-        // - PAW3395* / Core 26K: 2-step (1.0 / 2.0 mm).
-        // - PAW3311 / 3315 / 3320: unsupported (hidden).
-        let lod_mode = dev.sensor.lod_mode();
-        let lod_panel: Option<Div> = match lod_mode {
-            models::LodMode::None => None,
-            models::LodMode::ElevenStep => {
-                let levels = lod_mode.ordered_levels();
-                let active_lvl = s.lod_level.clamp(1, 11);
-                let active_idx = levels
-                    .iter()
-                    .position(|&(lvl, _)| lvl == active_lvl)
-                    .unwrap_or(3);
-                let active_tenths = levels[active_idx].1;
-                let can_dec = active_idx > 0;
-                let can_inc = active_idx + 1 < levels.len();
-                let prev_lvl = if can_dec { levels[active_idx - 1].0 } else { active_lvl };
-                let next_lvl = if can_inc { levels[active_idx + 1].0 } else { active_lvl };
-                let id_dec = dev.id.clone();
-                let id_inc = dev.id.clone();
-
-                let lod_stepper = div()
-                    .h(px(30.0))
-                    .rounded(px(8.0))
-                    .bg(WELL)
-                    .border_1()
-                    .border_color(HAIRLINE_STRONG)
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("lod-step-dec")
-                            .w(px(32.0))
-                            .h_full()
-                            .rounded_l(px(7.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(can_dec, |d| {
-                                d.cursor_pointer()
-                                    .text_color(TEXT_2)
-                                    .hover(|st| st.bg(HOVER).text_color(TEXT))
-                                    .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(
-                                            DeviceCommand::SetLod {
-                                                device_id: id_dec.clone(),
-                                                level: prev_lvl,
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                            })
-                            .when(!can_dec, |d| {
-                                d.text_color(TEXT_DISABLED).cursor_not_allowed()
-                            })
-                            .child("−"),
-                    )
-                    .child(vdivider(18.0))
-                    .child(
-                        div()
-                            .min_w(px(74.0))
-                            .h_full()
-                            .px(px(10.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(4.0))
-                            .child(rolling_tenths(
-                                "lod-roll-stepper",
-                                0,
-                                self.dpi_roll.lod_or(active_tenths),
-                                12.5,
-                                FontWeight::SEMIBOLD,
-                                TEXT,
-                            ))
-                            .child(
-                                label(i18n::tr(lang, "common.mm"), 11.5, TEXT_3)
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    )
-                    .child(vdivider(18.0))
-                    .child(
-                        div()
-                            .id("lod-step-inc")
-                            .w(px(32.0))
-                            .h_full()
-                            .rounded_r(px(7.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(can_inc, |d| {
-                                d.cursor_pointer()
-                                    .text_color(TEXT_2)
-                                    .hover(|st| st.bg(HOVER).text_color(TEXT))
-                                    .active(|st| st.bg(SELECTED_PILL).text_color(TEXT))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(
-                                            DeviceCommand::SetLod {
-                                                device_id: id_inc.clone(),
-                                                level: next_lvl,
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                            })
-                            .when(!can_inc, |d| {
-                                d.text_color(TEXT_DISABLED).cursor_not_allowed()
-                            })
-                            .child("+"),
-                    );
-
-                let notches: Vec<AnyElement> = levels
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(lvl, _tenths))| {
-                        let id = dev.id.clone();
-                        let is_selected = lvl == active_lvl;
-                        let is_filled = i <= active_idx;
-                        div()
-                            .id(("lod-notch", lvl as usize))
-                            .flex_1()
-                            .h(px(26.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::SetLod {
-                                        device_id: id.clone(),
-                                        level: lvl,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(if is_selected { 10.0 } else { 7.0 }))
-                                    .rounded_full()
-                                    .bg(if is_selected {
-                                        ACCENT
-                                    } else if is_filled {
-                                        ACCENT.alpha(0.45)
-                                    } else {
-                                        RAISED
-                                    })
-                                    .when(!is_selected, |d| d.hover(|st| st.bg(ACCENT.alpha(0.75)))),
-                            )
-                            .into_any_element()
-                    })
-                    .collect();
-
-                Some(
-                    panel()
-                        .p(px(16.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(section_heading(i18n::tr(lang, "perf.lod")))
-                                .child(lod_stepper),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .children(notches),
-                                )
-                                .child(
-                                    // Position axis ticks along exact 11-notch fractions (0..=10)
-                                    // so 1.0 (index 3) and 1.4 (index 7) sit directly under their notch.
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .h(px(15.0))
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .left_0()
-                                                .top_0()
-                                                .child(label("0.7", 11.0, TEXT_3)),
-                                        )
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .left(gpui::relative(3.5 / 11.0))
-                                                .ml(px(-12.0))
-                                                .top_0()
-                                                .w(px(24.0))
-                                                .flex()
-                                                .justify_center()
-                                                .child(label("1.0", 11.0, TEXT_3)),
-                                        )
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .left(gpui::relative(7.5 / 11.0))
-                                                .ml(px(-12.0))
-                                                .top_0()
-                                                .w(px(24.0))
-                                                .flex()
-                                                .justify_center()
-                                                .child(label("1.4", 11.0, TEXT_3)),
-                                        )
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .right_0()
-                                                .top_0()
-                                                .child(label("1.7 mm", 11.0, TEXT_3)),
-                                        ),
-                                ),
-                        ),
-                )
-            }
-            models::LodMode::TwoStep | models::LodMode::ThreeStep => {
-                let levels = lod_mode.ordered_levels();
-                let active_lod = if levels.iter().any(|&(lvl, _)| lvl == s.lod_level) {
-                    s.lod_level
-                } else {
-                    1
-                };
-                let lod_active = levels.iter().position(|&(lvl, _)| lvl == active_lod);
-                let lod_pills: Vec<AnyElement> = levels
-                    .iter()
-                    .map(|&(lvl, tenths)| {
-                        let id = dev.id.clone();
-                        let lbl = format!("{}.{}", tenths / 10, tenths % 10);
-                        segment(("perf-lod", lvl as usize), lbl, active_lod == lvl, true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::SetLod {
-                                        device_id: id.clone(),
-                                        level: lvl,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-
-                Some(
-                    panel()
-                        .p(px(16.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(section_heading(i18n::tr(lang, "perf.lod")))
-                        .child(
-                            segmented_spring("spring-perf-lod", lod_active, levels.len(), lod_pills)
-                                .w_full(),
-                        ),
-                )
-            }
-        };
-
-        // Right column: Sensor sampling rate (3 modes) + optional Battery life + Sensor tuning + Power (& optional DPI LED).
-        let supports_max_fps = !matches!(
-            dev.sensor,
-            crate::models::SensorKind::Paw3311
-                | crate::models::SensorKind::Paw3315
-                | crate::models::SensorKind::Paw3395Se
-                | crate::models::SensorKind::Paw3320
-        );
-        let max_fps_label = match dev.sensor {
-            crate::models::SensorKind::Paw3950
-            | crate::models::SensorKind::Paw3950Dm
-            | crate::models::SensorKind::Paw3950Ultra
-            | crate::models::SensorKind::Paw3955Master => i18n::tr(lang, "perf.sensor_sampling.max_20k"),
-            _ => i18n::tr(lang, "perf.sensor_sampling.max_13k"),
-        };
-        let active_sensor_mode = s.sensor_mode.min(if supports_max_fps { 2 } else { 1 });
-        let sampling_modes: [(u8, String, bool); 3] = [
-            (0, i18n::tr(lang, "perf.sensor_sampling.standard"), true),
-            (1, i18n::tr(lang, "perf.sensor_sampling.competitive"), true),
-            (2, max_fps_label, supports_max_fps),
-        ];
-        let sampling_active = sampling_modes
-            .iter()
-            .position(|(m, _, _)| *m == active_sensor_mode);
-        let sampling_pills: Vec<AnyElement> = sampling_modes
-            .into_iter()
-            .map(|(mode, lbl, ok)| {
-                let id = dev.id.clone();
-                segment(
-                    ("perf-sensor-mode", mode as usize),
-                    lbl,
-                    active_sensor_mode == mode,
-                    ok,
-                )
-                .when(ok, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetSensorMode {
-                                device_id: id.clone(),
-                                mode,
-                            },
-                            cx,
-                        );
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let sampling_panel = panel()
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(i18n::tr(lang, "perf.sensor_sampling")))
-                    .when(active_sensor_mode == 2, |d| {
-                        d.child(label(i18n::tr(lang, "perf.higher_battery_use"), 11.5, WARNING))
-                    }),
-            )
-            .child(
-                segmented_spring(
-                    "spring-perf-sensor-mode",
-                    sampling_active,
-                    3,
-                    sampling_pills,
-                )
-                .w_full(),
-            );
-
-        // Battery life calculation panel (shown only on models in ATK Hub v3 endurance table).
-        let battery_life_panel: Option<Div> = dev.battery_life_estimate().map(|est| {
-            let headline = i18n::tr_fmt(
-                lang,
-                "perf.battery_life_range",
-                &[
-                    ("min", &est.headline_min_h.to_string()),
-                    ("max", &est.headline_max_h.to_string()),
-                ],
-            );
-            let bar_col = match active_sensor_mode {
-                0 => POSITIVE,
-                1 => ACCENT,
-                _ => WARNING,
-            };
-            panel()
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(section_heading(i18n::tr(lang, "perf.battery_life")))
-                        .child(
-                            label(headline, 13.5, TEXT).font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-                .when_some(est.bar_ratio, |p, ratio| {
-                    p.child(
-                        div()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(WELL)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(ratio.clamp(0.08, 1.0)))
-                                    .rounded_full()
-                                    .bg(bar_col),
-                            ),
-                    )
-                })
-                .when(est.is_long_battery_firmware, |p| {
-                    p.child(label(i18n::tr(lang, "perf.battery_life_long_fw"), 11.5, POSITIVE))
-                })
-                .when(est.rate_1k.is_some() || est.rate_8k.is_some(), |p| {
-                    p.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .when_some(est.rate_1k, |r, (lo, hi)| {
-                                r.child(label(
-                                    i18n::tr_fmt(
-                                        lang,
-                                        "perf.battery_life_1k",
-                                        &[("min", &lo.to_string()), ("max", &hi.to_string())],
-                                    ),
-                                    11.5,
-                                    TEXT_2,
-                                ))
-                            })
-                            .when_some(est.rate_8k, |r, (lo, hi)| {
-                                r.child(label(
-                                    i18n::tr_fmt(
-                                        lang,
-                                        "perf.battery_life_8k",
-                                        &[("min", &lo.to_string()), ("max", &hi.to_string())],
-                                    ),
-                                    11.5,
-                                    TEXT_2,
-                                ))
-                            }),
-                    )
-                })
-        });
-
-        let id_ms = dev.id.clone();
-        let id_rc = dev.id.clone();
-        let id_as = dev.id.clone();
-        let id_lr = dev.id.clone();
-        let ms_on = s.motion_sync;
-        let rc_on = s.ripple_control;
-        let as_on = s.angle_snapping;
-        let lr_on = s.long_range_mode;
-        let has_lr = dev.has_long_range;
-
-        let sensor_panel = panel()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                toggle_row(
-                    "perf-motion-sync",
-                    i18n::tr(lang, "perf.motion_sync"),
-                    Some(i18n::tr(lang, "perf.motion_sync_desc").into()),
-                    ms_on,
-                    true,
-                )
-                .rounded_t(px(PANEL_INNER_RADIUS))
-                .py(px(12.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetMotionSync {
-                            device_id: id_ms.clone(),
-                            enabled: !ms_on,
-                        },
-                        cx,
-                    );
-                })),
-            )
-            .child(divider())
-            .child(
-                toggle_row(
-                    "perf-ripple",
-                    i18n::tr(lang, "perf.ripple_control"),
-                    Some(i18n::tr(lang, "perf.ripple_control_desc").into()),
-                    rc_on,
-                    true,
-                )
-                .py(px(12.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetRippleControl {
-                            device_id: id_rc.clone(),
-                            enabled: !rc_on,
-                        },
-                        cx,
-                    );
-                })),
-            )
-            .child(divider())
-            .child(
-                toggle_row(
-                    "perf-angle",
-                    i18n::tr(lang, "perf.angle_snapping"),
-                    Some(i18n::tr(lang, "perf.angle_snapping_desc").into()),
-                    as_on,
-                    true,
-                )
-                .when(!has_lr, |d| d.rounded_b(px(PANEL_INNER_RADIUS)))
-                .py(px(12.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetAngleSnapping {
-                            device_id: id_as.clone(),
-                            enabled: !as_on,
-                        },
-                        cx,
-                    );
-                })),
-            )
-            .when(has_lr, |p| {
-                p.child(divider()).child(
-                    toggle_row(
-                        "perf-long-range",
-                        i18n::tr(lang, "perf.ultra_long_range"),
-                        Some(i18n::tr(lang, "perf.ultra_long_range_desc").into()),
-                        lr_on,
-                        true,
-                    )
-                    .rounded_b(px(PANEL_INNER_RADIUS))
-                    .py(px(12.5))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetLongRange {
-                                device_id: id_lr.clone(),
-                                enabled: !lr_on,
-                            },
-                            cx,
-                        );
-                    })),
-                )
-            });
-
-        let sleep_id = dev.id.clone();
-        let sleep_on = s.sleep_enabled;
-        let sleep_secs = s.sleep_secs;
-        let sleeps: [(u16, String); 6] = [
-            (30, i18n::tr_fmt(lang, "common.seconds_short", &[("seconds", "30")])),
-            (60, i18n::tr_fmt(lang, "common.minutes_short", &[("minutes", "1")])),
-            (120, i18n::tr_fmt(lang, "common.minutes_short", &[("minutes", "2")])),
-            (180, i18n::tr_fmt(lang, "common.minutes_short", &[("minutes", "3")])),
-            (300, i18n::tr_fmt(lang, "common.minutes_short", &[("minutes", "5")])),
-            (1200, i18n::tr_fmt(lang, "common.minutes_short", &[("minutes", "20")])),
-        ];
-        let sleep_active = sleeps.iter().position(|(secs, _)| *secs == s.sleep_secs);
-        let custom_sleep_label = if sleep_on && sleep_active.is_none() && sleep_secs > 0 {
-            if sleep_secs % 60 == 0 {
-                Some(i18n::tr_fmt(
-                    lang,
-                    "common.minutes_short",
-                    &[("minutes", &(sleep_secs / 60).to_string())],
-                ))
-            } else {
-                Some(i18n::tr_fmt(
-                    lang,
-                    "common.seconds_short",
-                    &[("seconds", &sleep_secs.to_string())],
-                ))
-            }
-        } else {
-            None
-        };
-        let sleep_pills: Vec<AnyElement> = sleeps
-            .iter()
-            .map(|(secs, lbl)| {
-                let secs = *secs;
-                let id = dev.id.clone();
-                segment(
-                    ("perf-sleep", secs as usize),
-                    lbl.clone(),
-                    s.sleep_secs == secs,
-                    sleep_on,
-                )
-                .when(sleep_on, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetSleep {
-                                device_id: id.clone(),
-                                enabled: true,
-                                secs,
-                            },
-                            cx,
-                        );
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let led_id = dev.id.clone();
-        let led_on = s.dpi_led_enabled;
-        let cur_mode = if s.dpi_led_mode == 2 { 2 } else { 1 };
-        let cur_brightness = s.dpi_led_brightness.min(2);
-        let cur_speed = s.dpi_led_speed.min(2);
-        let led_modes: [(u8, String); 2] = [
-            (1, i18n::tr(lang, "perf.dpi_led.mode_steady")),
-            (2, i18n::tr(lang, "perf.dpi_led.mode_breathing")),
-        ];
-        let led_active = led_modes.iter().position(|(m, _)| *m == cur_mode);
-        let led_mode_pills: Vec<AnyElement> = led_modes
-            .into_iter()
-            .map(|(m, lbl)| {
-                let id = dev.id.clone();
-                segment(("perf-led-mode", m as usize), lbl, cur_mode == m, led_on)
-                    .when(led_on, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| {
-                            this.send(
-                                DeviceCommand::SetDpiLed {
-                                    device_id: id.clone(),
-                                    enabled: true,
-                                    mode: m,
-                                    brightness: cur_brightness,
-                                    speed: cur_speed,
-                                },
-                                cx,
-                            );
-                        }))
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        let brightness_enabled = led_on && cur_mode == 1;
-        let speed_enabled = led_on && cur_mode == 2;
-        let bright_levels: [(u8, String); 3] = [
-            (0, i18n::tr(lang, "perf.dpi_led.level_low")),
-            (1, i18n::tr(lang, "perf.dpi_led.level_medium")),
-            (2, i18n::tr(lang, "perf.dpi_led.level_high")),
-        ];
-        let bright_pills: Vec<AnyElement> = bright_levels
-            .into_iter()
-            .map(|(lvl, lbl)| {
-                let id = dev.id.clone();
-                segment(
-                    ("perf-led-bright", lvl as usize),
-                    lbl,
-                    cur_brightness == lvl,
-                    brightness_enabled,
-                )
-                .when(brightness_enabled, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetDpiLed {
-                                device_id: id.clone(),
-                                enabled: true,
-                                mode: cur_mode,
-                                brightness: lvl,
-                                speed: cur_speed,
-                            },
-                            cx,
-                        );
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let speed_levels: [(u8, String); 3] = [
-            (0, i18n::tr(lang, "perf.dpi_led.speed_slow")),
-            (1, i18n::tr(lang, "perf.dpi_led.speed_medium")),
-            (2, i18n::tr(lang, "perf.dpi_led.speed_fast")),
-        ];
-        let speed_pills: Vec<AnyElement> = speed_levels
-            .into_iter()
-            .map(|(spd, lbl)| {
-                let id = dev.id.clone();
-                segment(
-                    ("perf-led-speed", spd as usize),
-                    lbl,
-                    cur_speed == spd,
-                    speed_enabled,
-                )
-                .when(speed_enabled, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            DeviceCommand::SetDpiLed {
-                                device_id: id.clone(),
-                                enabled: true,
-                                mode: cur_mode,
-                                brightness: cur_brightness,
-                                speed: spd,
-                            },
-                            cx,
-                        );
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let active_stage_idx = s.active_dpi_index;
-        let active_stage_rgb = s
-            .dpi_stages
-            .get(active_stage_idx)
-            .map(|st| st.color)
-            .unwrap_or((82, 168, 255));
-        let led_color_presets: [(u8, u8, u8); 8] = [
-            (255, 59, 48),   // Red
-            (255, 149, 0),   // Orange
-            (255, 204, 0),   // Yellow
-            (52, 199, 89),   // Green
-            (50, 215, 230),  // Cyan
-            (59, 139, 255),  // Blue
-            (175, 82, 222),  // Purple
-            (245, 247, 250), // White
-        ];
-        let stage_color_dots: Vec<AnyElement> = led_color_presets
-            .into_iter()
-            .enumerate()
-            .map(|(ix, col)| {
-                let id = dev.id.clone();
-                let is_sel = active_stage_rgb == col;
-                let hex = ((col.0 as u32) << 16) | ((col.1 as u32) << 8) | (col.2 as u32);
-                div()
-                    .id(("stage-led-swatch", ix))
-                    .size(px(26.0))
-                    .rounded_full()
-                    .when(led_on, |d| {
-                        d.cursor_pointer()
-                            .hover(|st| st.border_color(if is_sel { ACCENT } else { HAIRLINE_STRONG }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::SetStageColor {
-                                        device_id: id.clone(),
-                                        stage_index: active_stage_idx,
-                                        color: col,
-                                    },
-                                    cx,
-                                );
-                            }))
-                    })
-                    .when(!led_on, |d| d.cursor_not_allowed())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_2()
-                    .border_color(if is_sel && led_on { ACCENT } else { Rgba::default() })
-                    .child(
-                        div()
-                            .size(px(15.0))
-                            .rounded_full()
-                            .bg(rgb(hex))
-                            .border_1()
-                            .border_color(rgb(0xffffff).alpha(0.24)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
-        // Keep Smart Sleep & DPI LED sub-controls permanently mounted (dimmed +
-        // disabled when toggled OFF) so toggling never causes a 46px/210px layout jump.
-        let power_led_panel = panel()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("perf-smart-sleep")
-                            .w_full()
-                            .px(px(16.0))
-                            .pt(px(12.0))
-                            .pb(px(10.0))
-                            .rounded_t(px(PANEL_INNER_RADIUS))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(RAISED))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::SetSleep {
-                                        device_id: sleep_id.clone(),
-                                        enabled: !sleep_on,
-                                        secs: if sleep_secs >= 30 { sleep_secs } else { 180 },
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        label(i18n::tr(lang, "perf.smart_sleep"), 13.0, TEXT)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .when_some(custom_sleep_label, |d, txt| {
-                                        d.child(label(txt, 11.5, TEXT_2))
-                                    }),
-                            )
-                            .child(switch("sw-smart-sleep", sleep_on, true)),
-                    )
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .pb(px(13.0))
-                            .when(!sleep_on, |d| d.opacity(0.45).cursor_not_allowed())
-                            .child(
-                                segmented_spring(
-                                    "spring-perf-sleep",
-                                    if sleep_on { sleep_active } else { None },
-                                    sleeps.len(),
-                                    sleep_pills,
-                                )
-                                .w_full(),
-                            ),
-                    ),
-            )
-            .when(dev.has_dpi_led, |p| {
-                p.child(divider())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id("perf-led-toggle")
-                                    .w_full()
-                                    .px(px(16.0))
-                                    .pt(px(12.0))
-                                    .pb(px(10.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(RAISED))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(
-                                            DeviceCommand::SetDpiLed {
-                                                device_id: led_id.clone(),
-                                                enabled: !led_on,
-                                                mode: cur_mode,
-                                                brightness: cur_brightness,
-                                                speed: cur_speed,
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        label(i18n::tr(lang, "perf.dpi_led"), 13.0, TEXT)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(switch("sw-dpi-led", led_on, true)),
-                            )
-                            .child(
-                                div()
-                                    .px(px(16.0))
-                                    .pb(px(13.0))
-                                    .when(!led_on, |d| d.opacity(0.45).cursor_not_allowed())
-                                    .child(
-                                        segmented_spring(
-                                            "spring-perf-led",
-                                            if led_on { led_active } else { None },
-                                            2,
-                                            led_mode_pills,
-                                        )
-                                        .w_full(),
-                                    ),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(11.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .when(!brightness_enabled, |d| d.opacity(0.48).cursor_not_allowed())
-                            .child(
-                                label(
-                                    i18n::tr(lang, "perf.dpi_led.brightness"),
-                                    12.5,
-                                    if brightness_enabled { TEXT_2 } else { TEXT_DISABLED },
-                                )
-                                .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                segmented_spring(
-                                    "spring-perf-led-bright",
-                                    if brightness_enabled {
-                                        Some(cur_brightness as usize)
-                                    } else {
-                                        None
-                                    },
-                                    3,
-                                    bright_pills,
-                                )
-                                .w(px(186.0)),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(11.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .when(!speed_enabled, |d| d.opacity(0.48).cursor_not_allowed())
-                            .child(
-                                label(
-                                    i18n::tr(lang, "perf.dpi_led.speed"),
-                                    12.5,
-                                    if speed_enabled { TEXT_2 } else { TEXT_DISABLED },
-                                )
-                                .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                segmented_spring(
-                                    "spring-perf-led-speed",
-                                    if speed_enabled {
-                                        Some(cur_speed as usize)
-                                    } else {
-                                        None
-                                    },
-                                    3,
-                                    speed_pills,
-                                )
-                                .w(px(186.0)),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(11.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .when(!led_on, |d| d.opacity(0.45).cursor_not_allowed())
-                            .child(
-                                label(
-                                    i18n::tr_fmt(
-                                        lang,
-                                        "perf.dpi_led.stage_color_n",
-                                        &[("n", &(active_stage_idx + 1).to_string())],
-                                    ),
-                                    12.5,
-                                    if led_on { TEXT_2 } else { TEXT_DISABLED },
-                                )
-                                .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .children(stage_color_dots),
-                            ),
-                    )
-            });
-
-        let perf_reveal = |delay: u64| self.nav_reveal(delay);
-
-        let columns = if tier == LayoutTier::Stage {
-            // Balanced 3-column Fullscreen Workbench: Polling/Debounce/Battery | Sensor | LOD/Power/LED.
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(16.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(reveal(("perf-poll-in", epoch), perf_reveal(20), polling_panel))
-                        .child(reveal(
-                            ("perf-debounce-in", epoch),
-                            perf_reveal(35),
-                            debounce_panel,
-                        ))
-                        .when_some(battery_life_panel, |col, p| {
-                            col.child(reveal(("perf-batlife-in", epoch), perf_reveal(50), p))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(reveal(
-                            ("perf-sampling-in", epoch),
-                            perf_reveal(25),
-                            sampling_panel,
-                        ))
-                        .child(reveal(
-                            ("perf-sensor-in", epoch),
-                            perf_reveal(40),
-                            sensor_panel,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .when_some(lod_panel, |col, p| {
-                            col.child(reveal(("perf-lod-in", epoch), perf_reveal(30), p))
-                        })
-                        .child(reveal(
-                            ("perf-power-in", epoch),
-                            perf_reveal(50),
-                            power_led_panel,
-                        )),
-                )
-        } else {
-            div()
-                .w_full()
-                .flex()
-                .items_start()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(reveal(("perf-poll-in", epoch), perf_reveal(20), polling_panel))
-                        .child(reveal(
-                            ("perf-debounce-in", epoch),
-                            perf_reveal(35),
-                            debounce_panel,
-                        ))
-                        .when_some(lod_panel, |col, p| {
-                            col.child(reveal(("perf-lod-in", epoch), perf_reveal(50), p))
-                        })
-                        .when_some(battery_life_panel, |col, p| {
-                            col.child(reveal(
-                                ("perf-batlife-in", epoch),
-                                perf_reveal(60),
-                                p,
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(reveal(
-                            ("perf-sampling-in", epoch),
-                            perf_reveal(25),
-                            sampling_panel,
-                        ))
-                        .child(reveal(
-                            ("perf-sensor-in", epoch),
-                            perf_reveal(40),
-                            sensor_panel,
-                        ))
-                        .child(reveal(
-                            ("perf-power-in", epoch),
-                            perf_reveal(55),
-                            power_led_panel,
-                        )),
-                )
-        };
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(reveal(("perf-dpi-in", epoch), perf_reveal(0), dpi_panel))
-            .child(columns)
-            .into_any_element()
-    }
-
-    // ── Buttons Tab: Interactive Button Hotspot Map & Live Switch/Chatter Tester ──
-
-    #[allow(clippy::too_many_arguments)]
-    fn buttons_tab(
-        &self,
-        dev: &DeviceState,
-        image: Option<Arc<gpui::RenderImage>>,
-        mesh_3d: Option<Arc<MouseMesh3D>>,
-        selected_color: Option<&str>,
-        viewport: Size<Pixels>,
-        lang: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = &dev.settings;
-        let led = stage_led(dev);
-        let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
-        let led_breathing = s.dpi_led_mode == 2;
-        let epoch = self.nav_epoch;
-        let tier = LayoutTier::from_viewport(viewport);
-        let split_three_pane = tier == LayoutTier::Stage;
-        let (left_w, stage_h, model_3d_sz) = match tier {
-            LayoutTier::Stage => (384.0, 356.0, 332.0),
-            LayoutTier::Wide => (332.0, 296.0, 276.0),
-            LayoutTier::Compact => (284.0, 268.0, 244.0),
-        };
-        let selected_slot = self.selected_button_slot;
-        let selected_binding = s.button_bindings[selected_slot.index()];
-        let selected_part = if split_three_pane || self.buttons_mode == ButtonsMode::Remap {
-            match selected_slot {
-                ButtonSlot::Left => Some(mouse_3d::PART_LEFT_CLICK),
-                ButtonSlot::Right => Some(mouse_3d::PART_RIGHT_CLICK),
-                ButtonSlot::Middle => Some(mouse_3d::PART_SCROLL_WHEEL),
-                ButtonSlot::Back => Some(mouse_3d::PART_SIDE_BACK),
-                ButtonSlot::Forward => Some(mouse_3d::PART_SIDE_FORWARD),
-                ButtonSlot::Dpi => None,
-            }
-        } else {
-            None
-        };
-
-        let disp_name = display_name(dev);
-        let variants = mouse_images::color_variants(&disp_name);
-        let active_swatch_hex = selected_color
-            .and_then(|cid| variants.iter().find(|v| v.id == cid))
-            .or_else(|| variants.first())
-            .map(|v| v.swatch)
-            .unwrap_or(mouse_images::x1::BLACK);
-
-        let scroll_dir = self.btn_test.recent_scroll_dir();
-        let selected_caption = if selected_binding == selected_slot.default_binding() {
-            i18n::tr_fmt(
-                lang,
-                "buttons.selected_slot_default",
-                &[("slot", &button_slot_label(selected_slot, lang))],
-            )
-        } else {
-            i18n::tr_fmt(
-                lang,
-                "buttons.selected_slot_caption",
-                &[
-                    ("slot", &button_slot_label(selected_slot, lang)),
-                    ("binding", &button_binding_label(selected_binding, lang)),
-                ],
-            )
-        };
-        let active_caption = if !split_three_pane && self.buttons_mode == ButtonsMode::Remap {
-            selected_caption
-        } else {
-            self.btn_test
-                .pressed
-                .iter()
-                .enumerate()
-                .find_map(|(i, &p)| p.then(|| TestButton::ALL[i].label(lang)))
-                .or_else(|| self.btn_test.hovered.map(|b| b.label(lang)))
-                .or_else(|| match scroll_dir {
-                    1 => Some(i18n::tr(lang, "buttons.scroll_up")),
-                    -1 => Some(i18n::tr(lang, "buttons.scroll_down")),
-                    _ => None,
-                })
-                .unwrap_or_else(|| {
-                    if split_three_pane {
-                        selected_caption
-                    } else {
-                        i18n::tr(lang, "buttons.hover_or_click")
-                    }
-                })
-        };
-
-        // Helper for interactive button hotspot zones overlaid cleanly on top of the 2D mouse render.
-        let hotspot = |btn: TestButton,
-                       slot: ButtonSlot,
-                       left: f32,
-                       top: f32,
-                       w: f32,
-                       h: f32,
-                       radius: f32| {
-            let pressed = self.btn_test.pressed[btn as usize];
-            let hovered = self.btn_test.hovered == Some(btn);
-            let is_sel = (split_three_pane || self.buttons_mode == ButtonsMode::Remap)
-                && selected_slot == slot;
-            let lit = pressed || hovered || is_sel;
-            div()
-                .id(("mouse-zone", btn as usize))
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(radius))
-                .cursor_pointer()
-                .bg(if pressed {
-                    ACCENT.alpha(0.36)
-                } else if hovered || is_sel {
-                    ACCENT.alpha(0.18)
-                } else {
-                    Rgba::default()
-                })
-                .border_1()
-                .border_color(if pressed {
-                    ACCENT
-                } else if hovered || is_sel {
-                    ACCENT.alpha(0.75)
-                } else {
-                    Rgba::default()
-                })
-                .when(lit, |d| {
-                    d.shadow(vec![
-                        gpui::BoxShadow::new(px(0.0), px(0.0), ACCENT.alpha(0.30).into())
-                            .blur_radius(px(10.0)),
-                    ])
-                })
-                .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-                    if *is_over {
-                        this.btn_test.hovered = Some(btn);
-                    } else if this.btn_test.hovered == Some(btn) {
-                        this.btn_test.hovered = None;
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_button_slot = slot;
-                    this.recording_key_slot = None;
-                    this.pending_left_click_warn = None;
-                    cx.notify();
-                }))
-        };
-
-        let has_3d = mesh_3d.is_some();
-        let left_visual: AnyElement = if let Some(ref mesh) = mesh_3d {
-            div()
-                .relative()
-                .w_full()
-                .h(px(stage_h))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mouse_stage_spotlight(model_3d_sz * 0.94)),
-                )
-                .child(self.mouse_3d_viewport(
-                    "btn-mouse-3d",
-                    mesh,
-                    active_swatch_hex,
-                    model_3d_sz,
-                    true,
-                    selected_part,
-                    cx,
-                ))
-                .into_any_element()
-        } else {
-            div()
-                .relative()
-                .w(px(186.0))
-                .h(px(stage_h))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mouse_stage_spotlight(244.0)),
-                )
-                .child(
-                    // Pin the 2D mouse image and its 5 button hotspots to a fixed
-                    // 186×268 coordinate box so hotspots never drift vertically on
-                    // Wide or Stage viewports.
-                    div()
-                        .relative()
-                        .w(px(186.0))
-                        .h(px(268.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mouse_visual(
-                            1.12,
-                            &MouseLook {
-                                led,
-                                lit: led_lit,
-                                breathing: led_breathing,
-                                image,
-                            },
-                        ))
-                        // Left click (LMB)
-                        .child(hotspot(
-                            TestButton::Left,
-                            ButtonSlot::Left,
-                            24.0,
-                            10.0,
-                            58.0,
-                            94.0,
-                            14.0,
-                        ))
-                        // Right click (RMB)
-                        .child(hotspot(
-                            TestButton::Right,
-                            ButtonSlot::Right,
-                            104.0,
-                            10.0,
-                            58.0,
-                            94.0,
-                            14.0,
-                        ))
-                        // Middle / Scroll wheel
-                        .child(hotspot(
-                            TestButton::Middle,
-                            ButtonSlot::Middle,
-                            84.0,
-                            30.0,
-                            18.0,
-                            46.0,
-                            9.0,
-                        ))
-                        // Side Forward (upper thumb button)
-                        .child(hotspot(
-                            TestButton::Forward,
-                            ButtonSlot::Forward,
-                            10.0,
-                            90.0,
-                            16.0,
-                            34.0,
-                            6.0,
-                        ))
-                        // Side Back (lower thumb button)
-                        .child(hotspot(
-                            TestButton::Back,
-                            ButtonSlot::Back,
-                            10.0,
-                            130.0,
-                            16.0,
-                            34.0,
-                            6.0,
-                        )),
-                )
-                .into_any_element()
-        };
-
-        let left_showcase = panel()
-            .w(px(left_w))
-            .flex_none()
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .child(left_visual)
-            .child(
-                div()
-                    .max_w_full()
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded_full()
-                    .bg(WELL)
-                    .border_1()
-                    .border_color(HAIRLINE)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        label(active_caption, 12.0, TEXT_2)
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate(),
-                    ),
-            )
-            .when(has_3d, |d| {
-                d.child(self.camera_presets_bar("btn-cam", lang, cx))
-                    .child(label(i18n::tr(lang, "overview.drag_3d_hint"), 11.0, TEXT_3))
-            });
-
-        // Right side: Live click & scroll pad + switch telemetry & chatter detector.
-        let total_clicks: u32 = self.btn_test.counts.iter().sum();
-        let total_chatter: u32 = self.btn_test.chatter_hits.iter().sum();
-
-        let test_pad = div()
-            .id("button-test-pad")
-            .w_full()
-            .h(px(92.0))
-            .px(px(16.0))
-            .rounded(px(10.0))
-            .bg(WELL)
-            .border_1()
-            .border_color(if self.btn_test.pressed.iter().any(|&p| p) || scroll_dir != 0 {
-                ACCENT.alpha(0.85)
-            } else {
-                HAIRLINE_STRONG
-            })
-            .cursor_pointer()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                let delta = ev.delta.pixel_delta(px(20.0));
-                this.btn_test.on_scroll(f32::from(delta.y));
-                cx.notify();
-            }))
-            .child(
-                label(i18n::tr(lang, "buttons.pad_title"), 13.0, TEXT)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_center(),
-            )
-            .child(
-                label(
-                    if total_clicks == 0 {
-                        i18n::tr(lang, "buttons.pad_hint")
-                    } else if total_chatter > 0 {
-                        i18n::tr_fmt(
-                            lang,
-                            "buttons.chatter_warning",
-                            &[
-                                ("clicks", &total_clicks.to_string()),
-                                ("chatter", &total_chatter.to_string()),
-                            ],
-                        )
-                    } else {
-                        i18n::tr_fmt(
-                            lang,
-                            "buttons.switches_clean",
-                            &[("clicks", &total_clicks.to_string())],
-                        )
-                    },
-                    11.5,
-                    if total_chatter > 0 { WARNING } else { TEXT_3 },
-                )
-                .text_center(),
-            );
-
-        let rows: Vec<AnyElement> = TestButton::ALL
-            .into_iter()
-            .map(|btn| {
-                let i = btn as usize;
-                let pressed = self.btn_test.pressed[i];
-                let hovered = self.btn_test.hovered == Some(btn);
-                let count = self.btn_test.counts[i];
-                let min_ms = self.btn_test.min_interval_ms[i];
-                let chatter = self.btn_test.chatter_hits[i];
-
-                div()
-                    .w_full()
-                    .h(px(36.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(if pressed {
-                        SELECTED_PILL
-                    } else if hovered {
-                        HOVER
-                    } else {
-                        WELL
-                    })
-                    .border_1()
-                    .border_color(if pressed { ACCENT.alpha(0.75) } else { HAIRLINE })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .size(px(8.0))
-                                    .rounded_full()
-                                    .bg(if pressed {
-                                        ACCENT
-                                    } else if chatter > 0 {
-                                        WARNING
-                                    } else if count > 0 {
-                                        POSITIVE
-                                    } else {
-                                        TEXT_DISABLED
-                                    }),
-                            )
-                            .child(
-                                label(btn.label(lang), 12.5, TEXT).font_weight(FontWeight::MEDIUM),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(label(
-                                min_ms.map_or_else(
-                                    || "—".into(),
-                                    |ms| {
-                                        i18n::tr_fmt(
-                                            lang,
-                                            "buttons.min_interval",
-                                            &[("ms", &ms.to_string())],
-                                        )
-                                    },
-                                ),
-                                11.5,
-                                if chatter > 0 { WARNING } else { TEXT_3 },
-                            ))
-                            .child(
-                                div()
-                                    .min_w(px(30.0))
-                                    .flex()
-                                    .justify_end()
-                                    .child(
-                                        label(
-                                            format!("{count}"),
-                                            12.5,
-                                            if count > 0 { TEXT } else { TEXT_3 },
-                                        )
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
-        let scroll_row = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(34.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(if scroll_dir > 0 { SELECTED_PILL } else { WELL })
-                    .border_1()
-                    .border_color(if scroll_dir > 0 { ACCENT.alpha(0.75) } else { HAIRLINE })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        label(i18n::tr(lang, "buttons.scroll_up"), 12.0, TEXT_2)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        label(format!("{}", self.btn_test.scroll_up), 12.5, TEXT)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(34.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(if scroll_dir < 0 { SELECTED_PILL } else { WELL })
-                    .border_1()
-                    .border_color(if scroll_dir < 0 { ACCENT.alpha(0.75) } else { HAIRLINE })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        label(i18n::tr(lang, "buttons.scroll_down"), 12.0, TEXT_2)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        label(format!("{}", self.btn_test.scroll_down), 12.5, TEXT)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            );
-
-        let mode_pills: Vec<AnyElement> = [
-            (ButtonsMode::Remap, i18n::tr(lang, "buttons.mode_remap")),
-            (ButtonsMode::Tester, i18n::tr(lang, "buttons.mode_tester")),
-        ]
-        .into_iter()
-        .map(|(m, lbl)| {
-            segment(("btn-mode", m as usize), lbl, self.buttons_mode == m, true)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.buttons_mode = m;
-                    this.recording_key_slot = None;
-                    this.pending_left_click_warn = None;
-                    cx.notify();
-                }))
-                .into_any_element()
-        })
-        .collect();
-
-        let mode_switch = segmented_spring(
-            "spring-buttons-mode",
-            Some(self.buttons_mode as usize),
-            2,
-            mode_pills,
-        )
-        .w(px(210.0));
-
-        // Build Live Switch Tester panel (used standalone in Tester mode, or as Column 3 on Stage).
-        let build_tester_panel = |with_mode_switch: bool, mode_sw: Option<Div>| {
-            let mut tp = panel()
-                .when(split_three_pane, |d| d.w(px(412.0)).flex_none())
-                .when(!split_three_pane, |d| d.flex_1().min_w(px(0.0)))
-                .min_h(px(508.0))
-                .p(px(18.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .on_any_mouse_down(cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                    if let Some(btn) = TestButton::from_mouse_button(ev.button) {
-                        this.btn_test.on_down(btn);
-                        cx.notify();
-                    }
-                }));
-            for (mb, tb) in [
-                (MouseButton::Left, TestButton::Left),
-                (MouseButton::Right, TestButton::Right),
-                (MouseButton::Middle, TestButton::Middle),
-                (MouseButton::Navigate(NavigationDirection::Back), TestButton::Back),
-                (MouseButton::Navigate(NavigationDirection::Forward), TestButton::Forward),
-            ] {
-                tp = tp
-                    .on_mouse_up(
-                        mb,
-                        cx.listener(move |this, _, _, cx| {
-                            this.btn_test.on_up(tb);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        mb,
-                        cx.listener(move |this, _, _, cx| {
-                            this.btn_test.on_up(tb);
-                            cx.notify();
-                        }),
-                    );
-            }
-            tp.child(
-                div()
-                    .w_full()
-                    .h(px(34.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(if with_mode_switch {
-                        mode_sw.unwrap().into_any_element()
-                    } else {
-                        section_heading(i18n::tr(lang, "buttons.title")).into_any_element()
-                    })
-                    .child(
-                        div()
-                            .id("btn-test-reset")
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .border_1()
-                            .border_color(HAIRLINE)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(HOVER).border_color(HAIRLINE_STRONG))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(5.0))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.btn_test.reset();
-                                cx.notify();
-                            }))
-                            .child(icon("icons/reset.svg", 12.5, TEXT_2))
-                            .child(
-                                label(i18n::tr(lang, "buttons.reset"), 12.0, TEXT_2)
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    ),
-            )
-            .child(test_pad)
-            .child(div().w_full().flex().flex_col().gap(px(6.0)).children(rows))
-            .child(scroll_row)
-        };
-
-        // Build 6-Button Remapper panel (used standalone in Remap mode, or as Column 2 on Stage).
-        let build_remap_panel = |with_mode_switch: bool, mode_sw: Option<Div>| {
-            let current_binding = s.button_bindings[selected_slot.index()];
-            let dev_id_reset = dev.id.clone();
-
-            let slot_rows: Vec<AnyElement> = ButtonSlot::ALL
-                .into_iter()
-                .map(|slot| {
-                    let is_sel = slot == selected_slot;
-                    let bound = s.button_bindings[slot.index()];
-                    let is_default = bound == slot.default_binding();
-                    let is_sole_left = bound == ButtonBinding::LeftClick
-                        && s.button_bindings
-                            .iter()
-                            .filter(|&&b| b == ButtonBinding::LeftClick)
-                            .count()
-                            <= 1;
-                    let badge_text = if is_default {
-                        i18n::tr(lang, "buttons.default_badge")
-                    } else {
-                        button_binding_label(bound, lang)
-                    };
-                    div()
-                        .id(("remap-slot", slot.index()))
-                        .w_full()
-                        .h(px(36.0))
-                        .px(px(12.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .bg(if is_sel { SELECTED_PILL } else { WELL })
-                        .border_1()
-                        .border_color(if is_sel { ACCENT.alpha(0.8) } else { HAIRLINE })
-                        .when(!is_sel, |d| d.hover(|st| st.bg(HOVER).border_color(HAIRLINE_STRONG)))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_button_slot = slot;
-                            this.recording_key_slot = None;
-                            this.pending_left_click_warn = None;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .rounded_full()
-                                        .bg(if is_sel {
-                                            ACCENT
-                                        } else if !is_default {
-                                            POSITIVE
-                                        } else {
-                                            TEXT_DISABLED
-                                        }),
-                                )
-                                .child(
-                                    label(button_slot_label(slot, lang), 12.5, TEXT)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .when(is_sole_left && slot != ButtonSlot::Left, |d| {
-                                    d.child(
-                                        label("LMB", 10.5, ACCENT).font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                }),
-                        )
-                        .child(if !is_default {
-                            div()
-                                .px(px(8.0))
-                                .py(px(2.5))
-                                .rounded(px(5.0))
-                                .bg(ACCENT.alpha(0.20))
-                                .border_1()
-                                .border_color(ACCENT.alpha(0.50))
-                                .child(
-                                    label(
-                                        badge_text,
-                                        11.5,
-                                        if bound == ButtonBinding::Disabled { TEXT_3 } else { TEXT },
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .into_any_element()
-                        } else {
-                            label(badge_text, 11.5, TEXT_3)
-                                .font_weight(FontWeight::MEDIUM)
-                                .into_any_element()
-                        })
-                        .into_any_element()
-                })
-                .collect();
-
-            let cat_labels = [
-                i18n::tr(lang, "buttons.remap_cat_mouse"),
-                i18n::tr(lang, "buttons.remap_cat_perf"),
-                i18n::tr(lang, "buttons.remap_cat_media"),
-                i18n::tr(lang, "buttons.remap_cat_keys"),
-            ];
-            let active_cat = self.remap_category.min(3);
-            let cat_pills: Vec<AnyElement> = cat_labels
-                .into_iter()
-                .enumerate()
-                .map(|(ix, lbl)| {
-                    segment(("remap-cat", ix), lbl, active_cat == ix, true)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remap_category = ix;
-                            this.recording_key_slot = None;
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-
-            let supports_polling_bind = dev.supports_polling_rate_bind();
-            let options: Vec<(ButtonBinding, bool)> = match active_cat {
-                0 => vec![
-                    (ButtonBinding::LeftClick, true),
-                    (ButtonBinding::RightClick, true),
-                    (ButtonBinding::MiddleClick, true),
-                    (ButtonBinding::SideBack, true),
-                    (ButtonBinding::SideForward, true),
-                    (ButtonBinding::DoubleClick, true),
-                    (ButtonBinding::ScrollUp, true),
-                    (ButtonBinding::ScrollDown, true),
-                    (ButtonBinding::Disabled, true),
-                ],
-                1 => vec![
-                    (ButtonBinding::DpiCycle, true),
-                    (ButtonBinding::DpiUp, true),
-                    (ButtonBinding::DpiDown, true),
-                    (ButtonBinding::PollingRateCycle, supports_polling_bind),
-                    (ButtonBinding::ProfileCycle, true),
-                ],
-                2 => vec![
-                    (ButtonBinding::PlayPause, true),
-                    (ButtonBinding::NextTrack, true),
-                    (ButtonBinding::PrevTrack, true),
-                    (ButtonBinding::VolumeUp, true),
-                    (ButtonBinding::VolumeDown, true),
-                    (ButtonBinding::Mute, true),
-                ],
-                _ => vec![
-                    (ButtonBinding::KeyCombo { modifiers: 0, keycode: 0x28 }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0, keycode: 0x29 }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0, keycode: 0x2C }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0, keycode: 0x2A }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x06 }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0x01, keycode: 0x19 }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0x04, keycode: 0x2B }, true),
-                    (ButtonBinding::KeyCombo { modifiers: 0x08, keycode: 0x07 }, true),
-                ],
-            };
-
-            // Crisp 3-column grid (zero orphan chips, zero horizontal wrapping jitter).
-            let mut option_rows: Vec<AnyElement> = Vec::new();
-            for (row_ix, chunk) in options.chunks(3).enumerate() {
-                let mut row = div().w_full().flex().gap(px(6.0));
-                for (col_ix, &(binding, enabled)) in chunk.iter().enumerate() {
-                    let ix = row_ix * 3 + col_ix;
-                    let id_dev = dev.id.clone();
-                    let active = current_binding == binding;
-                    row = row.child(
-                        div()
-                            .id(("remap-opt", active_cat * 32 + ix))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h(px(30.0))
-                            .px(px(8.0))
-                            .rounded(px(7.0))
-                            .bg(if active { ACCENT.alpha(0.22) } else { WELL })
-                            .border_1()
-                            .border_color(if active { ACCENT } else { HAIRLINE })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(enabled, |d| {
-                                d.cursor_pointer()
-                                    .when(!active, |s| {
-                                        s.hover(|st| st.bg(HOVER).border_color(HAIRLINE_STRONG))
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.request_button_binding(
-                                            id_dev.clone(),
-                                            selected_slot,
-                                            binding,
-                                            cx,
-                                        );
-                                    }))
-                            })
-                            .when(!enabled, |d| d.cursor_not_allowed())
-                            .child(
-                                label(
-                                    button_binding_label(binding, lang),
-                                    11.5,
-                                    if !enabled {
-                                        TEXT_DISABLED
-                                    } else if active {
-                                        TEXT
-                                    } else {
-                                        TEXT_2
-                                    },
-                                )
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .truncate(),
-                            ),
-                    );
-                }
-                for _ in chunk.len()..3 {
-                    row = row.child(div().flex_1().min_w(px(0.0)));
-                }
-                option_rows.push(row.into_any_element());
-            }
-
-            let is_recording = self.recording_key_slot == Some(selected_slot);
-
-            panel()
-                .flex_1()
-                .min_w(px(0.0))
-                .min_h(px(508.0))
-                .p(px(18.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(34.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(if with_mode_switch {
-                            mode_sw.unwrap().into_any_element()
-                        } else {
-                            section_heading(i18n::tr(lang, "buttons.remap_title"))
-                                .into_any_element()
-                        })
-                        .child(
-                            div()
-                                .id("btn-remap-reset-all")
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded(px(7.0))
-                                .border_1()
-                                .border_color(HAIRLINE)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(HOVER).border_color(HAIRLINE_STRONG))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(5.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pending_left_click_warn = None;
-                                    this.recording_key_slot = None;
-                                    this.pending_reset_buttons_confirm = Some(dev_id_reset.clone());
-                                    cx.notify();
-                                }))
-                                .child(icon("icons/reset.svg", 12.5, TEXT_2))
-                                .child(
-                                    label(i18n::tr(lang, "buttons.remap_reset_all"), 12.0, TEXT_2)
-                                        .font_weight(FontWeight::MEDIUM),
-                                ),
-                        ),
-                )
-                .child(div().w_full().flex().flex_col().gap(px(6.0)).children(slot_rows))
-                .child(divider())
-                .child(
-                    div()
-                        .w_full()
-                        .min_h(px(176.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            segmented_spring("spring-remap-cat", Some(active_cat), 4, cat_pills)
-                                .w_full(),
-                        )
-                        .child(div().w_full().flex().flex_col().gap(px(6.0)).children(option_rows))
-                        .when(active_cat == 3, |d| {
-                            d.child(
-                                div()
-                                    .id("remap-record-key")
-                                    .w_full()
-                                    .h(px(32.0))
-                                    .px(px(12.0))
-                                    .rounded(px(8.0))
-                                    .bg(if is_recording { ACCENT.alpha(0.18) } else { WELL })
-                                    .border_1()
-                                    .border_color(if is_recording {
-                                        ACCENT
-                                    } else {
-                                        HAIRLINE_STRONG
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(HOVER))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.recording_key_slot == Some(selected_slot) {
-                                            this.recording_key_slot = None;
-                                        } else {
-                                            this.recording_key_slot = Some(selected_slot);
-                                            window.focus(&this.focus_handle, cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        label(
-                                            if is_recording {
-                                                i18n::tr(lang, "buttons.remap_recording")
-                                            } else {
-                                                i18n::tr(lang, "buttons.remap_record_key")
-                                            },
-                                            12.0,
-                                            if is_recording { ACCENT } else { TEXT_2 },
-                                        )
-                                        .font_weight(FontWeight::MEDIUM),
-                                    ),
-                            )
-                        }),
-                )
-        };
-
-        let btn_rev = |delay: u64| self.nav_reveal(delay);
-
-        if split_three_pane {
-            // Fullscreen 3-Pane Buttons Studio: 3D Mouse | 6-Button Remapper | Live Switch Tester.
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(18.0))
-                .child(reveal(("btn-left-in", epoch), btn_rev(0), left_showcase))
-                .child(reveal(
-                    ("btn-remap-in", epoch),
-                    btn_rev(20),
-                    build_remap_panel(false, None),
-                ))
-                .child(reveal(
-                    ("btn-tester-in", epoch),
-                    btn_rev(40),
-                    build_tester_panel(false, None),
-                ))
-                .into_any_element()
-        } else {
-            let right_panel = if self.buttons_mode == ButtonsMode::Tester {
-                build_tester_panel(true, Some(mode_switch))
-            } else {
-                build_remap_panel(true, Some(mode_switch))
-            };
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(16.0))
-                .child(reveal(("btn-left-in", epoch), btn_rev(0), left_showcase))
-                .child(reveal(("btn-right-in", epoch), btn_rev(25), right_panel))
-                .into_any_element()
-        }
-    }
-
-    // ── Screen 3: Settings (Clean App-Wide macOS Inset-Grouped Page, Zero Clipping) ──
-
-    fn settings_screen(
-        &self,
-        window: &Window,
-        snap: &Snapshot,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lang = &snap.settings.language;
-        let left = div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .id("settings-back")
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .hover(|s| s.bg(HOVER))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
-                    .child(icon("icons/chevron-left.svg", 15.0, TEXT_2))
-                    .child(
-                        label(i18n::tr(lang, "nav.back"), 13.0, TEXT_2)
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .child(vdivider(16.0))
-            .child(
-                label(i18n::tr(lang, "settings.title"), 14.5, TEXT)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .into_any_element();
-
-        let bar = self.unified_bar(window, snap, left, None, div().into_any_element(), cx);
-
-        let s = &snap.settings;
-        let epoch = self.nav_epoch;
-        let tray_noun = if cfg!(target_os = "macos") {
-            i18n::tr(lang, "settings.tray_macos")
-        } else {
-            i18n::tr(lang, "settings.tray_other")
-        };
-
-        let locales = i18n::available_locales();
-        let active_locale_idx = locales
-            .iter()
-            .position(|m| m.code.eq_ignore_ascii_case(&s.language))
-            .or(Some(0));
-        let locale_pills: Vec<AnyElement> = locales
-            .iter()
-            .enumerate()
-            .map(|(ix, meta)| {
-                let code = meta.code.clone();
-                let is_active = active_locale_idx == Some(ix);
-                segment(("set-lang", ix), meta.name.clone(), is_active, true)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let c = code.clone();
-                        this.core.update(cx, |core, cx| core.set_language(c, cx));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        let locale_pill_w = ((locales.len().max(2) as f32) * 96.0).clamp(184.0, 340.0);
-
-        // 1. General
-        let general_group = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .h(px(30.0))
-                    .flex()
-                    .items_center()
-                    .child(section_heading(i18n::tr(lang, "settings.general"))),
-            )
-            .child(
-                panel()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        label(i18n::tr(lang, "settings.language"), 13.0, TEXT)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(label(
-                                        i18n::tr(lang, "settings.language_desc"),
-                                        12.0,
-                                        TEXT_3,
-                                    ))
-                                    .child(
-                                        div()
-                                            .mt(px(6.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .id("set-open-locales")
-                                                    .h(px(28.0))
-                                                    .px(px(10.0))
-                                                    .rounded(px(7.0))
-                                                    .border_1()
-                                                    .border_color(HAIRLINE)
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(HOVER).border_color(HAIRLINE_STRONG)
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.0))
-                                                    .on_click(|_, _, _| open_locales_folder())
-                                                    .child(icon("icons/folder.svg", 12.5, TEXT_2))
-                                                    .child(
-                                                        label(
-                                                            i18n::tr(
-                                                                lang,
-                                                                "settings.open_locales_folder",
-                                                            ),
-                                                            12.0,
-                                                            TEXT_2,
-                                                        )
-                                                        .font_weight(FontWeight::MEDIUM),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("set-reload-locales")
-                                                    .h(px(28.0))
-                                                    .px(px(10.0))
-                                                    .rounded(px(7.0))
-                                                    .border_1()
-                                                    .border_color(HAIRLINE)
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(HOVER).border_color(HAIRLINE_STRONG)
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.0))
-                                                    .on_click(cx.listener(|_, _, _, cx| {
-                                                        i18n::reload();
-                                                        cx.notify();
-                                                    }))
-                                                    .child(icon("icons/refresh.svg", 12.5, TEXT_2))
-                                                    .child(
-                                                        label(
-                                                            i18n::tr(
-                                                                lang,
-                                                                "settings.reload_locales",
-                                                            ),
-                                                            12.0,
-                                                            TEXT_2,
-                                                        )
-                                                        .font_weight(FontWeight::MEDIUM),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(locale_pill_w))
-                                    .flex_none()
-                                    .child(segmented_spring(
-                                        "set-lang-pill",
-                                        active_locale_idx,
-                                        locales.len().max(1),
-                                        locale_pills,
-                                    )),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-launch-login",
-                            i18n::tr(lang, "settings.launch_at_login"),
-                            Some(i18n::tr(lang, "settings.launch_at_login_desc").into()),
-                            s.launch_at_login,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core
-                                .update(cx, |core, cx| core.toggle_launch_at_login(cx));
-                        })),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-start-hidden",
-                            i18n::tr(lang, "settings.start_hidden"),
-                            Some(
-                                if s.launch_at_login {
-                                    i18n::tr_fmt(
-                                        lang,
-                                        "settings.start_hidden_desc",
-                                        &[("tray", &tray_noun)],
-                                    )
-                                } else {
-                                    i18n::tr(lang, "settings.start_hidden_requires")
-                                }
-                                .into(),
-                            ),
-                            s.start_minimized && s.launch_at_login,
-                            s.launch_at_login,
-                        )
-                        .when(s.launch_at_login, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| {
-                                this.core
-                                    .update(cx, |core, cx| core.toggle_start_minimized(cx));
-                            }))
-                        }),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-run-bg",
-                            i18n::tr(lang, "settings.keep_running"),
-                            Some(
-                                i18n::tr_fmt(
-                                    lang,
-                                    "settings.keep_running_desc",
-                                    &[("tray", &tray_noun)],
-                                )
-                                .into(),
-                            ),
-                            s.run_in_background,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core
-                                .update(cx, |core, cx| core.toggle_run_in_background(cx));
-                        })),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-3d-models",
-                            i18n::tr(lang, "settings.models_3d"),
-                            Some(i18n::tr(lang, "settings.models_3d_desc").into()),
-                            s.show_3d_models,
-                            true,
-                        )
-                        .rounded_b(px(PANEL_INNER_RADIUS))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core
-                                .update(cx, |core, cx| core.toggle_show_3d_models(cx));
-                        })),
-                    ),
-            );
-
-        // 2. Notifications
-        let notifications_group = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .h(px(30.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_heading(i18n::tr(lang, "settings.notifications")))
-                    .child(
-                        div()
-                            .id("set-test-notify")
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .border_1()
-                            .border_color(HAIRLINE)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(HOVER).border_color(HAIRLINE_STRONG))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.send_test_dpi_notification(cx);
-                                });
-                            }))
-                            .child(icon("icons/bell.svg", 12.5, TEXT_2))
-                            .child(
-                                label(i18n::tr(lang, "settings.notifications_test"), 12.0, TEXT_2)
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    ),
-            )
-            .child(
-                panel()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        toggle_row(
-                            "set-low-bat",
-                            i18n::tr(lang, "settings.low_battery_alerts"),
-                            Some(i18n::tr(lang, "settings.low_battery_alerts_desc").into()),
-                            s.low_battery_alert,
-                            true,
-                        )
-                        .rounded_t(px(PANEL_INNER_RADIUS))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core.update(cx, |core, cx| {
-                                core.settings.low_battery_alert = !core.settings.low_battery_alert;
-                                core.save_settings();
-                                cx.notify();
-                            });
-                        })),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-charging-alert",
-                            i18n::tr(lang, "settings.charging_status"),
-                            Some(i18n::tr(lang, "settings.charging_status_desc").into()),
-                            s.charging_alert,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core.update(cx, |core, cx| {
-                                core.settings.charging_alert = !core.settings.charging_alert;
-                                core.save_settings();
-                                cx.notify();
-                            });
-                        })),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-dpi-alert",
-                            i18n::tr(lang, "settings.dpi_changes"),
-                            Some(i18n::tr(lang, "settings.dpi_changes_desc").into()),
-                            s.dpi_change_alert,
-                            true,
-                        )
-                        .rounded_b(px(PANEL_INNER_RADIUS))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core.update(cx, |core, cx| {
-                                core.settings.dpi_change_alert = !core.settings.dpi_change_alert;
-                                core.save_settings();
-                                cx.notify();
-                            });
-                        })),
-                    ),
-            );
-
-        // 3. Updates
-        let (update_text, update_color) = match &snap.update_status {
-            UpdateStatus::Idle => (i18n::tr(lang, "settings.update_status_ready"), TEXT_3),
-            UpdateStatus::Checking => (i18n::tr(lang, "settings.update_status_checking"), TEXT_2),
-            UpdateStatus::UpToDate { .. } => {
-                (i18n::tr(lang, "settings.update_status_up_to_date"), TEXT_2)
-            }
-            UpdateStatus::Available(r) => (
-                i18n::tr_fmt(
-                    lang,
-                    "settings.update_status_available",
-                    &[("version", &r.version)],
-                ),
-                ACCENT,
-            ),
-            UpdateStatus::Downloading { version } => (
-                i18n::tr_fmt(
-                    lang,
-                    "settings.update_status_downloading",
-                    &[("version", version)],
-                ),
-                ACCENT,
-            ),
-            UpdateStatus::InstalledRestarting { version } => (
-                i18n::tr_fmt(
-                    lang,
-                    "settings.update_status_restarting",
-                    &[("version", version)],
-                ),
-                TEXT_2,
-            ),
-            UpdateStatus::Error(err) => (err.clone(), CRITICAL),
-        };
-        let available = match &snap.update_status {
-            UpdateStatus::Available(r) => Some(r.clone()),
-            _ => None,
-        };
-
-        let updates_group = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .h(px(30.0))
-                    .flex()
-                    .items_center()
-                    .child(section_heading(i18n::tr(lang, "settings.updates"))),
-            )
-            .child(
-                panel()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(14.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        label(
-                                            i18n::tr_fmt(
-                                                lang,
-                                                "settings.app_version",
-                                                &[("version", CURRENT_VERSION)],
-                                            ),
-                                            13.5,
-                                            TEXT,
-                                        )
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(label(update_text, 12.0, update_color)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .when_some(available, |d, rel| {
-                                        let ver = rel.version.clone();
-                                        d.child(
-                                            button(
-                                                "set-install-update",
-                                                i18n::tr_fmt(
-                                                    lang,
-                                                    "settings.update_install",
-                                                    &[("version", &ver)],
-                                                ),
-                                                ButtonKind::Primary,
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _, _, cx| {
-                                                    let r = rel.clone();
-                                                    this.core.update(cx, |core, cx| {
-                                                        core.trigger_update_install(r, false, cx);
-                                                    });
-                                                },
-                                            )),
-                                        )
-                                    })
-                                    .child(
-                                        button(
-                                            "set-check-updates",
-                                            i18n::tr(lang, "settings.update_check_now"),
-                                            ButtonKind::Secondary,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.core.update(cx, |core, cx| {
-                                                core.trigger_update_check(true, cx)
-                                            });
-                                        })),
-                                    ),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-auto-check",
-                            i18n::tr(lang, "settings.auto_check_updates"),
-                            Some(i18n::tr(lang, "settings.auto_check_updates_desc").into()),
-                            s.auto_check_updates,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.core.update(cx, |core, cx| {
-                                core.settings.auto_check_updates =
-                                    !core.settings.auto_check_updates;
-                                core.last_update_check = Instant::now();
-                                core.save_settings();
-                                cx.notify();
-                            });
-                        })),
-                    )
-                    .child(divider())
-                    .child({
-                        let intervals = [1u32, 6, 24];
-                        let active_idx = intervals
-                            .iter()
-                            .position(|&h| h == s.update_check_interval_hours)
-                            .or(Some(1));
-                        let enabled = s.auto_check_updates;
-                        let seg_items: Vec<AnyElement> = intervals
-                            .into_iter()
-                            .map(|hrs| {
-                                let active = s.update_check_interval_hours == hrs;
-                                segment(
-                                    ("set-update-interval", hrs as usize),
-                                    i18n::tr_fmt(
-                                        lang,
-                                        "common.hours_short",
-                                        &[("hours", &hrs.to_string())],
-                                    ),
-                                    active,
-                                    enabled,
-                                )
-                                .when(enabled, |d| {
-                                    d.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.core.update(cx, |core, cx| {
-                                            core.settings.update_check_interval_hours = hrs;
-                                            core.save_settings();
-                                            cx.notify();
-                                        });
-                                    }))
-                                })
-                                .into_any_element()
-                            })
-                            .collect();
-                        div()
-                            .px(px(16.0))
-                            .py(px(10.5))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(18.0))
-                            .when(!enabled, |d| d.cursor_not_allowed())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        label(
-                                            i18n::tr(lang, "settings.check_interval"),
-                                            13.0,
-                                            if enabled { TEXT } else { TEXT_DISABLED },
-                                        )
-                                        .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(label(
-                                        if enabled {
-                                            i18n::tr(lang, "settings.check_interval_desc")
-                                        } else {
-                                            i18n::tr(lang, "settings.check_interval_requires")
-                                        },
-                                        12.0,
-                                        if enabled { TEXT_3 } else { TEXT_DISABLED },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w(px(168.0))
-                                    .flex_none()
-                                    .child(segmented_spring(
-                                        "set-update-interval-pill",
-                                        if enabled { active_idx } else { None },
-                                        intervals.len(),
-                                        seg_items,
-                                    )),
-                            )
-                    })
-                    .child(divider())
-                    .child(
-                        toggle_row(
-                            "set-auto-install",
-                            i18n::tr(lang, "settings.auto_install_updates"),
-                            Some(
-                                if s.auto_check_updates {
-                                    i18n::tr(lang, "settings.auto_install_updates_desc")
-                                } else {
-                                    i18n::tr(lang, "settings.check_interval_requires")
-                                }
-                                .into(),
-                            ),
-                            s.auto_check_updates && s.auto_install_updates,
-                            s.auto_check_updates,
-                        )
-                        .rounded_b(px(PANEL_INNER_RADIUS))
-                        .when(s.auto_check_updates, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| {
-                                this.core.update(cx, |core, cx| {
-                                    core.settings.auto_install_updates =
-                                        !core.settings.auto_install_updates;
-                                    core.save_settings();
-                                    cx.notify();
-                                });
-                            }))
-                        }),
-                    ),
-            );
-
-        let tier = LayoutTier::from_viewport(window.viewport_size());
-        let wide_settings = tier != LayoutTier::Compact;
-        let animate = self.should_animate_nav();
-        let set_rev = |delay: u64| {
-            if !animate || epoch == 0 {
-                Reveal::instant()
-            } else {
-                Reveal::new(delay, 200).offset(0.0, 6.0)
-            }
-        };
-
-        let settings_content = if wide_settings {
-            let max_w = if tier == LayoutTier::Stage { 1320.0 } else { 1160.0 };
-            div()
-                .w_full()
-                .max_w(px(max_w))
-                .mx_auto()
-                .px(px(28.0))
-                .pt(px(if tier == LayoutTier::Stage { 32.0 } else { 24.0 }))
-                .pb(px(36.0))
-                .flex()
-                .items_start()
-                .gap(px(22.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(18.0))
-                        .child(reveal(("settings-general-in", epoch), set_rev(0), general_group)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(18.0))
-                        .child(reveal(
-                            ("settings-notify-in", epoch),
-                            set_rev(25),
-                            notifications_group,
-                        ))
-                        .child(reveal(
-                            ("settings-updates-in", epoch),
-                            set_rev(45),
-                            updates_group,
-                        )),
-                )
-        } else {
-            div()
-                .w_full()
-                .max_w(px(780.0))
-                .mx_auto()
-                .px(px(28.0))
-                .pt(px(20.0))
-                .pb(px(36.0))
-                .flex()
-                .flex_col()
-                .gap(px(18.0))
-                .child(reveal(("settings-general-in", epoch), set_rev(0), general_group))
-                .child(reveal(
-                    ("settings-notify-in", epoch),
-                    set_rev(25),
-                    notifications_group,
-                ))
-                .child(reveal(
-                    ("settings-updates-in", epoch),
-                    set_rev(45),
-                    updates_group,
-                ))
-        };
-
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("settings-scroll")
-                            .track_scroll(&self.settings_scroll)
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .w_full()
-                            .overflow_y_scroll()
-                            .child(settings_content),
-                    )
-                    .child(vertical_scrollbar(self.settings_scroll.clone())),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for GearAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = Snapshot::capture(self.core.read(cx));
-
-        // If the mouse currently open in Studio was unplugged, return cleanly to
-        // Devices and clear any transient modals, DPI text input, or drag state.
-        if self.screen == Screen::Studio {
-            let still_present = match &self.active_studio_device_id {
-                Some(active_id) => snap.devices.iter().any(|d| &d.id == active_id),
-                None => snap.selected.is_some(),
-            };
-            if !still_present {
-                self.screen = Screen::Devices;
-                self.active_studio_device_id = None;
-                self.dpi_edit_text = None;
-                self.dpi_edit_fresh = false;
-                self.orbit_dragging = None;
-                self.btn_test.reset();
-                self.begin_nav(NavDir::Back, true);
+        #[cfg(feature = "visual-snap")]
+        let snap = if std::env::var("GEARAPP_INITIAL_VIEW").as_deref() == Ok("scanning") {
+            Snapshot {
+                selected: None,
+                devices: Vec::new(),
+                blocked: Vec::new(),
+                scanning: true,
+                demo_mode: false,
+                has_real: false,
+                ..snap
             }
-        }
-
-        if let Some(dev) = &snap.selected {
-            let stage_dpis: Vec<u32> = dev.settings.dpi_stages.iter().map(|st| st.x).collect();
-            self.dpi_roll.sync(
-                &dev.id,
-                dev.settings.active_dpi(),
-                &stage_dpis,
-                dev.settings.lod_tenths_mm(dev.sensor),
-            );
-        }
-
-        let body: AnyElement = match self.screen {
-            Screen::Devices => self.devices_screen(window, &snap, cx),
-            Screen::Studio => match &snap.selected {
-                Some(dev) => self.studio_screen(window, &snap, dev, cx),
-                None => self.devices_screen(window, &snap, cx),
-            },
-            Screen::Settings => self.settings_screen(window, &snap, cx),
+        } else {
+            snap
         };
-
-        let left_click_modal: Option<AnyElement> =
-            self.pending_left_click_warn
-                .clone()
-                .map(|(w_dev, w_slot, w_bind)| {
-                    let lang = &snap.settings.language;
-                    let dialog = panel()
-                        .id("warn-left-modal-card")
-                        .w(px(410.0))
-                        .p(px(22.0))
-                        .border_color(WARNING.alpha(0.45))
-                        .shadow(elevation())
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .size(px(34.0))
-                                        .flex_none()
-                                        .rounded_full()
-                                        .bg(WARNING.alpha(0.14))
-                                        .border_1()
-                                        .border_color(WARNING.alpha(0.45))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(icon("icons/alert.svg", 17.0, WARNING)),
-                                )
-                                .child(
-                                    label(
-                                        i18n::tr(lang, "buttons.warn_last_left_title"),
-                                        14.0,
-                                        TEXT,
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD),
-                                ),
-                        )
-                        .child(label(
-                            i18n::tr(lang, "buttons.warn_last_left_body"),
-                            12.5,
-                            TEXT_2,
-                        ))
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    button(
-                                        "warn-left-cancel",
-                                        i18n::tr(lang, "buttons.warn_cancel"),
-                                        ButtonKind::Secondary,
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_left_click_warn = None;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    div()
-                                        .id("warn-left-confirm")
-                                        .h(px(30.0))
-                                        .px(px(12.0))
-                                        .rounded(px(7.5))
-                                        .bg(CRITICAL.alpha(0.18))
-                                        .border_1()
-                                        .border_color(CRITICAL.alpha(0.55))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(CRITICAL.alpha(0.28)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.pending_left_click_warn = None;
-                                            this.send(
-                                                DeviceCommand::SetButtonBinding {
-                                                    device_id: w_dev.clone(),
-                                                    slot: w_slot,
-                                                    binding: w_bind,
-                                                },
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            label(
-                                                i18n::tr(lang, "buttons.warn_confirm"),
-                                                12.5,
-                                                CRITICAL,
-                                            )
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                        ),
-                                ),
-                        );
-
-                    div()
-                        .id("warn-left-modal-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(rgb(0x000000).alpha(0.58))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(24.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.pending_left_click_warn = None;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(reveal(
-                            "warn-left-modal-in",
-                            Reveal::new(0, 240).offset(0.0, 10.0),
-                            dialog,
-                        ))
-                        .into_any_element()
-                });
-
-        let reset_buttons_modal: Option<AnyElement> =
-            self.pending_reset_buttons_confirm
-                .clone()
-                .map(|r_dev| {
-                    let lang = &snap.settings.language;
-                    let dialog = panel()
-                        .id("reset-buttons-modal-card")
-                        .w(px(400.0))
-                        .p(px(22.0))
-                        .border_color(HAIRLINE_STRONG)
-                        .shadow(elevation())
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            label(
-                                i18n::tr(lang, "buttons.reset_confirm_title"),
-                                14.5,
-                                TEXT,
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(label(
-                            i18n::tr(lang, "buttons.reset_confirm_body"),
-                            12.5,
-                            TEXT_2,
-                        ))
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    button(
-                                        "reset-buttons-cancel",
-                                        i18n::tr(lang, "buttons.warn_cancel"),
-                                        ButtonKind::Secondary,
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_reset_buttons_confirm = None;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    button(
-                                        "reset-buttons-confirm",
-                                        i18n::tr(lang, "buttons.reset_confirm_yes"),
-                                        ButtonKind::Primary,
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pending_reset_buttons_confirm = None;
-                                        for slot in ButtonSlot::ALL {
-                                            this.send(
-                                                DeviceCommand::SetButtonBinding {
-                                                    device_id: r_dev.clone(),
-                                                    slot,
-                                                    binding: slot.default_binding(),
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                ),
-                        );
-
-                    div()
-                        .id("reset-buttons-modal-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(rgb(0x000000).alpha(0.58))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(24.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.pending_reset_buttons_confirm = None;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(reveal(
-                            "reset-buttons-modal-in",
-                            Reveal::new(0, 180).offset(0.0, 8.0),
-                            dialog,
-                        ))
-                        .into_any_element()
-                });
-
-        let floating_toasts: Vec<AnyElement> = self
-            .update_banner(&snap, cx)
-            .into_iter()
-            .chain(self.hotplug_toast(&snap))
-            .chain(self.error_banner(&snap, cx))
-            .collect();
-        let toast_overlay = (!floating_toasts.is_empty()).then(|| {
-            div()
-                .absolute()
-                .bottom(px(18.0))
-                .right(px(20.0))
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(8.0))
-                .children(floating_toasts)
-                .into_any_element()
-        });
+        let p = studio_theme::palette(snap.settings.dark_mode);
+        let v2_body = self.render_studio_v2(window, &snap, cx);
 
         div()
             .relative()
@@ -9162,7 +3489,8 @@ impl Render for GearAppView {
                 }),
             )
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.open_settings(cx);
+                this.studio.dialog = studio_state::StudioDialog::Settings { tab: 0 };
+                cx.notify();
             }))
             .on_action(|_: &CloseWindow, window, cx| {
                 let core_entity = cx.global::<CoreGlobal>().0.clone();
@@ -9187,14 +3515,10 @@ impl Render for GearAppView {
                 }
             })
             .size_full()
-            .bg(CANVAS)
+            .bg(p.paper)
             .flex()
             .flex_col()
-            .child(body)
-            .children(toast_overlay)
-            .children(left_click_modal)
-            .children(reset_buttons_modal)
-            .children(self.kb_factory_reset_modal(&snap.settings.language, cx))
+            .child(v2_body)
     }
 }
 
@@ -9351,7 +3675,7 @@ fn open_or_focus_main_window(cx: &mut App) {
                     Err(err) => eprintln!("visual-snap window update failed: {err}"),
                 }
             }
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let core = cx.global::<CoreGlobal>().0.clone();
                 core.update(cx, |core, _| {
                     core.force_quit = true;
@@ -9385,7 +3709,11 @@ fn run_cli_probe() {
         println!("Name:        {}", s.name);
         println!("USB Product: {}", s.product_name);
         println!("VID:PID:     {:04X}:{:04X}", s.vendor_id, s.product_id);
-        println!("Connection:  {} (online={})", s.connection.label(), s.online);
+        println!(
+            "Connection:  {} (online={})",
+            s.connection.label(),
+            s.online
+        );
         println!(
             "Battery:     {:?}% (charging={}, voltage={:?} mV)",
             s.battery, s.charging, s.voltage_mv
@@ -9446,7 +3774,11 @@ fn run_cli_probe() {
             } else {
                 println!(
                     "Backlight:   {} | mode={} bright={}/{} speed={}/{} color=#{:02X}{:02X}{:02X} | Sleep code: {:?} | Keymap: {}",
-                    if kb.supports_rgb_color { "RGB" } else { "Single-LED" },
+                    if kb.supports_rgb_color {
+                        "RGB"
+                    } else {
+                        "Single-LED"
+                    },
                     kb.rgb.mode,
                     kb.rgb.brightness,
                     kb.max_brightness,
@@ -9550,6 +3882,28 @@ fn run_cli_probe() {
     }
 }
 
+// Finder uses the icon catalog in the packaged app. A bare cargo run has no bundle.
+#[cfg(target_os = "macos")]
+fn set_unbundled_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSBundle, NSData};
+
+    if NSBundle::mainBundle().bundleIdentifier().is_some() {
+        return;
+    }
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/icons/GearApp.icns"));
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        // SAFETY: AppKit receives a non-null NSImage on the main thread.
+        unsafe {
+            NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image))
+        };
+    }
+}
+
 fn main() {
     updater::cleanup_old_binary();
 
@@ -9579,7 +3933,10 @@ fn main() {
         cx.set_app_identity("com.dino.gearapp", "GearApp");
         cx.on_system_notification_response(|_, _| {});
         #[cfg(target_os = "macos")]
-        request_macos_notification_permission();
+        {
+            set_unbundled_dock_icon();
+            request_macos_notification_permission();
+        }
 
         let guard = instance_guard
             .take()

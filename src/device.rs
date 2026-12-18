@@ -567,13 +567,6 @@ impl KeyboardState {
         a.mode == 7 && a.socd_partner == 21 && d.mode == 7 && d.socd_partner == 9
     }
 
-    /// True if `W` (slot 14) and `S` (slot 15) are paired in SOCD / Snap Key mode (`mode == 7`).
-    pub fn is_ws_socd_enabled(&self) -> bool {
-        let w = self.keys.get(14).copied().unwrap_or_default();
-        let s = self.keys.get(15).copied().unwrap_or_default();
-        w.mode == 7 && w.socd_partner == 15 && s.mode == 7 && s.socd_partner == 14
-    }
-
     /// Count how many active keys have Rapid Trigger enabled.
     pub fn rapid_trigger_key_count(&self) -> usize {
         self.keys

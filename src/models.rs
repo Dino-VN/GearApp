@@ -235,8 +235,12 @@ fn decode_table_dpi(table: &[(u8, u16, bool)], x_raw: u8, y_raw: u8, dpi_ex: u8,
 fn encode_table_dpi(table: &[(u8, u16, bool)], x_dpi: u32, y_dpi: u32) -> (u8, u8, u8) {
     let mut x = ((x_dpi + 25) / 50) * 50;
     let mut y = ((y_dpi + 25) / 50) * 50;
-    if x > 10_000 && x % 100 != 0 { x += 50; }
-    if y > 10_000 && y % 100 != 0 { y += 50; }
+    if x > 10_000 && !x.is_multiple_of(100) {
+        x += 50;
+    }
+    if y > 10_000 && !y.is_multiple_of(100) {
+        y += 50;
+    }
     let find_hex = |val: u32| -> u8 {
         table.iter().find(|(_, t, d)| *t as u32 == val || (*d && (*t as u32) * 2 == val))
             .or_else(|| table.iter().min_by_key(|(_, t, d)| {
@@ -457,17 +461,17 @@ pub fn lookup_battery_life(
     let key = format!("{cid},{mid}");
     let entry = endurance_table().get(provider)?.get(&key)?;
 
-    if let Some(lb) = entry.long_battery_life {
-        if firmware.split('.').next() == Some("1") {
-            return Some(BatteryLifeEstimate {
-                headline_min_h: lb.min_8k,
-                headline_max_h: lb.max_1k,
-                rate_1k: None,
-                rate_8k: None,
-                bar_ratio: None,
-                is_long_battery_firmware: true,
-            });
-        }
+    if let Some(lb) = entry.long_battery_life
+        && firmware.split('.').next() == Some("1")
+    {
+        return Some(BatteryLifeEstimate {
+            headline_min_h: lb.min_8k,
+            headline_max_h: lb.max_1k,
+            rate_1k: None,
+            rate_8k: None,
+            bar_ratio: None,
+            is_long_battery_firmware: true,
+        });
     }
 
     let mode = match sensor_mode {
@@ -1173,8 +1177,10 @@ mod tests {
         assert_eq!(LodMode::TwoStep.ordered_levels(), &[(1, 10), (2, 20)]);
         assert!(LodMode::None.ordered_levels().is_empty());
 
-        let mut s = MouseSettings::default();
-        s.lod_level = 1;
+        let mut s = MouseSettings {
+            lod_level: 1,
+            ..MouseSettings::default()
+        };
         assert_eq!(s.lod_tenths_mm(SensorKind::Paw3950Ultra), Some(7));
         assert_eq!(s.lod_label_for(SensorKind::Paw3950Ultra), "0.7 mm");
         s.lod_level = 8;
