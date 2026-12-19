@@ -16,6 +16,7 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -91,8 +92,11 @@ pub fn is_3d_vault_available() -> bool {
     vault::stage_bias().is_some()
 }
 
+static NEXT_MESH_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Clone)]
 pub struct MouseMesh3D {
+    mesh_id: u64,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
@@ -298,6 +302,7 @@ pub fn open_encrypted_model(envelope: &[u8], slug: &str) -> Option<Arc<MouseMesh
     }
 
     Some(Arc::new(MouseMesh3D {
+        mesh_id: NEXT_MESH_ID.fetch_add(1, Ordering::Relaxed),
         positions,
         normals,
         indices,
@@ -629,9 +634,7 @@ struct GBufHit {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct GeometryCacheKey {
-    mesh_ptr: usize,
-    mesh_verts: usize,
-    mesh_tris: usize,
+    mesh_id: u64,
     yaw_bits: u32,
     pitch_bits: u32,
     size: u32,
@@ -717,9 +720,7 @@ pub fn render_mouse_3d_quality(
     let total_samples = total_rows * w;
 
     let geom_key = GeometryCacheKey {
-        mesh_ptr: mesh as *const MouseMesh3D as usize,
-        mesh_verts: mesh.positions.len(),
-        mesh_tris: mesh.indices.len() / 3,
+        mesh_id: mesh.mesh_id,
         yaw_bits: yaw.to_bits(),
         pitch_bits: pitch.to_bits(),
         size,
