@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 pub const GITHUB_REPO: &str = "Dino-VN/GearApp";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,6 +23,10 @@ pub struct ReleaseInfo {
     #[allow(dead_code)]
     pub asset_name: Option<String>,
     pub asset_download_url: Option<String>,
+    /// GitHub's server-side SHA-256 digest for the selected release asset.
+    /// Older releases may omit this field, in which case installation remains
+    /// compatible but the archive is still structurally validated.
+    pub asset_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +60,8 @@ struct GithubRelease {
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 /// Remove any `.old` executable or `.app.old` bundle left over after a self-update.
@@ -142,6 +149,32 @@ fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
         .new_agent()
 }
 
+fn is_github_asset_url(url: &str) -> bool {
+    let Ok(parsed) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    parsed.scheme_str() == Some("https")
+        && parsed
+            .host()
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+        && parsed
+            .path()
+            .starts_with("/Dino-VN/GearApp/releases/download/")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+struct StagingCleanup(PathBuf);
+
+impl Drop for StagingCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Query GitHub Releases API for the latest GearApp release.
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
@@ -166,7 +199,13 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
         .read_json()
         .map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
 
-    let latest_ver = release.tag_name.trim_start_matches('v').to_string();
+    let latest_ver = release.tag_name.trim_start_matches(['v', 'V']).to_string();
+    if parse_semver(&latest_ver).is_none() {
+        return Err(format!(
+            "GitHub release has an invalid version tag: {}",
+            release.tag_name
+        ));
+    }
     if !is_newer_version(&latest_ver, CURRENT_VERSION) {
         return Ok(None);
     }
@@ -188,6 +227,12 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
         notes: release.body,
         asset_name: matched.map(|a| a.name.clone()),
         asset_download_url: matched.map(|a| a.browser_download_url.clone()),
+        asset_sha256: matched.and_then(|a| {
+            a.digest
+                .as_deref()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .map(str::to_owned)
+        }),
     }))
 }
 
@@ -204,14 +249,22 @@ pub fn download_and_install(
             release.version
         )
     })?;
+    if !is_github_asset_url(download_url) {
+        return Err("Update asset URL is not a trusted GearApp GitHub release URL".into());
+    }
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Cannot resolve current executable path: {e}"))?;
 
-    let staging_dir = std::env::temp_dir().join(format!("gearapp-update-{}", release.version));
+    let staging_dir = std::env::temp_dir().join(format!(
+        "gearapp-update-{}-{}",
+        release.version,
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&staging_dir);
     fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("Failed creating update staging dir: {e}"))?;
+    let _cleanup = StagingCleanup(staging_dir.clone());
 
     let agent = build_http_agent(120);
 
@@ -221,13 +274,40 @@ pub fn download_and_install(
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
 
+    const MAX_UPDATE_BYTES: u64 = 128 * 1024 * 1024;
+    if let Some(length) = resp
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        && length > MAX_UPDATE_BYTES
+    {
+        return Err(format!("Update archive is too large ({length} bytes)"));
+    }
     let mut archive_bytes = Vec::new();
     resp.body_mut()
         .as_reader()
+        .take(MAX_UPDATE_BYTES + 1)
         .read_to_end(&mut archive_bytes)
         .map_err(|e| format!("Failed reading update download: {e}"))?;
+    if archive_bytes.len() as u64 > MAX_UPDATE_BYTES {
+        return Err("Update archive exceeds the 128 MiB safety limit".into());
+    }
 
-    if download_url.ends_with(".zip") {
+    if let Some(expected) = release.asset_sha256.as_deref() {
+        let actual = sha256_hex(&archive_bytes);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("Update archive checksum does not match GitHub".into());
+        }
+    }
+
+    let is_zip = release
+        .asset_name
+        .as_deref()
+        .unwrap_or(download_url)
+        .to_ascii_lowercase()
+        .ends_with(".zip");
+    if is_zip {
         let extracted_bin = extract_binary_from_zip(&archive_bytes, &staging_dir)?;
         replace_running_binary(&current_exe, &extracted_bin)?;
     } else {
@@ -429,5 +509,29 @@ mod tests {
         assert!(is_newer_version("0.1.1", "0.1.0"));
         assert!(!is_newer_version("0.1.0", "0.1.0"));
         assert!(!is_newer_version("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn update_asset_urls_are_restricted_to_gearapp_releases() {
+        assert!(is_github_asset_url(
+            "https://github.com/Dino-VN/GearApp/releases/download/v0.3.0/GearApp-macos-x64.tar.gz"
+        ));
+        assert!(!is_github_asset_url(
+            "https://example.com/Dino-VN/GearApp/releases/download/v0.3.0/GearApp-macos-x64.tar.gz"
+        ));
+        assert!(!is_github_asset_url(
+            "http://github.com/Dino-VN/GearApp/releases/download/v0.3.0/GearApp-macos-x64.tar.gz"
+        ));
+        assert!(!is_github_asset_url(
+            "https://github.com/other/repo/releases/download/v0.3.0/GearApp-macos-x64.tar.gz"
+        ));
+    }
+
+    #[test]
+    fn sha256_hex_is_stable() {
+        assert_eq!(
+            sha256_hex(b"GearApp update"),
+            "b9e4bae94380e0a140e15148ee7a48fcd8e4c2d8386e49ce7451294b5d69ad5c"
+        );
     }
 }

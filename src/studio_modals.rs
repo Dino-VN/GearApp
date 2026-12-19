@@ -1920,14 +1920,26 @@ impl GearAppView {
                         .to_string(),
                         p.charge,
                     ),
-                    UpdateStatus::Available(r) => (
-                        if lang.eq_ignore_ascii_case("en") {
-                            format!("Update v{} is available", r.version)
+                    UpdateStatus::Available(r) => {
+                        let text = if r.asset_download_url.is_some() {
+                            if lang.eq_ignore_ascii_case("en") {
+                                format!("Update v{} is available", r.version)
+                            } else {
+                                format!("Có bản cập nhật v{}", r.version)
+                            }
+                        } else if lang.eq_ignore_ascii_case("en") {
+                            format!(
+                                "Update v{} is available, but no package for this OS yet",
+                                r.version
+                            )
                         } else {
-                            format!("Có bản cập nhật v{}", r.version)
-                        },
-                        p.deep,
-                    ),
+                            format!(
+                                "Có bản cập nhật v{}, nhưng chưa có gói cho hệ điều hành này",
+                                r.version
+                            )
+                        };
+                        (text, p.deep)
+                    }
                     UpdateStatus::Downloading { version } => {
                         (format!("Đang tải v{}…", version), p.deep)
                     }
@@ -1940,7 +1952,9 @@ impl GearAppView {
                     UpdateStatus::Available(r) => Some(r.clone()),
                     _ => None,
                 };
-                let action_btn: AnyElement = if let Some(rel) = avail.clone() {
+                let action_btn: AnyElement = if let Some(rel) = avail.clone()
+                    && rel.asset_download_url.is_some()
+                {
                     let ver = rel.version.clone();
                     s_btn_primary(
                         "v2-upd-install",
@@ -1957,6 +1971,17 @@ impl GearAppView {
                             core.trigger_update_install(r, false, cx);
                         });
                     }))
+                    .into_any_element()
+                } else if avail.is_some() {
+                    s_label(
+                        tr_pair(
+                            lang,
+                            "Chưa có gói cho hệ điều hành này",
+                            "No package for this OS yet",
+                        ),
+                        12.0,
+                        p.mut_text,
+                    )
                     .into_any_element()
                 } else {
                     s_btn(
