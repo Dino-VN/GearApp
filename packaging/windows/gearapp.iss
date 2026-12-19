@@ -28,7 +28,6 @@ WizardStyle=modern
 WizardImageFile=GearAppWizard.bmp
 WizardSmallImageFile=GearAppWizardSmall.bmp
 WizardImageStretch=no
-WizardSmallImageStretch=no
 DisableWelcomePage=no
 DisableDirPage=no
 AppVerName=GearApp {#MyAppVersion}
