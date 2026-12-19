@@ -14,6 +14,7 @@ pub mod atk;
 pub mod aula;
 pub mod hid;
 pub mod hotplug;
+pub mod mchose;
 pub mod royalkludge;
 pub mod worker;
 
@@ -159,6 +160,7 @@ pub const REGISTERED_PROVIDERS: &[ProviderSpec] = &[
     akko::PROVIDER,
     royalkludge::PROVIDER,
     aula::PROVIDER,
+    mchose::PROVIDER,
 ];
 
 /// Return `true` if `vid` is claimed by at least one registered hardware provider.
@@ -227,6 +229,12 @@ pub fn default_keyboard_state(
         }
         (KeyboardLayoutKind::Layout75Knob80, _) | (_, KeyboardProtocol::AulaF75) => {
             aula::default_aula_f75_state(is_dongle)
+        }
+        (KeyboardLayoutKind::Layout96F99, _) | (_, KeyboardProtocol::AulaF99) => {
+            aula::default_aula_f99_state(is_dongle)
+        }
+        (KeyboardLayoutKind::Layout75NoKnob82, _) | (_, KeyboardProtocol::MchoseG75Pro) => {
+            mchose::default_mchose_g75_pro_state(is_dongle)
         }
         _ => akko::default_keyboard_state(layout, proto, firmware_device_id, is_dongle),
     }

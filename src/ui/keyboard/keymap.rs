@@ -178,7 +178,8 @@ impl GearAppView {
             (0x08, "Win"),
         ];
 
-        let cat_defs: Vec<(usize, &str)> = if kb.has_hall_effect {
+        let cat_defs: Vec<(usize, &str)> =
+            if kb.has_hall_effect || kb.proto == KeyboardProtocol::MchoseG75Pro {
             vec![
                 (0, tr_pair(lang, "Chữ & Số", "Alnum")),
                 (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),

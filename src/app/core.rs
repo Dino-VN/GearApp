@@ -1,7 +1,9 @@
 //! Application core entity ([`GearCore`]): HID worker coordination, debounced write
 //! dispatch, demo mode, notifications, auto-updater, tray actions, and asset caches.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -10,7 +12,7 @@ use gpui::{Context, Entity, Global, SystemNotification};
 use crate::autostart;
 use crate::device::{DeviceCommand, DeviceState};
 use crate::i18n;
-use crate::mouse_visuals::{MouseImageCache, MouseModelCache};
+use crate::mouse_visuals::{MouseImageCache, MouseModelCache, resolve_model_slug};
 use crate::providers::worker::{HidEvent, HidWorker};
 use crate::providers::{BlockedDevice, demo_devices};
 use crate::settings::AppSettings;
@@ -34,6 +36,37 @@ enum UpdaterMsg {
 
 pub struct CoreGlobal(pub Entity<GearCore>);
 impl Global for CoreGlobal {}
+
+#[cfg(target_os = "macos")]
+fn release_unused_heap_pages() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: Passing NULL requests macOS libmalloc to release free magazine pages across all zones.
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(windows)]
+fn release_unused_heap_pages() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            process: *mut std::ffi::c_void,
+            min_size: usize,
+            max_size: usize,
+        ) -> i32;
+    }
+    // SAFETY: Passing (SIZE_T)-1 trims unused working-set pages for the current process.
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn release_unused_heap_pages() {}
 
 #[cfg(target_os = "macos")]
 static MACOS_NOTIFY_ISSUE: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
@@ -97,7 +130,9 @@ pub struct GearCore {
     pub(crate) model_cache: MouseModelCache,
     pub(crate) real_devices: Vec<DeviceState>,
     pub(crate) blocked_devices: Vec<BlockedDevice>,
-    pub(crate) demo_devices: Vec<DeviceState>,
+    demo_devices: Option<Vec<DeviceState>>,
+    devices_rev: u64,
+    cached_devices_arc: RefCell<Option<(u64, Arc<[Arc<DeviceState>]>)>>,
     pub(crate) demo_mode: bool,
     pub(crate) scanning: bool,
     has_initial_scan: bool,
@@ -162,7 +197,9 @@ impl GearCore {
             model_cache: MouseModelCache::new(),
             real_devices: Vec::new(),
             blocked_devices: Vec::new(),
-            demo_devices: demo_devices(),
+            demo_devices: force_demo.then(demo_devices),
+            devices_rev: 0,
+            cached_devices_arc: RefCell::new(None),
             demo_mode: force_demo,
             scanning: !force_demo,
             has_initial_scan: force_demo,
@@ -193,16 +230,12 @@ impl GearCore {
             let initial_dev = std::env::var("GEARAPP_INITIAL_DEVICE").ok();
             #[cfg(not(debug_assertions))]
             let initial_dev: Option<String> = None;
+            let demos = core.demo_devices.get_or_insert_with(demo_devices);
             core.selected_device_id = initial_dev
-                .filter(|id| core.demo_devices.iter().any(|d| &d.id == id))
-                .or_else(|| core.demo_devices.first().map(|d| d.id.clone()));
-            for dev in &core.demo_devices {
-                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
-                core.image_cache.ensure(&display_name(dev), col);
-                if core.settings.show_3d_models {
-                    core.model_cache.ensure(&display_name(dev));
-                }
-            }
+                .filter(|id| demos.iter().any(|d| &d.id == id))
+                .or_else(|| demos.first().map(|d| d.id.clone()));
+            core.bump_devices_rev();
+            core.ensure_active_visuals();
         }
 
         if auto_check {
@@ -212,14 +245,24 @@ impl GearCore {
         cx.spawn(async move |this, cx| {
             loop {
                 let interval = this
-                    .read_with(cx, |core, _| {
+                    .read_with(cx, |core, cx| {
+                        let tray_only = cx.windows().is_empty();
+                        core.worker.set_tray_mode(tray_only);
                         if core.live_travel_device.is_some() {
                             Duration::from_millis(16)
-                        } else {
+                        } else if tray_only {
+                            if core.has_active_background_work() {
+                                Duration::from_millis(50)
+                            } else {
+                                Duration::from_millis(250)
+                            }
+                        } else if core.has_active_background_work() {
                             Duration::from_millis(40)
+                        } else {
+                            Duration::from_millis(100)
                         }
                     })
-                    .unwrap_or(Duration::from_millis(40));
+                    .unwrap_or(Duration::from_millis(100));
                 cx.background_executor().timer(interval).await;
                 let keep_going = this.update(cx, |core, cx| {
                     core.tick(cx);
@@ -232,6 +275,95 @@ impl GearCore {
         .detach();
 
         core
+    }
+
+    fn has_active_background_work(&self) -> bool {
+        self.scanning
+            || self.write_queue.has_pending()
+            || self.status_banner.is_some()
+            || self.hotplug_toast.is_some()
+            || self.image_cache.has_in_flight()
+            || self.model_cache.has_in_flight()
+            || matches!(
+                self.update_status,
+                UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+            )
+    }
+
+    fn bump_devices_rev(&mut self) {
+        self.devices_rev = self.devices_rev.wrapping_add(1);
+    }
+
+    fn ensure_device_visuals(&mut self, dev_id: &str, disp: &str, raw: &str, is_keyboard: bool) {
+        if is_keyboard {
+            return;
+        }
+        let has_3d = self.settings.show_3d_models
+            && (resolve_model_slug(disp).is_some() || resolve_model_slug(raw).is_some());
+        if has_3d {
+            self.model_cache.ensure(disp);
+            if raw != disp {
+                self.model_cache.ensure(raw);
+            }
+        } else {
+            let col = self.settings.mouse_colors.get(dev_id).map(String::as_str);
+            self.image_cache.ensure(disp, col);
+            if raw != disp {
+                self.image_cache.ensure(raw, col);
+            }
+        }
+    }
+
+    pub(crate) fn ensure_active_visuals(&mut self) {
+        let targets: Vec<(String, String, String, bool)> = self
+            .active_devices()
+            .iter()
+            .map(|d| (d.id.clone(), display_name(d), d.name.clone(), d.is_keyboard()))
+            .collect();
+        for (id, disp, raw, is_kb) in targets {
+            self.ensure_device_visuals(&id, &disp, &raw, is_kb);
+        }
+    }
+
+    pub(crate) fn enter_demo(&mut self, cx: &mut Context<Self>) {
+        self.demo_mode = true;
+        let demos = self.demo_devices.get_or_insert_with(demo_devices);
+        self.selected_device_id = demos.first().map(|d| d.id.clone());
+        self.bump_devices_rev();
+        self.ensure_active_visuals();
+        self.refresh_tray_tooltip();
+        cx.notify();
+    }
+
+    pub(crate) fn exit_demo(&mut self, cx: &mut Context<Self>) {
+        self.demo_mode = false;
+        self.demo_devices = None;
+        self.selected_device_id = self.real_devices.first().map(|d| d.id.clone());
+        self.bump_devices_rev();
+        self.refresh_tray_tooltip();
+        cx.notify();
+    }
+
+    pub(crate) fn on_entered_tray(&mut self) {
+        self.stop_live_travel_stream();
+        self.worker.set_tray_mode(true);
+        self.image_cache.clear_for_tray();
+        self.model_cache.clear_for_tray();
+        if !self.demo_mode {
+            self.demo_devices = None;
+        }
+        *self.cached_devices_arc.borrow_mut() = None;
+        crate::ui::kit::clear_backdrop_caches();
+        crate::mouse_visuals::clear_raster_scratch();
+        release_unused_heap_pages();
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.stop_live_travel_stream();
+        self.flush_all_pending_writes();
+        self.worker.shutdown();
+        self.force_quit = true;
+        self.instance_guard.take();
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -311,14 +443,12 @@ impl GearCore {
                     }
 
                     self.write_queue.protect_snapshot(&mut devices, now);
+                    let window_open = !cx.windows().is_empty();
                     let mut hardware_dpi_events: Vec<(String, usize, u32)> = Vec::new();
                     for dev in &devices {
-                        let col = self.settings.mouse_colors.get(&dev.id).map(String::as_str);
-                        self.image_cache.ensure(&display_name(dev), col);
-                        self.image_cache.ensure(&dev.name, col);
-                        if self.settings.show_3d_models {
-                            self.model_cache.ensure(&display_name(dev));
-                            self.model_cache.ensure(&dev.name);
+                        let disp = display_name(dev);
+                        if window_open {
+                            self.ensure_device_visuals(&dev.id, &disp, &dev.name, dev.is_keyboard());
                         }
                         let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
                         if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
@@ -328,7 +458,7 @@ impl GearCore {
                                 .is_some_and(|&until| now < until)
                                 || self.write_queue.has_dpi_or_profile_activity(&dev.id);
                             if dev.online && !suppressed && cur != prev {
-                                hardware_dpi_events.push((display_name(dev), cur.0, cur.1));
+                                hardware_dpi_events.push((disp, cur.0, cur.1));
                             }
                         }
                         if dev.online {
@@ -344,8 +474,10 @@ impl GearCore {
                     }
                     self.real_devices = devices;
                     self.blocked_devices = blocked;
+                    self.bump_devices_rev();
                     if !self.real_devices.is_empty() {
                         self.demo_mode = false;
+                        self.demo_devices = None;
                         if !had_real
                             || self
                                 .selected_device_id
@@ -563,8 +695,7 @@ impl GearCore {
                         ),
                         false,
                     );
-                    self.force_quit = true;
-                    self.instance_guard.take();
+                    self.shutdown();
                     cx.quit();
                 }
                 UpdaterMsg::InstallFinished(Err(err)) => {
@@ -588,39 +719,16 @@ impl GearCore {
             }
         }
 
-        if self.image_cache.has_due_retry() {
-            let pairs: Vec<(String, String, Option<String>)> = self
-                .active_devices()
-                .iter()
-                .map(|d| {
-                    (
-                        display_name(d),
-                        d.name.clone(),
-                        self.settings.mouse_colors.get(&d.id).cloned(),
-                    )
-                })
-                .collect();
-            for (disp, raw, col) in pairs {
-                self.image_cache.ensure(&disp, col.as_deref());
-                self.image_cache.ensure(&raw, col.as_deref());
+        if !cx.windows().is_empty() {
+            if self.image_cache.has_due_retry() || (self.settings.show_3d_models && self.model_cache.has_due_retry()) {
+                self.ensure_active_visuals();
             }
-        }
-        if self.image_cache.drain_completed() {
-            changed = true;
-        }
-        if self.settings.show_3d_models && self.model_cache.has_due_retry() {
-            let names: Vec<(String, String)> = self
-                .active_devices()
-                .iter()
-                .map(|d| (display_name(d), d.name.clone()))
-                .collect();
-            for (disp, raw) in names {
-                self.model_cache.ensure(&disp);
-                self.model_cache.ensure(&raw);
+            if self.image_cache.drain_completed() {
+                changed = true;
             }
-        }
-        if self.model_cache.drain_completed() {
-            changed = true;
+            if self.model_cache.drain_completed() {
+                changed = true;
+            }
         }
 
         if let Some(tray) = &self.tray {
@@ -633,8 +741,7 @@ impl GearCore {
                         changed = true;
                     }
                     TrayAction::Quit => {
-                        self.force_quit = true;
-                        self.instance_guard.take();
+                        self.shutdown();
                         cx.quit();
                     }
                 }
@@ -733,10 +840,27 @@ impl GearCore {
         if !self.real_devices.is_empty() {
             &self.real_devices
         } else if self.demo_mode {
-            &self.demo_devices
+            self.demo_devices.as_deref().unwrap_or(&[])
         } else {
             &[]
         }
+    }
+
+    pub(crate) fn active_devices_arc(&self) -> Arc<[Arc<DeviceState>]> {
+        if let Some((rev, ref cached)) = *self.cached_devices_arc.borrow()
+            && rev == self.devices_rev
+        {
+            return cached.clone();
+        }
+        let built: Arc<[Arc<DeviceState>]> = self
+            .active_devices()
+            .iter()
+            .cloned()
+            .map(Arc::new)
+            .collect::<Vec<_>>()
+            .into();
+        *self.cached_devices_arc.borrow_mut() = Some((self.devices_rev, built.clone()));
+        built
     }
 
     pub(crate) fn selected_device(&self) -> Option<&DeviceState> {
@@ -756,34 +880,38 @@ impl GearCore {
         if !self.real_devices.is_empty() || !self.demo_mode {
             return None;
         }
+        let demos = self.demo_devices.as_mut()?;
         let target_id = self.selected_device_id.clone();
         if let Some(id) = target_id
-            && let Some(pos) = self.demo_devices.iter().position(|d| d.id == id)
+            && let Some(pos) = demos.iter().position(|d| d.id == id)
         {
-            return self.demo_devices.get_mut(pos);
+            return demos.get_mut(pos);
         }
-        self.demo_devices.first_mut()
+        demos.first_mut()
     }
 
     fn check_all_device_notifications(&mut self, cx: &mut Context<Self>) {
-        let snapshot: Vec<DeviceState> = self.active_devices().to_vec();
-        for dev in snapshot {
-            if !dev.online {
-                continue;
-            }
-            let Some(battery) = dev.battery else {
-                continue;
-            };
-
+        // Extract only lightweight notification fields (avoids cloning full KeyboardState arrays).
+        let entries: Vec<(String, String, bool, u8)> = self
+            .active_devices()
+            .iter()
+            .filter_map(|dev| {
+                if !dev.online {
+                    return None;
+                }
+                let battery = dev.battery?;
+                Some((dev.id.clone(), display_name(dev), dev.charging, battery))
+            })
+            .collect();
+        for (dev_id, dev_name, charging, battery) in entries {
             let lang = self.settings.language.clone();
             let bat_str = battery.to_string();
-            let dev_name = display_name(&dev);
-            if let Some(&(prev_charging, prev_bat)) = self.last_charging_state.get(&dev.id)
+            if let Some(&(prev_charging, prev_bat)) = self.last_charging_state.get(&dev_id)
                 && self.settings.charging_alert
             {
-                if !prev_charging && dev.charging {
+                if !prev_charging && charging {
                     cx.show_system_notification(SystemNotification {
-                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        tag: format!("gearapp-charge-{dev_id}").into(),
                         title: i18n::tr_fmt(
                             &lang,
                             "notify.charging_title",
@@ -794,17 +922,17 @@ impl GearCore {
                             .into(),
                         actions: Vec::new(),
                     });
-                } else if dev.charging && battery >= 100 && prev_bat.is_some_and(|b| b < 100) {
+                } else if charging && battery >= 100 && prev_bat.is_some_and(|b| b < 100) {
                     cx.show_system_notification(SystemNotification {
-                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        tag: format!("gearapp-charge-{dev_id}").into(),
                         title: i18n::tr_fmt(&lang, "notify.full_title", &[("device", &dev_name)])
                             .into(),
                         body: i18n::tr(&lang, "notify.full_body").into(),
                         actions: Vec::new(),
                     });
-                } else if prev_charging && !dev.charging {
+                } else if prev_charging && !charging {
                     cx.show_system_notification(SystemNotification {
-                        tag: format!("gearapp-charge-{}", dev.id).into(),
+                        tag: format!("gearapp-charge-{dev_id}").into(),
                         title: i18n::tr_fmt(
                             &lang,
                             "notify.unplugged_title",
@@ -822,11 +950,11 @@ impl GearCore {
                 }
             }
             self.last_charging_state
-                .insert(dev.id.clone(), (dev.charging, Some(battery)));
+                .insert(dev_id.clone(), (charging, Some(battery)));
 
             let user_thresh = self.settings.low_battery_threshold.clamp(1, 20);
-            if dev.charging || battery > user_thresh {
-                self.last_battery_alert.remove(&dev.id);
+            if charging || battery > user_thresh {
+                self.last_battery_alert.remove(&dev_id);
                 continue;
             }
             let threshold = if battery <= 5 && user_thresh > 5 {
@@ -835,14 +963,14 @@ impl GearCore {
                 user_thresh
             };
             if self.settings.low_battery_alert
-                && self.last_battery_alert.get(&dev.id).copied() != Some(threshold)
+                && self.last_battery_alert.get(&dev_id).copied() != Some(threshold)
             {
                 let body = match threshold {
                     5 => i18n::tr(&lang, "notify.low_battery_critical"),
                     _ => i18n::tr(&lang, "notify.low_battery_20"),
                 };
                 cx.show_system_notification(SystemNotification {
-                    tag: format!("gearapp-battery-{}", dev.id).into(),
+                    tag: format!("gearapp-battery-{dev_id}").into(),
                     title: i18n::tr_fmt(
                         &lang,
                         "notify.low_battery_title",
@@ -852,7 +980,7 @@ impl GearCore {
                     body: body.into(),
                     actions: Vec::new(),
                 });
-                self.last_battery_alert.insert(dev.id.clone(), threshold);
+                self.last_battery_alert.insert(dev_id, threshold);
             }
         }
     }
@@ -911,17 +1039,7 @@ impl GearCore {
 
     pub(crate) fn toggle_show_3d_models(&mut self, cx: &mut Context<Self>) {
         self.settings.show_3d_models = !self.settings.show_3d_models;
-        if self.settings.show_3d_models {
-            let names: Vec<(String, String)> = self
-                .active_devices()
-                .iter()
-                .map(|d| (display_name(d), d.name.clone()))
-                .collect();
-            for (disp, raw) in names {
-                self.model_cache.ensure(&disp);
-                self.model_cache.ensure(&raw);
-            }
-        }
+        self.ensure_active_visuals();
         self.save_settings();
         cx.notify();
     }
@@ -937,7 +1055,9 @@ impl GearCore {
             .mouse_colors
             .insert(device_id, color_id.clone());
         self.save_settings();
-        self.image_cache.ensure(&model_name, Some(&color_id));
+        if !self.settings.show_3d_models || resolve_model_slug(&model_name).is_none() {
+            self.image_cache.ensure(&model_name, Some(&color_id));
+        }
         cx.notify();
     }
 
@@ -1104,6 +1224,7 @@ impl GearCore {
     fn apply_optimistic(&mut self, cmd: &DeviceCommand) {
         let now = Instant::now();
         apply_command_to_devices(&mut self.real_devices, cmd);
+        self.bump_devices_rev();
         match cmd {
             DeviceCommand::SetActiveDpiStage { device_id, .. }
             | DeviceCommand::SetStageDpi { device_id, .. } => {
@@ -1142,6 +1263,7 @@ impl GearCore {
                 | DeviceCommand::KbSetPerKeyRgb { .. }
                 | DeviceCommand::KbSetRkSleep { .. }
                 | DeviceCommand::KbSetAulaExtras { .. }
+                | DeviceCommand::KbSetLowLatency { .. }
                 | DeviceCommand::KbSetOptions { .. }
                 | DeviceCommand::KbSetKeyBinding { .. }
                 | DeviceCommand::KbSetFnKeyBinding { .. }
@@ -1156,7 +1278,10 @@ impl GearCore {
                 | DeviceCommand::KbFactoryReset { .. }
                 | DeviceCommand::KbCalibrateStart { .. }
         ) {
-            apply_command_to_devices(&mut self.demo_devices, &cmd);
+            if let Some(demos) = self.demo_devices.as_mut() {
+                apply_command_to_devices(demos, &cmd);
+                self.bump_devices_rev();
+            }
             return;
         }
 
@@ -1167,7 +1292,10 @@ impl GearCore {
                     DeviceCommand::SetPollingRate { .. } | DeviceCommand::SetProfile { .. }
                 )
             {
-                apply_command_to_devices(&mut self.demo_devices, &cmd);
+                if let Some(demos) = self.demo_devices.as_mut() {
+                    apply_command_to_devices(demos, &cmd);
+                    self.bump_devices_rev();
+                }
                 return;
             }
             match cmd {
@@ -1231,6 +1359,7 @@ impl GearCore {
                 }
                 _ => {}
             }
+            self.bump_devices_rev();
         }
     }
 }

@@ -8,7 +8,10 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub enum AcquireResult {
@@ -18,12 +21,16 @@ pub enum AcquireResult {
 
 pub struct SingleInstanceGuard {
     activate_rx: Receiver<()>,
+    stop: Arc<AtomicBool>,
+    listener_thread: Option<JoinHandle<()>>,
     #[cfg(unix)]
     sock_path: PathBuf,
     #[cfg(windows)]
     port_file: PathBuf,
     #[cfg(windows)]
     expected_contents: String,
+    #[cfg(windows)]
+    bound_port: u16,
 }
 
 impl SingleInstanceGuard {
@@ -38,12 +45,26 @@ impl SingleInstanceGuard {
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         #[cfg(unix)]
         {
+            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&self.sock_path) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            if let Some(handle) = self.listener_thread.take() {
+                let _ = handle.join();
+            }
             let _ = fs::remove_file(&self.sock_path);
         }
         #[cfg(windows)]
         {
+            if self.bound_port != 0 {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.bound_port));
+                let _ = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150));
+            }
+            if let Some(handle) = self.listener_thread.take() {
+                let _ = handle.join();
+            }
             if fs::read_to_string(&self.port_file).ok().as_deref()
                 == Some(self.expected_contents.as_str())
             {
@@ -71,7 +92,11 @@ pub fn acquire(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
     {
         let _ = (show_existing, wait_for_previous);
         let (_tx, rx) = mpsc::channel();
-        AcquireResult::Primary(SingleInstanceGuard { activate_rx: rx })
+        AcquireResult::Primary(SingleInstanceGuard {
+            activate_rx: rx,
+            stop: Arc::new(AtomicBool::new(false)),
+            listener_thread: None,
+        })
     }
 }
 
@@ -141,10 +166,15 @@ fn acquire_unix(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
         match UnixListener::bind(&sock_path) {
             Ok(listener) => {
                 let (tx, rx) = mpsc::channel();
-                let _ = std::thread::Builder::new()
+                let stop = Arc::new(AtomicBool::new(false));
+                let stop_bg = stop.clone();
+                let listener_thread = std::thread::Builder::new()
                     .name("gearapp-single-instance".into())
                     .spawn(move || {
                         for conn in listener.incoming() {
+                            if stop_bg.load(Ordering::Acquire) {
+                                break;
+                            }
                             let Ok(mut stream) = conn else { continue };
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
@@ -156,9 +186,12 @@ fn acquire_unix(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
                                 let _ = tx.send(());
                             }
                         }
-                    });
+                    })
+                    .ok();
                 return AcquireResult::Primary(SingleInstanceGuard {
                     activate_rx: rx,
+                    stop,
+                    listener_thread,
                     sock_path,
                 });
             }
@@ -183,6 +216,8 @@ fn acquire_unix(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
                 let (_tx, rx) = mpsc::channel();
                 return AcquireResult::Primary(SingleInstanceGuard {
                     activate_rx: rx,
+                    stop: Arc::new(AtomicBool::new(false)),
+                    listener_thread: None,
                     sock_path,
                 });
             }
@@ -238,8 +273,11 @@ fn acquire_windows(show_existing: bool, wait_for_previous: bool) -> AcquireResul
             let (_tx, rx) = mpsc::channel();
             return AcquireResult::Primary(SingleInstanceGuard {
                 activate_rx: rx,
+                stop: Arc::new(AtomicBool::new(false)),
+                listener_thread: None,
                 port_file,
                 expected_contents: String::new(),
+                bound_port: 0,
             });
         };
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
@@ -252,11 +290,16 @@ fn acquire_windows(show_existing: bool, wait_for_previous: bool) -> AcquireResul
         let _ = fs::write(&port_file, &contents);
 
         let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
         let expected_prefix = format!("GEARAPP:{token}:");
-        let _ = std::thread::Builder::new()
+        let listener_thread = std::thread::Builder::new()
             .name("gearapp-single-instance".into())
             .spawn(move || {
                 for conn in listener.incoming() {
+                    if stop_bg.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Ok(mut stream) = conn else { continue };
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
@@ -271,12 +314,16 @@ fn acquire_windows(show_existing: bool, wait_for_previous: bool) -> AcquireResul
                         }
                     }
                 }
-            });
+            })
+            .ok();
 
         return AcquireResult::Primary(SingleInstanceGuard {
             activate_rx: rx,
+            stop,
+            listener_thread,
             port_file,
             expected_contents: contents,
+            bound_port: port,
         });
     }
 }

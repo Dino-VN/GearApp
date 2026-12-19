@@ -19,7 +19,7 @@ use super::{kb_dks_config_for, kb_mm_f32, kb_mt_config_for, kb_slot_label};
 impl GearAppView {
     pub(super) fn v2_switch_lab(
         &self,
-        window: &Window,
+        _window: &Window,
         dev: &DeviceState,
         kb: &KeyboardState,
         p: StudioPalette,
@@ -35,11 +35,6 @@ impl GearAppView {
         let symbol = focus_slot
             .map(|s| kb_slot_label(kb, s))
             .unwrap_or_else(|| "↓".to_string());
-
-        // Advance simulation timer if active
-        if self.studio.switch_lab.is_simulating() {
-            window.request_animation_frame();
-        }
 
         let lab = self.studio.switch_lab.snapshot();
         let max_travel = SwitchLab::max_travel_mm(kb);

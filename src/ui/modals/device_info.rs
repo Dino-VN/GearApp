@@ -36,6 +36,8 @@ impl GearAppView {
                     }
                 }
                 KeyboardProtocol::AulaF75 => "AULA F75 HID",
+                KeyboardProtocol::AulaF99 => "AULA F99 HID",
+                KeyboardProtocol::MchoseG75Pro => "MCHOSE G75 Pro HID",
             };
             rows.push((tr_pair(lang, "Giao thức", "Protocol").into(), proto.into()));
             let layout_s = match kb.layout {
@@ -48,6 +50,12 @@ impl GearAppView {
                 }
                 KeyboardLayoutKind::Layout75Knob80 => {
                     tr_pair(lang, "75% · 80 phím + núm xoay", "75% · 80 keys + knob")
+                }
+                KeyboardLayoutKind::Layout75NoKnob82 => {
+                    tr_pair(lang, "75% · 82 phím", "75% · 82 keys")
+                }
+                KeyboardLayoutKind::Layout96F99 => {
+                    tr_pair(lang, "96% · 99 phím", "96% · 99 keys")
                 }
             };
             rows.push((tr_pair(lang, "Bố cục", "Layout").into(), layout_s.into()));

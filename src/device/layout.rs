@@ -550,11 +550,233 @@ pub const AULA_F75_ROWS: &[&[KeyCapDef]] = &[
     ],
 ];
 
+/// 75% 82-key ANSI layout (no knob, no Right Alt, Ins/Del top-right) — MCHOSE G75 Pro.
+/// Verified 1:1 against official MCHOSE Web Hub (`purify.es` `G75_Pro`) and `resist15/openrgb-mchose`
+/// (`bIndex = col * 6 + row`, 6×16 = 96 slots; all 6 rows span exact 16.0U).
+pub const MCHOSE_G75_PRO_ROWS: &[&[KeyCapDef]] = &[
+    &[
+        k("Esc", 41, 1.0, 0),
+        kg("F1", 58, 1.0, 0.25, 6),
+        k("F2", 59, 1.0, 12),
+        k("F3", 60, 1.0, 18),
+        k("F4", 61, 1.0, 24),
+        kg("F5", 62, 1.0, 0.25, 30),
+        k("F6", 63, 1.0, 36),
+        k("F7", 64, 1.0, 42),
+        k("F8", 65, 1.0, 48),
+        kg("F9", 66, 1.0, 0.25, 54),
+        k("F10", 67, 1.0, 60),
+        k("F11", 68, 1.0, 66),
+        k("F12", 69, 1.0, 72),
+        kg("Ins", 73, 1.0, 0.25, 78),
+        k("Del", 76, 1.0, 90),
+    ],
+    &[
+        k("`", 53, 1.0, 1),
+        k("1", 30, 1.0, 7),
+        k("2", 31, 1.0, 13),
+        k("3", 32, 1.0, 19),
+        k("4", 33, 1.0, 25),
+        k("5", 34, 1.0, 31),
+        k("6", 35, 1.0, 37),
+        k("7", 36, 1.0, 43),
+        k("8", 37, 1.0, 49),
+        k("9", 38, 1.0, 55),
+        k("0", 39, 1.0, 61),
+        k("-", 45, 1.0, 67),
+        k("=", 46, 1.0, 73),
+        k("Bksp", 42, 2.0, 79),
+        k("Home", 74, 1.0, 91),
+    ],
+    &[
+        k("Tab", 43, 1.5, 2),
+        k("Q", 20, 1.0, 8),
+        k("W", 26, 1.0, 14),
+        k("E", 8, 1.0, 20),
+        k("R", 21, 1.0, 26),
+        k("T", 23, 1.0, 32),
+        k("Y", 28, 1.0, 38),
+        k("U", 24, 1.0, 44),
+        k("I", 12, 1.0, 50),
+        k("O", 18, 1.0, 56),
+        k("P", 19, 1.0, 62),
+        k("[", 47, 1.0, 68),
+        k("]", 48, 1.0, 74),
+        k("\\", 49, 1.5, 80),
+        k("PgUp", 75, 1.0, 92),
+    ],
+    &[
+        k("Caps", 57, 1.75, 3),
+        k("A", 4, 1.0, 9),
+        k("S", 22, 1.0, 15),
+        k("D", 7, 1.0, 21),
+        k("F", 9, 1.0, 27),
+        k("G", 10, 1.0, 33),
+        k("H", 11, 1.0, 39),
+        k("J", 13, 1.0, 45),
+        k("K", 14, 1.0, 51),
+        k("L", 15, 1.0, 57),
+        k(";", 51, 1.0, 63),
+        k("'", 52, 1.0, 69),
+        k("Enter", 40, 2.25, 81),
+        k("PgDn", 78, 1.0, 93),
+    ],
+    &[
+        k("Shift", 225, 2.25, 4),
+        k("Z", 29, 1.0, 10),
+        k("X", 27, 1.0, 16),
+        k("C", 6, 1.0, 22),
+        k("V", 25, 1.0, 28),
+        k("B", 5, 1.0, 34),
+        k("N", 17, 1.0, 40),
+        k("M", 16, 1.0, 46),
+        k(",", 54, 1.0, 52),
+        k(".", 55, 1.0, 58),
+        k("/", 56, 1.0, 64),
+        k("Shift", 229, 1.75, 82),
+        k("↑", 82, 1.0, 88),
+        k("End", 77, 1.0, 94),
+    ],
+    &[
+        k("Ctrl", 224, 1.25, 5),
+        k("Win", 227, 1.25, 11),
+        k("Alt", 226, 1.25, 17),
+        k("Space", 44, 6.25, 35),
+        k("Fn", 0, 1.25, 53),
+        k("Ctrl", 228, 1.25, 59),
+        kg("←", 80, 1.0, 0.50, 83),
+        k("↓", 81, 1.0, 89),
+        k("→", 79, 1.0, 95),
+    ],
+];
+
+/// 96% (1800-compact) 99-key ANSI layout (no knob, 1U Num0) — AULA F99 (`00 A4` / `00 9A` / `03 C3`).
+/// Verified 1:1 against official vendor `f99-1/device.ini`, `f99-wired-wired/device.ini`,
+/// OpenRGB `SinowealthKeyboard10cDevices.cpp`, and `papihaj/aula-f99-mood`
+/// (`slot = col * 6 + row`, max slot 112, widest rows span exact 19.25U).
+pub const AULA_F99_ROWS: &[&[KeyCapDef]] = &[
+    &[
+        k("Esc", 41, 1.0, 0),
+        kg("F1", 58, 1.0, 0.25, 6),
+        k("F2", 59, 1.0, 12),
+        k("F3", 60, 1.0, 18),
+        k("F4", 61, 1.0, 24),
+        kg("F5", 62, 1.0, 0.25, 30),
+        k("F6", 63, 1.0, 36),
+        k("F7", 64, 1.0, 42),
+        k("F8", 65, 1.0, 48),
+        kg("F9", 66, 1.0, 0.25, 54),
+        k("F10", 67, 1.0, 60),
+        k("F11", 68, 1.0, 66),
+        k("F12", 69, 1.0, 72),
+        kg("Del", 76, 1.0, 0.25, 78),
+        kg("Home", 74, 1.0, 0.25, 90),
+        k("End", 77, 1.0, 96),
+        k("PgUp", 75, 1.0, 102),
+        k("PgDn", 78, 1.0, 108),
+    ],
+    &[
+        k("`", 53, 1.0, 1),
+        k("1", 30, 1.0, 7),
+        k("2", 31, 1.0, 13),
+        k("3", 32, 1.0, 19),
+        k("4", 33, 1.0, 25),
+        k("5", 34, 1.0, 31),
+        k("6", 35, 1.0, 37),
+        k("7", 36, 1.0, 43),
+        k("8", 37, 1.0, 49),
+        k("9", 38, 1.0, 55),
+        k("0", 39, 1.0, 61),
+        k("-", 45, 1.0, 67),
+        k("=", 46, 1.0, 73),
+        k("Bksp", 42, 2.0, 79),
+        kg("Num", 83, 1.0, 0.25, 91),
+        k("/", 84, 1.0, 97),
+        k("*", 85, 1.0, 103),
+        k("-", 86, 1.0, 109),
+    ],
+    &[
+        k("Tab", 43, 1.5, 2),
+        k("Q", 20, 1.0, 8),
+        k("W", 26, 1.0, 14),
+        k("E", 8, 1.0, 20),
+        k("R", 21, 1.0, 26),
+        k("T", 23, 1.0, 32),
+        k("Y", 28, 1.0, 38),
+        k("U", 24, 1.0, 44),
+        k("I", 12, 1.0, 50),
+        k("O", 18, 1.0, 56),
+        k("P", 19, 1.0, 62),
+        k("[", 47, 1.0, 68),
+        k("]", 48, 1.0, 74),
+        k("\\", 49, 1.5, 80),
+        kg("7", 95, 1.0, 0.25, 92),
+        k("8", 96, 1.0, 98),
+        k("9", 97, 1.0, 104),
+        k("+", 87, 1.0, 110),
+    ],
+    &[
+        k("Caps", 57, 1.75, 3),
+        k("A", 4, 1.0, 9),
+        k("S", 22, 1.0, 15),
+        k("D", 7, 1.0, 21),
+        k("F", 9, 1.0, 27),
+        k("G", 10, 1.0, 33),
+        k("H", 11, 1.0, 39),
+        k("J", 13, 1.0, 45),
+        k("K", 14, 1.0, 51),
+        k("L", 15, 1.0, 57),
+        k(";", 51, 1.0, 63),
+        k("'", 52, 1.0, 69),
+        k("Enter", 40, 2.25, 81),
+        kg("4", 92, 1.0, 0.25, 93),
+        k("5", 93, 1.0, 99),
+        k("6", 94, 1.0, 105),
+    ],
+    &[
+        k("Shift", 225, 2.25, 4),
+        k("Z", 29, 1.0, 10),
+        k("X", 27, 1.0, 16),
+        k("C", 6, 1.0, 22),
+        k("V", 25, 1.0, 28),
+        k("B", 5, 1.0, 34),
+        k("N", 17, 1.0, 40),
+        k("M", 16, 1.0, 46),
+        k(",", 54, 1.0, 52),
+        k(".", 55, 1.0, 58),
+        k("/", 56, 1.0, 64),
+        k("Shift", 229, 1.75, 82),
+        kg("↑", 82, 1.0, 0.25, 88),
+        k("1", 89, 1.0, 94),
+        k("2", 90, 1.0, 100),
+        k("3", 91, 1.0, 106),
+        k("↵", 88, 1.0, 112),
+    ],
+    &[
+        k("Ctrl", 224, 1.25, 5),
+        k("Win", 227, 1.25, 11),
+        k("Alt", 226, 1.25, 17),
+        k("Space", 44, 6.25, 35),
+        k("Alt", 230, 1.0, 53),
+        k("Fn", 0, 1.0, 59),
+        k("Ctrl", 228, 1.0, 65),
+        kg("←", 80, 1.0, 0.25, 83),
+        k("↓", 81, 1.0, 89),
+        k("→", 79, 1.0, 95),
+        k("0", 98, 1.0, 101),
+        k(".", 99, 1.0, 107),
+    ],
+];
+
 /// Return the physical keycap row table for a keyboard state.
 pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
     match (kb.layout, kb.proto) {
         (KeyboardLayoutKind::Layout60, _) => FUN60_ROWS,
         (KeyboardLayoutKind::Layout75Knob80, _) | (_, KeyboardProtocol::AulaF75) => AULA_F75_ROWS,
+        (KeyboardLayoutKind::Layout96F99, _) | (_, KeyboardProtocol::AulaF99) => AULA_F99_ROWS,
+        (KeyboardLayoutKind::Layout75NoKnob82, _) | (_, KeyboardProtocol::MchoseG75Pro) => {
+            MCHOSE_G75_PRO_ROWS
+        }
         (KeyboardLayoutKind::Layout75, KeyboardProtocol::Ry5088) => MOD007_RY_ROWS,
         (KeyboardLayoutKind::Layout75, KeyboardProtocol::Yc3121) => MOD007_YC_ROWS,
         (KeyboardLayoutKind::Layout75Compact84, _) | (_, KeyboardProtocol::RoyalKludge) => {
@@ -572,7 +794,7 @@ pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
 #[allow(dead_code)]
 pub fn is_modifier(cap: &KeyCapDef) -> bool {
     let c = cap.hid_code;
-    !((4..=39).contains(&c) || (45..=56).contains(&c) || c == 44)
+    !((4..=39).contains(&c) || (45..=56).contains(&c) || (89..=99).contains(&c) || c == 44)
 }
 
 /// Factory Layer-0 keymap entry for a physical key.
@@ -680,6 +902,52 @@ mod tests {
         assert_eq!(count_unique_slots(RK84_RGB_ROWS), 84);
         assert_eq!(count_unique_slots(RK84_SINGLE_ROWS), 84);
         assert_eq!(count_unique_slots(AULA_F75_ROWS), 80);
+        assert_eq!(count_unique_slots(AULA_F99_ROWS), 99);
+        assert_eq!(count_unique_slots(MCHOSE_G75_PRO_ROWS), 82);
+
+        // Spot-check AULA F99 nav, arrows & numpad matrix slots
+        let f99 = KeyboardState::blank(
+            KeyboardLayoutKind::Layout96F99,
+            KeyboardProtocol::AulaF99,
+            0,
+            true,
+            false,
+        );
+        assert_eq!(slot_for_hid(&f99, 76), Some(78)); // Del
+        assert_eq!(slot_for_hid(&f99, 74), Some(90)); // Home
+        assert_eq!(slot_for_hid(&f99, 78), Some(108)); // PgDn
+        assert_eq!(slot_for_hid(&f99, 83), Some(91)); // NumLock
+        assert_eq!(slot_for_hid(&f99, 87), Some(110)); // Num+
+        assert_eq!(slot_for_hid(&f99, 88), Some(112)); // NumEnter
+        assert_eq!(slot_for_hid(&f99, 98), Some(101)); // Num0
+        assert_eq!(slot_for_hid(&f99, 99), Some(107)); // Num.
+        assert_eq!(slot_for_hid(&f99, 82), Some(88)); // Up
+        assert_eq!(slot_for_hid(&f99, 80), Some(83)); // Left
+        assert_eq!(slot_for_hid(&f99, 81), Some(89)); // Down
+        assert_eq!(slot_for_hid(&f99, 79), Some(95)); // Right
+        assert_eq!(default_slot_entry(&f99, 59), [10, 1, 0, 0]); // Fn
+        assert_eq!(layout_slots(&f99).len(), 99);
+
+        // Spot-check MCHOSE G75 Pro right-nav & bottom-row matrix slots
+        let mchose = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75NoKnob82,
+            KeyboardProtocol::MchoseG75Pro,
+            0,
+            true,
+            false,
+        );
+        assert_eq!(slot_for_hid(&mchose, 73), Some(78)); // Ins
+        assert_eq!(slot_for_hid(&mchose, 76), Some(90)); // Del
+        assert_eq!(slot_for_hid(&mchose, 74), Some(91)); // Home
+        assert_eq!(slot_for_hid(&mchose, 229), Some(82)); // RShift
+        assert_eq!(slot_for_hid(&mchose, 82), Some(88)); // Up
+        assert_eq!(slot_for_hid(&mchose, 77), Some(94)); // End
+        assert_eq!(default_slot_entry(&mchose, 53), [10, 1, 0, 0]); // Fn
+        assert_eq!(slot_for_hid(&mchose, 228), Some(59)); // RCtrl
+        assert_eq!(slot_for_hid(&mchose, 80), Some(83)); // Left
+        assert_eq!(slot_for_hid(&mchose, 81), Some(89)); // Down
+        assert_eq!(slot_for_hid(&mchose, 79), Some(95)); // Right
+        assert_eq!(layout_slots(&mchose).len(), 82);
     }
 
     #[test]

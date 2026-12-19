@@ -17,6 +17,10 @@ pub enum KeyboardLayoutKind {
     Layout75Compact84,
     /// 75% ANSI 80-key layout with top-right rotary knob — AULA F75 / F75 Pro family.
     Layout75Knob80,
+    /// 96% (1800-compact) ANSI 99-key layout with numpad, no knob — AULA F99 family.
+    Layout96F99,
+    /// 75% ANSI 82-key layout without knob (Ins/Del top-right, no RAlt) — MCHOSE G75 Pro.
+    Layout75NoKnob82,
 }
 
 impl KeyboardLayoutKind {
@@ -26,6 +30,8 @@ impl KeyboardLayoutKind {
             Self::Layout60 => "60% Hall Effect",
             Self::Layout75Compact84 => "75% Compact (84)",
             Self::Layout75Knob80 => "75% Mechanical · Knob",
+            Self::Layout96F99 => "96% Mechanical (99)",
+            Self::Layout75NoKnob82 => "75% Mechanical (82)",
         }
     }
 }
@@ -43,6 +49,10 @@ pub enum KeyboardProtocol {
     RoyalKludge,
     /// AULA F75 / F75 Pro bidirectional HID (Wired `258A:010C` 520B `0x06` + 2.4G `3554:FA09` 20B `0x13`).
     AulaF75,
+    /// AULA F99 bidirectional HID (Wired `258A:010C` 520B `0x06` + 2.4G `3554:FA09` 20B `0x13`).
+    AulaF99,
+    /// MCHOSE G75 Pro bidirectional HID (Wired `258A:010C` 520B `0x06` + 2.4G `41E4:2001` 20B `0x13`).
+    MchoseG75Pro,
 }
 
 impl KeyboardProtocol {
@@ -52,6 +62,8 @@ impl KeyboardProtocol {
             Self::Yc3121 => "YC3121 HE",
             Self::RoyalKludge => "Royal Kludge HID",
             Self::AulaF75 => "AULA F75 HID",
+            Self::AulaF99 => "AULA F99 HID",
+            Self::MchoseG75Pro => "MCHOSE G75 Pro HID",
         }
     }
 }
@@ -208,7 +220,7 @@ impl Default for KeyboardRgbState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyboardState {
     pub layout: KeyboardLayoutKind,
     pub proto: KeyboardProtocol,
@@ -291,6 +303,8 @@ pub struct KeyboardState {
     pub aula_knob_mode: Option<u8>,
     /// AULA F75 white side light bar mode (`Some(0)` = Off, `Some(1)` = Stream, `Some(2)` = Breathing, `Some(3)` = Static).
     pub aula_side_bar_mode: Option<u8>,
+    /// MCHOSE G75 Pro low-latency / speed mode (`Some(true)` = Low-Latency ON, `Some(false)` = Standard).
+    pub mchose_low_latency: Option<bool>,
 }
 
 impl KeyboardState {
@@ -357,6 +371,7 @@ impl KeyboardState {
             rk_single_matrix,
             aula_knob_mode: None,
             aula_side_bar_mode: None,
+            mchose_low_latency: None,
         };
         let keymap = default_keymap_for_rows(super::layout::layout_rows(&kb));
         kb.sub_keymaps[0] = keymap.clone();
@@ -368,7 +383,9 @@ impl KeyboardState {
     pub fn per_key_rgb_mode(&self) -> Option<u8> {
         match self.proto {
             KeyboardProtocol::RoyalKludge => Some(14),
-            KeyboardProtocol::AulaF75 => Some(21),
+            KeyboardProtocol::AulaF75
+            | KeyboardProtocol::AulaF99
+            | KeyboardProtocol::MchoseG75Pro => Some(21),
             _ => None,
         }
     }
@@ -377,7 +394,11 @@ impl KeyboardState {
     pub fn static_rgb_mode(&self) -> u8 {
         match self.proto {
             KeyboardProtocol::RoyalKludge => 17,
-            KeyboardProtocol::AulaF75 | KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => 1,
+            KeyboardProtocol::AulaF75
+            | KeyboardProtocol::AulaF99
+            | KeyboardProtocol::MchoseG75Pro
+            | KeyboardProtocol::Ry5088
+            | KeyboardProtocol::Yc3121 => 1,
         }
     }
 
@@ -390,7 +411,10 @@ impl KeyboardState {
     pub fn supports_profiles(&self) -> bool {
         !matches!(
             self.proto,
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75
+            KeyboardProtocol::RoyalKludge
+                | KeyboardProtocol::AulaF75
+                | KeyboardProtocol::AulaF99
+                | KeyboardProtocol::MchoseG75Pro
         )
     }
 

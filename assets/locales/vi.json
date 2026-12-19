@@ -528,5 +528,9 @@
   "kb.rk_live_preview_open": "Chỉnh đèn",
   "kb.aula_mode_retinue": "Quét tuần hoàn",
   "kb.aula_mode_waterfall": "Thác màu",
-  "kb.aula_mode_blossom": "Hoa nở"
+  "kb.aula_mode_blossom": "Hoa nở",
+  "kb.mchose_mode_flowing": "Nước chảy",
+  "kb.mchose_mode_tidal": "Nhịp thủy triều",
+  "kb.mchose_mode_light_shadow": "Ánh sáng & Bóng đổ",
+  "kb.mchose_mode_flower_dance": "Vũ điệu hoa"
 }

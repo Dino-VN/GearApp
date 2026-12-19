@@ -219,8 +219,8 @@ fn run_cli_probe() {
     }
 }
 
-// Finder uses the icon catalog in the packaged app. A bare cargo run has no bundle.
-#[cfg(target_os = "macos")]
+// Finder uses the icon catalog in the packaged app. A bare `cargo run` debug binary has no bundle.
+#[cfg(all(target_os = "macos", debug_assertions))]
 fn set_unbundled_dock_icon() {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
@@ -271,6 +271,7 @@ fn main() {
         cx.on_system_notification_response(|_, _| {});
         #[cfg(target_os = "macos")]
         {
+            #[cfg(debug_assertions)]
             set_unbundled_dock_icon();
             request_macos_notification_permission();
         }
@@ -284,10 +285,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| {
             let core = cx.global::<CoreGlobal>().0.clone();
             core.update(cx, |core, _| {
-                core.stop_live_travel_stream();
-                core.flush_all_pending_writes();
-                core.force_quit = true;
-                core.instance_guard.take();
+                core.shutdown();
             });
             cx.quit();
         });
@@ -328,20 +326,20 @@ fn main() {
         cx.on_window_closed(|cx, _| {
             let core_entity = cx.global::<CoreGlobal>().0.clone();
             if cx.windows().is_empty() {
-                core_entity.update(cx, |core, _| {
-                    core.stop_live_travel_stream();
-                });
-            }
-            let should_quit = {
-                let core = core_entity.read(cx);
-                core.force_quit || !core.settings.run_in_background
-            };
-            if should_quit && cx.windows().is_empty() {
-                core_entity.update(cx, |core, _| {
-                    core.flush_all_pending_writes();
-                    core.instance_guard.take();
-                });
-                cx.quit();
+                let should_quit = {
+                    let core = core_entity.read(cx);
+                    core.force_quit || !core.settings.run_in_background
+                };
+                if should_quit {
+                    core_entity.update(cx, |core, _| {
+                        core.shutdown();
+                    });
+                    cx.quit();
+                } else {
+                    core_entity.update(cx, |core, _| {
+                        core.on_entered_tray();
+                    });
+                }
             }
         })
         .detach();

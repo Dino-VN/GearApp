@@ -61,7 +61,12 @@ impl StudioTool {
                     self,
                     Self::Key | Self::Extra | Self::Map | Self::Light | Self::Perf
                 )
-            } else if kb.proto == KeyboardProtocol::AulaF75 {
+            } else if matches!(
+                kb.proto,
+                KeyboardProtocol::AulaF75
+                    | KeyboardProtocol::AulaF99
+                    | KeyboardProtocol::MchoseG75Pro
+            ) {
                 matches!(self, Self::Light | Self::Map | Self::Perf)
             } else if kb.supports_keymap {
                 matches!(self, Self::Light | Self::Map)
@@ -77,7 +82,12 @@ impl StudioTool {
         if let Some(kb) = &dev.keyboard {
             if kb.has_hall_effect {
                 &[Self::Key, Self::Extra, Self::Map, Self::Light, Self::Perf]
-            } else if kb.proto == KeyboardProtocol::AulaF75 {
+            } else if matches!(
+                kb.proto,
+                KeyboardProtocol::AulaF75
+                    | KeyboardProtocol::AulaF99
+                    | KeyboardProtocol::MchoseG75Pro
+            ) {
                 &[Self::Light, Self::Map, Self::Perf]
             } else if kb.supports_keymap {
                 &[Self::Light, Self::Map]
@@ -284,6 +294,7 @@ pub struct StudioUiState {
     pub rail_scroll: ScrollHandle,
     pub dialog_scroll: ScrollHandle,
     pub toast: Option<(String, Instant)>,
+    pub rgb_timer_pending: bool,
     pub color_picker_stage: Option<usize>,
     pub kb_pulse_key: Option<(u8, Instant)>,
     pub kb_preset_idx: Option<usize>,
@@ -315,6 +326,7 @@ impl Default for StudioUiState {
             rail_scroll: ScrollHandle::new(),
             dialog_scroll: ScrollHandle::new(),
             toast: None,
+            rgb_timer_pending: false,
             color_picker_stage: None,
             kb_pulse_key: None,
             kb_preset_idx: None,

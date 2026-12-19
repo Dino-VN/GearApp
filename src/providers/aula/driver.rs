@@ -25,20 +25,22 @@ use crate::providers::{
     BlockedDevice, CommandOutcome, DeviceDriver, DiscoveryResult, HardwareEvent,
 };
 
-use super::default_aula_f75_state;
+use super::{default_aula_f75_state, default_aula_f99_state};
 use super::protocol::{
     AULA_DONGLE_PID, AULA_DONGLE_USAGE, AULA_DONGLE_USAGE_PAGE, AULA_DONGLE_VID, AULA_WIRED_PID,
-    AULA_WIRED_USAGE, AULA_WIRED_USAGE_PAGE, AULA_WIRED_VID, KEYMAP_WIRED_LEN, KNOB_MATRIX_SLOT,
-    LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_OEM, OFF_ACTIVE_MODE,
-    OFF_CUSTOM_GROUP, OFF_SELF_DEFINE, apply_led_block_to_state, decode_aula_keymap_layer,
-    decode_per_key_planes, encode_aula_extras_into_led_block, encode_aula_keymap_entry,
-    encode_aula_keymap_entry_for_slot, encode_options_into_led_block, encode_per_key_planes,
-    encode_rgb_into_led_block, encode_sleep_into_led_block, is_aula_f75_psd, is_valid_led_block,
-    led_effect_slot_offset, rgb_tab_color, set_rgb_tab_slot0,
+    AULA_WIRED_USAGE, AULA_WIRED_USAGE_PAGE, AULA_WIRED_VID, AulaModel, KEYMAP_WIRED_LEN,
+    KNOB_MATRIX_SLOT, LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_OEM,
+    OFF_ACTIVE_MODE, OFF_CUSTOM_GROUP, OFF_F99_CUSTOM_BRIGHT, OFF_SELF_DEFINE,
+    apply_led_block_to_state_for, decode_aula_keymap_layer, decode_per_key_planes_for,
+    detect_aula_model, encode_aula_extras_into_led_block_for, encode_aula_keymap_entry,
+    encode_aula_keymap_entry_for_slot_model, encode_options_into_led_block,
+    encode_per_key_planes_for, encode_rgb_into_led_block_for, encode_sleep_into_led_block,
+    is_valid_led_block, led_effect_slot_offset, rgb_tab_color, set_rgb_tab_slot0,
 };
 use super::transport::AulaTransport;
 
 pub struct AulaKeyboardDriver {
+    model: AulaModel,
     transport: AulaTransport,
     state: DeviceState,
     psd_verified: bool,
@@ -70,8 +72,11 @@ impl AulaKeyboardDriver {
     fn ensure_write_ready(&mut self) -> Result<(), String> {
         if !self.psd_verified {
             let psd = self.transport.probe_psd()?;
-            if !is_aula_f75_psd(&psd) {
-                return Err("Refusing write: device PSD is not AULA F75".into());
+            if detect_aula_model(&psd) != Some(self.model) {
+                return Err(format!(
+                    "Refusing write: device PSD does not match {:?}",
+                    self.model
+                ));
             }
             self.psd_verified = true;
         }
@@ -116,7 +121,7 @@ impl AulaKeyboardDriver {
 
         if !self.psd_verified {
             let psd = self.transport.probe_psd()?;
-            if !is_aula_f75_psd(&psd) {
+            if detect_aula_model(&psd) != Some(self.model) {
                 return Err(format!("Unexpected PSD {:02X?}", psd));
             }
             self.psd_verified = true;
@@ -134,11 +139,12 @@ impl AulaKeyboardDriver {
         self.led_block_valid = true;
 
         // 3. Read Per-Key RGB planes (best-effort).
+        let model = self.model;
         let per_key = self
             .transport
             .read_per_key_rgb()
             .ok()
-            .map(|buf| decode_per_key_planes(&buf));
+            .map(|buf| decode_per_key_planes_for(model, &buf));
 
         // 4. Read Base & Fn keymap layers (best-effort on open; required before keymap RMW).
         if let Ok(raw_base) = self.transport.read_keymap_layer(0) {
@@ -160,18 +166,18 @@ impl AulaKeyboardDriver {
         let led_ref = self.raw_led_block;
         {
             let kb = self.kb_mut();
-            apply_led_block_to_state(&led_ref, &tab_ref, kb);
+            apply_led_block_to_state_for(model, &led_ref, &tab_ref, kb);
             if let Some(pk) = per_key {
                 kb.per_key_rgb = pk;
             }
         }
 
-        // 5. Read battery on 2.4G dongle.
+        // 5. Read battery on both wired (`0x87`) and 2.4G dongle (`0x4A`).
+        if let Ok(Some((pct, charging))) = self.transport.query_battery() {
+            self.state.battery = Some(pct);
+            self.state.charging = charging;
+        }
         if !self.transport.is_wired() {
-            if let Ok(Some((pct, charging))) = self.transport.query_dongle_battery() {
-                self.state.battery = Some(pct);
-                self.state.charging = charging;
-            }
             self.apply_captured_dongle_events();
         }
 
@@ -186,11 +192,13 @@ impl AulaKeyboardDriver {
 
     fn kb_set_rgb(&mut self, mut rgb: KeyboardRgbState) -> Result<(), String> {
         self.ensure_write_ready()?;
-        rgb.brightness = rgb.brightness.min(9);
+        let max_b = self.kb().max_brightness.clamp(1, 9);
+        rgb.brightness = rgb.brightness.min(max_b);
         rgb.speed = rgb.speed.min(4);
 
         let is_builtin = (1..=18).contains(&rgb.mode);
         let wired = self.transport.is_wired();
+        let model = self.model;
 
         if is_builtin && !rgb.dazzle {
             if !self.rgb_tab_valid {
@@ -205,13 +213,13 @@ impl AulaKeyboardDriver {
         }
 
         let mut next_block = self.raw_led_block;
-        encode_rgb_into_led_block(&mut next_block, rgb);
+        encode_rgb_into_led_block_for(model, &mut next_block, rgb, max_b);
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
 
         if rgb.mode == MODE_PER_KEY_OEM || rgb.mode == MODE_PER_KEY_ALT {
             rgb.mode = MODE_PER_KEY_OEM;
-            let planes = encode_per_key_planes(&self.kb().per_key_rgb, wired);
+            let planes = encode_per_key_planes_for(model, &self.kb().per_key_rgb, wired);
             thread::sleep(Duration::from_millis(20));
             self.transport.write_per_key_rgb(&planes)?;
         }
@@ -223,6 +231,7 @@ impl AulaKeyboardDriver {
     fn kb_set_per_key_rgb(&mut self, colors: Vec<(u8, (u8, u8, u8))>) -> Result<(), String> {
         self.ensure_write_ready()?;
         let wired = self.transport.is_wired();
+        let model = self.model;
 
         let mut next_per_key = self.kb().per_key_rgb.clone();
         if next_per_key.len() < 128 {
@@ -230,7 +239,7 @@ impl AulaKeyboardDriver {
         }
         for (slot, col) in colors {
             let idx = slot as usize;
-            if idx < LED_COUNT && idx != KNOB_MATRIX_SLOT {
+            if idx < LED_COUNT && (model != AulaModel::F75 || idx != KNOB_MATRIX_SLOT) {
                 next_per_key[idx] = col;
             }
         }
@@ -245,14 +254,19 @@ impl AulaKeyboardDriver {
         next_block[OFF_SELF_DEFINE] = 1;
         next_block[OFF_ACTIVE_MODE] = MODE_PER_KEY_OEM;
         next_block[OFF_CUSTOM_GROUP] = 0x20;
-        if let Some(off) = led_effect_slot_offset(MODE_PER_KEY_OEM) {
-            next_block[off] = target_brightness;
+        match model {
+            AulaModel::F99 => next_block[OFF_F99_CUSTOM_BRIGHT] = target_brightness,
+            AulaModel::F75 => {
+                if let Some(off) = led_effect_slot_offset(MODE_PER_KEY_OEM) {
+                    next_block[off] = target_brightness;
+                }
+            }
         }
 
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
 
-        let planes = encode_per_key_planes(&next_per_key, wired);
+        let planes = encode_per_key_planes_for(model, &next_per_key, wired);
         thread::sleep(Duration::from_millis(20));
         self.transport.write_per_key_rgb(&planes)?;
 
@@ -292,16 +306,20 @@ impl AulaKeyboardDriver {
 
     fn kb_set_aula_extras(&mut self, knob_mode: u8, side_bar_mode: u8) -> Result<(), String> {
         self.ensure_write_ready()?;
+        let model = self.model;
         let knob = knob_mode.min(1);
         let side = side_bar_mode.min(3);
 
         let mut next_block = self.raw_led_block;
-        encode_aula_extras_into_led_block(&mut next_block, knob, side);
+        encode_aula_extras_into_led_block_for(model, &mut next_block, knob, side);
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
 
         let kb = self.kb_mut();
-        kb.aula_knob_mode = Some(knob);
+        kb.aula_knob_mode = match model {
+            AulaModel::F75 => Some(knob),
+            AulaModel::F99 => None,
+        };
         kb.aula_side_bar_mode = Some(side);
         Ok(())
     }
@@ -317,7 +335,7 @@ impl AulaKeyboardDriver {
             self.base_keymap_valid = true;
         }
         let mut next_raw = self.raw_base_keymap;
-        let wire = encode_aula_keymap_entry_for_slot(slot, entry);
+        let wire = encode_aula_keymap_entry_for_slot_model(self.model, slot, entry);
         let off = slot * 4;
         next_raw[off..off + 4].copy_from_slice(&wire);
         self.transport.write_keymap_layer(0, &next_raw)?;
@@ -363,14 +381,20 @@ impl AulaKeyboardDriver {
     }
 }
 
-fn product_looks_like_aula_f75(name: &str) -> bool {
+fn guess_sleeping_aula_model(name: &str) -> Option<AulaModel> {
     let lower = name.to_ascii_lowercase();
-    lower.contains("aula") || lower.contains("f75")
+    if lower.contains("f99") && !lower.contains("f99 pro") {
+        Some(AulaModel::F99)
+    } else if lower.contains("f75") || lower.contains("aula") {
+        Some(AulaModel::F75)
+    } else {
+        None
+    }
 }
 
-/// Discover connected AULA F75 / F75 Pro keyboards over USB-C (`258A:010C`) and 2.4G (`3554:FA09`).
+/// Discover connected AULA F75 / F75 Pro / F99 keyboards over USB-C (`258A:010C`) and 2.4G (`3554:FA09`).
 ///
-/// Wired interfaces are probed first; if both USB-C and 2.4G dongle belong to an AULA F75,
+/// Wired interfaces are probed first; if both USB-C and 2.4G dongle belong to the same AULA model,
 /// they are merged into a single active entry with `kb.dual_link_merged = true`.
 pub fn discover(api: &HidApi) -> DiscoveryResult {
     let mut drivers: Vec<AulaKeyboardDriver> = Vec::new();
@@ -402,7 +426,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
     // Wired first (`true` before `false`).
     candidates.sort_by_key(|(is_wired, _)| !*is_wired);
 
-    let mut has_wired_aula = false;
+    let mut wired_models: HashSet<AulaModel> = HashSet::new();
 
     for (is_wired, info) in candidates {
         let path_str = info.path().to_string_lossy().into_owned();
@@ -415,7 +439,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             .product_string()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "AULA F75".to_string());
+            .unwrap_or_else(|| "AULA Keyboard".to_string());
 
         let hid_dev = match api.open_path(info.path()) {
             Ok(d) => d,
@@ -430,7 +454,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                         product_name: raw_product,
                         vendor_id: vid,
                         product_id: pid,
-                        protocol: "AULA F75 HID",
+                        protocol: "AULA HID",
                         reason,
                         is_permission_error: is_perm,
                     });
@@ -449,18 +473,19 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
         let mut psd_verified = false;
         let mut online = true;
         let mut psd_hex = String::new();
+        let model: AulaModel;
 
         if is_wired {
             match transport.probe_psd() {
-                Ok(psd) if is_aula_f75_psd(&psd) => {
-                    psd_verified = true;
-                    psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
-                }
-                _ => {
-                    // Reject non-F75 boards sharing 258A:010C (F99, F87 Pro, Kreo, Redragon, etc.)
-                    // or tri-mode F75 plugged in for charging while side switch is in 2.4G mode.
-                    continue;
-                }
+                Ok(psd) => match detect_aula_model(&psd) {
+                    Some(m) => {
+                        model = m;
+                        psd_verified = true;
+                        psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
+                    }
+                    None => continue,
+                },
+                Err(_) => continue,
             }
         } else {
             // 2.4G dongle: check RF link status and probe PSD.
@@ -468,38 +493,60 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                 online = link;
             }
             match transport.probe_psd() {
-                Ok(psd) if is_aula_f75_psd(&psd) => {
-                    psd_verified = true;
-                    psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
-                }
-                Ok(_) => {
-                    // Dongle explicitly reported a non-F75 PSD (e.g. F99 / F87 Pro): strictly reject!
-                    continue;
-                }
-                Err(_) => {
-                    // Only allow an offline/sleeping dongle fallback if OS product string names AULA/F75.
-                    // Writes remain gated on `psd_verified` until keyboard wakes and answers PSD!
-                    if online || !product_looks_like_aula_f75(&raw_product) {
+                Ok(psd) => match detect_aula_model(&psd) {
+                    Some(m) => {
+                        model = m;
+                        psd_verified = true;
+                        psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
+                    }
+                    None => {
+                        // Dongle explicitly reported an unsupported sibling PSD: strictly reject!
                         continue;
                     }
+                },
+                Err(_) => {
+                    // Only allow an offline/sleeping dongle fallback if OS product string names AULA F75/F99.
+                    // Writes remain gated on `psd_verified` until keyboard wakes and answers PSD!
+                    if online {
+                        continue;
+                    }
+                    let Some(m) = guess_sleeping_aula_model(&raw_product) else {
+                        continue;
+                    };
+                    model = m;
                 }
             }
         }
 
-        // Dual-link deduplication: if wired AULA F75 is already open, merge and skip duplicate 2.4G card.
-        if !is_wired && has_wired_aula {
+        // Dual-link deduplication: if the same AULA model is already open wired, merge and skip 2.4G card.
+        if !is_wired && wired_models.contains(&model) {
             for drv in &mut drivers {
-                if drv.transport.is_wired() {
+                if drv.model == model && drv.transport.is_wired() {
                     drv.kb_mut().dual_link_merged = true;
                 }
             }
             continue;
         }
 
-        let display_name = if raw_product.to_ascii_lowercase().contains("f75 pro") {
-            "AULA F75 Pro".to_string()
-        } else {
-            "AULA F75".to_string()
+        let (display_name, proto_label, serial_prefix, id_prefix, kb) = match model {
+            AulaModel::F75 => (
+                if raw_product.to_ascii_lowercase().contains("f75 pro") {
+                    "AULA F75 Pro".to_string()
+                } else {
+                    "AULA F75".to_string()
+                },
+                "AULA F75 HID",
+                "AULA-F75",
+                "aula",
+                default_aula_f75_state(!is_wired),
+            ),
+            AulaModel::F99 => (
+                "AULA F99".to_string(),
+                "AULA F99 HID",
+                "AULA-F99",
+                "aula-f99",
+                default_aula_f99_state(!is_wired),
+            ),
         };
 
         let serial = info
@@ -508,18 +555,17 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| {
                 if psd_hex.is_empty() {
-                    format!("AULA-F75-{pid:04X}")
+                    format!("{serial_prefix}-{pid:04X}")
                 } else {
-                    format!("AULA-F75-{psd_hex}")
+                    format!("{serial_prefix}-{psd_hex}")
                 }
             });
 
         let id = format!(
-            "aula:{vid:04x}:{pid:04x}:{}",
+            "{id_prefix}:{vid:04x}:{pid:04x}:{}",
             if is_wired { "usb" } else { "24g" }
         );
 
-        let kb = default_aula_f75_state(!is_wired);
         let connection = if is_wired {
             ConnectionKind::Wired1K
         } else if online {
@@ -534,7 +580,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             product_name: raw_product,
             vendor_id: vid,
             product_id: pid,
-            protocol: "AULA F75 HID",
+            protocol: proto_label,
             category: DeviceCategory::Keyboard,
             sensor: SensorKind::Paw3950,
             cid_mid: None,
@@ -563,6 +609,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
         };
 
         let mut driver = AulaKeyboardDriver {
+            model,
             transport,
             state,
             psd_verified,
@@ -581,7 +628,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             driver.state.last_synced_label = "Pending sync".into();
         }
         if is_wired {
-            has_wired_aula = true;
+            wired_models.insert(model);
         }
         drivers.push(driver);
     }
@@ -617,6 +664,10 @@ impl DeviceDriver for AulaKeyboardDriver {
             if !self.led_block_valid {
                 return self.sync_from_hardware();
             }
+            if let Ok(Some((pct, charging))) = self.transport.query_battery() {
+                self.state.battery = Some(pct);
+                self.state.charging = charging;
+            }
             self.state.last_synced_label = "Live · USB-C".into();
             return Ok(());
         }
@@ -637,7 +688,7 @@ impl DeviceDriver for AulaKeyboardDriver {
             return self.sync_from_hardware();
         }
 
-        if let Ok(Some((pct, charging))) = self.transport.query_dongle_battery() {
+        if let Ok(Some((pct, charging))) = self.transport.query_battery() {
             self.state.battery = Some(pct);
             self.state.charging = charging;
         }
@@ -707,12 +758,18 @@ impl DeviceDriver for AulaKeyboardDriver {
                 Ok(CommandOutcome::dirty_with_notice("Factory reset complete"))
             }
             DeviceCommand::SetPollingRate { .. } => {
-                Err("Polling rate adjustment is not supported over HID on AULA F75".into())
+                Err(format!(
+                    "Polling rate adjustment is not supported over HID on {}",
+                    self.state.name
+                ))
             }
             DeviceCommand::SetProfile { .. } => {
-                Err("Multi-profile switching is not supported on AULA F75".into())
+                Err(format!(
+                    "Multi-profile switching is not supported on {}",
+                    self.state.name
+                ))
             }
-            _ => Err("Not supported on AULA F75 keyboard".into()),
+            _ => Err(format!("Not supported on {} keyboard", self.state.name)),
         }
     }
 }

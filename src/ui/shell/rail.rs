@@ -1,6 +1,7 @@
 //! Left device switcher rail (with miniature vector device thumbnails and rescan CTA)
 //! and bottom contextual tool navigation dock.
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use gpui::{
@@ -29,11 +30,17 @@ fn device_rail_thumb(
         let is_rk = kb.proto == KeyboardProtocol::RoyalKludge;
         let is_rk_rgb = is_rk && kb.supports_rgb_color;
         let is_aula = kb.proto == KeyboardProtocol::AulaF75;
+        let is_aula_f99 = kb.proto == KeyboardProtocol::AulaF99;
+        let is_mchose = kb.proto == KeyboardProtocol::MchoseG75Pro;
         let is_fun60 = kb.layout == KeyboardLayoutKind::Layout60;
         let case_col = if is_fun60 {
             rgb(0x393f45)
         } else if is_aula {
             rgb(0x4b5c6e)
+        } else if is_aula_f99 {
+            rgb(0x3a495c)
+        } else if is_mchose {
+            rgb(0x2f343c)
         } else if is_rk {
             if is_rk_rgb {
                 rgb(0x4d505b)
@@ -43,7 +50,7 @@ fn device_rail_thumb(
         } else {
             rgb(0x8e9f9b)
         };
-        let is_akko = !is_fun60 && !is_rk && !is_aula;
+        let is_akko = !is_fun60 && !is_rk && !is_aula && !is_aula_f99 && !is_mchose;
 
         // Exact -9 deg rotated vector keyboard matching GPT's `thumb()` SVG (viewBox 0 0 60 50)
         div()
@@ -69,23 +76,35 @@ fn device_rail_thumb(
                             point(px(bx + rx / 60.0 * bw), px(by + ry / 50.0 * bh))
                         };
 
-                        let fill_rot_rect =
-                            |window: &mut Window, x: f32, y: f32, w: f32, h: f32, col: Rgba| {
-                                let mut pb = PathBuilder::fill();
+                        let append_rot_rect =
+                            |pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32| {
                                 pb.move_to(xform(x, y));
                                 pb.line_to(xform(x + w, y));
                                 pb.line_to(xform(x + w, y + h));
                                 pb.line_to(xform(x, y + h));
                                 pb.close();
-                                if let Ok(path) = pb.build() {
-                                    window.paint_path(path, col);
-                                }
                             };
 
                         // Chassis body (3, 13, 54, 24)
-                        fill_rot_rect(window, 3.0, 13.0, 54.0, 24.0, case_col);
+                        let mut case_pb = PathBuilder::fill();
+                        append_rot_rect(&mut case_pb, 3.0, 13.0, 54.0, 24.0);
+                        if let Ok(path) = case_pb.build() {
+                            window.paint_path(path, case_col);
+                        }
 
-                        // 5 x 12 miniature keycaps
+                        // 5 x 12 miniature keycaps — batched by color into ~3–12 paths instead of 61.
+                        let mut color_batches: Vec<(Rgba, PathBuilder)> = Vec::with_capacity(12);
+                        let mut push_rect = |x: f32, y: f32, w: f32, h: f32, col: Rgba| {
+                            if let Some((_, pb)) = color_batches.iter_mut().find(|(c, _)| *c == col)
+                            {
+                                append_rot_rect(pb, x, y, w, h);
+                            } else {
+                                let mut pb = PathBuilder::fill();
+                                append_rot_rect(&mut pb, x, y, w, h);
+                                color_batches.push((col, pb));
+                            }
+                        };
+
                         for k in 0..60usize {
                             let col_i = k % 12;
                             let row_i = k / 12;
@@ -93,12 +112,12 @@ fn device_rail_thumb(
                             let ky = 15.0 + row_i as f32 * 4.1;
                             if is_aula && row_i == 0 && col_i == 11 {
                                 // Top-right rotary knob badge
-                                fill_rot_rect(window, kx + 0.1, ky - 0.1, 3.2, 3.2, rgb(0xd9e4ee));
-                                fill_rot_rect(window, kx + 0.8, ky + 0.6, 1.8, 1.8, rgb(0x52a8e8));
+                                push_rect(kx + 0.1, ky - 0.1, 3.2, 3.2, rgb(0xd9e4ee));
+                                push_rect(kx + 0.8, ky + 0.6, 1.8, 1.8, rgb(0x52a8e8));
                                 continue;
                             }
                             let cap_col = if is_rk_rgb {
-                                hsv(k as f32 / 72.0, 0.354, 0.936)
+                                hsv(((k / 5) as f32) / 14.4, 0.354, 0.936)
                             } else if is_aula {
                                 if row_i == 0 && col_i == 0 {
                                     rgb(0xf08c69)
@@ -111,6 +130,27 @@ fn device_rail_thumb(
                                 } else {
                                     rgb(0xf2f5f8)
                                 }
+                            } else if is_aula_f99 {
+                                if row_i == 0 && col_i == 0 {
+                                    rgb(0xf08c69)
+                                } else if col_i == 11 || (row_i == 4 && col_i >= 9) {
+                                    rgb(0x52a8e8)
+                                } else if col_i == 0 || col_i >= 9 || row_i == 0 || row_i == 4 {
+                                    rgb(0x9cb9d3)
+                                } else {
+                                    rgb(0xf2f5f8)
+                                }
+                            } else if is_mchose {
+                                if (row_i == 0 && col_i == 0)
+                                    || (row_i == 2 && col_i == 10)
+                                    || (row_i == 4 && col_i >= 9)
+                                {
+                                    rgb(0x38c8ff)
+                                } else if col_i == 0 || col_i == 11 || row_i == 0 || row_i == 4 {
+                                    rgb(0x637081)
+                                } else {
+                                    rgb(0xebeef2)
+                                }
                             } else if is_fun60 {
                                 if k % 11 == 0 {
                                     rgb(0xef8157)
@@ -122,7 +162,13 @@ fn device_rail_thumb(
                             } else {
                                 rgb(0xeef1f0)
                             };
-                            fill_rot_rect(window, kx, ky, 3.35, 3.0, cap_col);
+                            push_rect(kx, ky, 3.35, 3.0, cap_col);
+                        }
+
+                        for (col, pb) in color_batches {
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, col);
+                            }
                         }
                     },
                 )
@@ -162,20 +208,36 @@ fn device_rail_thumb(
                             point(px(bx + rx / 60.0 * bw), px(by + ry / 50.0 * bh))
                         };
 
-                        // Capsule points for mouse body: width 24 (-12..12), height 42 (-21..21), rx 12
-                        let mut body_pts: Vec<(f32, f32)> = Vec::with_capacity(40);
-                        let segs = 16usize;
-                        // Top semicircle center (0, -9), radius 12, from PI to 2*PI
-                        for i in 0..=segs {
-                            let t = std::f32::consts::PI
-                                + (i as f32 / segs as f32) * std::f32::consts::PI;
-                            body_pts.push((12.0 * t.cos(), -9.0 + 12.0 * t.sin()));
-                        }
-                        // Bottom semicircle center (0, 9), radius 12, from 0 to PI
-                        for i in 0..=segs {
-                            let t = (i as f32 / segs as f32) * std::f32::consts::PI;
-                            body_pts.push((12.0 * t.cos(), 9.0 + 12.0 * t.sin()));
-                        }
+                        // Precomputed capsule & click-seam points for mouse body (avoids trig & Vec alloc/frame).
+                        static MOUSE_BODY_PTS: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+                        static MOUSE_SEAM_PTS: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+                        let body_pts = MOUSE_BODY_PTS.get_or_init(|| {
+                            let mut pts = Vec::with_capacity(34);
+                            let segs = 16usize;
+                            for i in 0..=segs {
+                                let t = std::f32::consts::PI
+                                    + (i as f32 / segs as f32) * std::f32::consts::PI;
+                                pts.push((12.0 * t.cos(), -9.0 + 12.0 * t.sin()));
+                            }
+                            for i in 0..=segs {
+                                let t = (i as f32 / segs as f32) * std::f32::consts::PI;
+                                pts.push((12.0 * t.cos(), 9.0 + 12.0 * t.sin()));
+                            }
+                            pts
+                        });
+                        let seam_pts = MOUSE_SEAM_PTS.get_or_init(|| {
+                            (0..=10)
+                                .map(|i| {
+                                    let u = i as f32 / 10.0;
+                                    let inv = 1.0 - u;
+                                    let lx = inv * inv * (-12.0) + u * u * 12.0;
+                                    let ly = inv * inv * (-3.0)
+                                        + 2.0 * inv * u * (-5.0)
+                                        + u * u * (-3.0);
+                                    (lx, ly)
+                                })
+                                .collect()
+                        });
 
                         let mut fill_pb = PathBuilder::fill();
                         let mut stroke_pb = PathBuilder::stroke(px(1.1));
@@ -198,21 +260,11 @@ fn device_rail_thumb(
                             window.paint_path(path, rgb(0x788584));
                         }
 
-                        // Center split line (0, -21) -> (0, -4)
-                        let mut split_pb = PathBuilder::stroke(px(0.95));
-                        split_pb.move_to(xform(0.0, -21.0));
-                        split_pb.line_to(xform(0.0, -4.0));
-                        if let Ok(path) = split_pb.build() {
-                            window.paint_path(path, rgb(0x87938f));
-                        }
-
-                        // Curved click seam (-12, -3) Q (0, -5) (12, -3)
+                        // Center split line + curved click seam combined in one stroke path.
                         let mut seam_pb = PathBuilder::stroke(px(0.95));
-                        for i in 0..=10 {
-                            let u = i as f32 / 10.0;
-                            let inv = 1.0 - u;
-                            let lx = inv * inv * (-12.0) + 2.0 * inv * u * 0.0 + u * u * 12.0;
-                            let ly = inv * inv * (-3.0) + 2.0 * inv * u * (-5.0) + u * u * (-3.0);
+                        seam_pb.move_to(xform(0.0, -21.0));
+                        seam_pb.line_to(xform(0.0, -4.0));
+                        for (i, &(lx, ly)) in seam_pts.iter().enumerate() {
                             if i == 0 {
                                 seam_pb.move_to(xform(lx, ly));
                             } else {

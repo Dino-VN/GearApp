@@ -87,9 +87,14 @@ impl GearAppView {
                 let kb = dev.keyboard.as_ref()?;
                 Some(self.v2_disabled_keys_modal(dev, kb, p, lang, cx))
             }
-            StudioDialog::Explainer(topic) => {
-                Some(self.v2_explainer_modal(*topic, snap.selected.as_ref(), p, wide, lang, cx))
-            }
+            StudioDialog::Explainer(topic) => Some(self.v2_explainer_modal(
+                *topic,
+                snap.selected.as_deref(),
+                p,
+                wide,
+                lang,
+                cx,
+            )),
             StudioDialog::Walkthrough { step } => {
                 Some(self.v2_walkthrough_modal(snap, *step, p, wide, lang, cx))
             }

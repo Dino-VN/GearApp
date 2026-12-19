@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 #[cfg(any(target_os = "macos", feature = "visual-snap"))]
 use std::time::Duration;
 use std::time::Instant;
@@ -22,7 +23,7 @@ use crate::ui::state::{KbSliderBounds, StudioDialog, StudioTool, StudioUiState};
 
 use super::core::{CoreGlobal, GearCore};
 use super::input::{ButtonTesterState, hid_code_from_keystroke, keystroke_to_hid_binding};
-use super::snapshot::{Snapshot, display_name};
+use super::snapshot::Snapshot;
 use super::{CloseWindow, ExitFullScreen, MinimizeWindow, OpenSettings, ToggleFullScreen};
 
 pub struct GearAppView {
@@ -55,12 +56,17 @@ pub struct GearAppView {
     pub(crate) kb_rolls: TextRollMap,
     /// Unified Adaptive Pro-App Studio V2 UI state.
     pub(crate) studio: StudioUiState,
+    cached_snapshot: Option<Arc<Snapshot>>,
     pub(crate) started: Instant,
 }
 
 impl GearAppView {
     pub fn new(core: Entity<GearCore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&core, |_, _, cx| cx.notify()).detach();
+        cx.observe(&core, |this, _, cx| {
+            this.cached_snapshot = None;
+            cx.notify();
+        })
+        .detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         #[allow(unused_mut)]
@@ -92,6 +98,7 @@ impl GearAppView {
             kb_combo_mods: 0x01,
             kb_rolls: TextRollMap::default(),
             studio: StudioUiState::default(),
+            cached_snapshot: None,
             started: Instant::now(),
         };
         // Snapshot helpers: preselect view, dark mode, or keyboard sub-states in debug builds.
@@ -215,15 +222,7 @@ impl GearAppView {
             core.scanning = true;
             core.image_cache.reset_failures();
             core.model_cache.reset_failures();
-            for dev in &core.real_devices {
-                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
-                core.image_cache.ensure(&display_name(dev), col);
-                core.image_cache.ensure(&dev.name, col);
-                if core.settings.show_3d_models {
-                    core.model_cache.ensure(&display_name(dev));
-                    core.model_cache.ensure(&dev.name);
-                }
-            }
+            core.ensure_active_visuals();
             core.worker.send(DeviceCommand::RescanAll);
             cx.notify();
         });
@@ -231,26 +230,13 @@ impl GearAppView {
 
     pub(crate) fn enter_demo(&mut self, cx: &mut Context<Self>) {
         self.core.update(cx, |core, cx| {
-            core.demo_mode = true;
-            core.selected_device_id = core.demo_devices.first().map(|d| d.id.clone());
-            for dev in &core.demo_devices {
-                let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
-                core.image_cache.ensure(&display_name(dev), col);
-                if core.settings.show_3d_models {
-                    core.model_cache.ensure(&display_name(dev));
-                }
-            }
-            core.refresh_tray_tooltip();
-            cx.notify();
+            core.enter_demo(cx);
         });
     }
 
     pub(crate) fn exit_demo(&mut self, cx: &mut Context<Self>) {
         self.core.update(cx, |core, cx| {
-            core.demo_mode = false;
-            core.selected_device_id = core.real_devices.first().map(|d| d.id.clone());
-            core.refresh_tray_tooltip();
-            cx.notify();
+            core.exit_demo(cx);
         });
         cx.notify();
     }
@@ -621,18 +607,33 @@ impl GearAppView {
 
 impl Render for GearAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snap = Snapshot::capture(self.core.read(cx));
+        if self.core.read(cx).image_cache.has_evicted() {
+            let evicted = self
+                .core
+                .update(cx, |core, _| core.image_cache.drain_evicted());
+            for img in evicted {
+                let _ = window.drop_image(img);
+            }
+        }
+        let snap = match &self.cached_snapshot {
+            Some(s) => s.clone(),
+            None => {
+                let s = Arc::new(Snapshot::capture(self.core.read(cx)));
+                self.cached_snapshot = Some(s.clone());
+                s
+            }
+        };
         #[cfg(feature = "visual-snap")]
         let snap = if std::env::var("GEARAPP_INITIAL_VIEW").as_deref() == Ok("scanning") {
-            Snapshot {
+            Arc::new(Snapshot {
                 selected: None,
-                devices: Vec::new(),
+                devices: Arc::from([]),
                 blocked: Vec::new(),
                 scanning: true,
                 demo_mode: false,
                 has_real: false,
-                ..snap
-            }
+                ..(*snap).clone()
+            })
         } else {
             snap
         };
@@ -662,7 +663,7 @@ impl Render for GearAppView {
                 window.remove_window();
                 if !run_in_bg {
                     core_entity.update(cx, |core, _| {
-                        core.instance_guard.take();
+                        core.shutdown();
                     });
                     cx.quit();
                 }
@@ -696,6 +697,10 @@ pub fn open_or_focus_main_window(cx: &mut App) {
     }
 
     let core = cx.global::<CoreGlobal>().0.clone();
+    core.update(cx, |core, _| {
+        core.worker.set_tray_mode(false);
+        core.ensure_active_visuals();
+    });
     let (win_w, win_h) = {
         #[cfg(debug_assertions)]
         {

@@ -198,10 +198,27 @@ pub fn rolling_str(
     weight: FontWeight,
     text_col: Rgba,
 ) -> Div {
+    let slot_h = (size * 1.34).ceil();
+
+    // Fast path for static / settled readouts: render as a single text element instead of
+    // splitting into N per-character child divs + heap strings every frame.
+    if from == to || epoch == 0 || motion_disabled() {
+        return div()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(slot_h))
+            .line_height(px(slot_h))
+            .text_size(px(size))
+            .font_weight(weight)
+            .text_color(text_col)
+            .whitespace_nowrap()
+            .child(to.to_string());
+    }
+
     // Non-breaking spaces keep their advance inside per-glyph cells.
     let to_str = to.replace(' ', "\u{a0}");
     let to_chars: Vec<char> = to_str.chars().collect();
-    let slot_h = (size * 1.34).ceil();
     let digit_w = (size * 0.62).ceil();
     let travel = slot_h * 0.94;
 
@@ -220,15 +237,6 @@ pub fn rolling_str(
         }
         d.child(ch.to_string())
     };
-
-    if from == to || epoch == 0 || motion_disabled() {
-        return div()
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(slot_h))
-            .children(to_chars.into_iter().map(make_glyph));
-    }
 
     let from_str = from.replace(' ', "\u{a0}");
     let from_chars: Vec<char> = from_str.chars().collect();

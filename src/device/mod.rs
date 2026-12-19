@@ -16,9 +16,10 @@ pub use keyboard::{
 pub use keyboard::stale_socd_partners;
 #[allow(unused_imports)]
 pub use layout::{
-    AULA_F75_ROWS, FUN60_ROWS, KeyCapDef, MOD007_RY_ROWS, MOD007_YC_ROWS, RK84_RGB_ROWS,
-    RK84_SINGLE_ROWS, cap_for_slot, default_entry, default_keymap_for_rows, default_slot_entry,
-    is_modifier, layout_rows, layout_slots, slot_for_hid, slots_for_hid,
+    AULA_F75_ROWS, AULA_F99_ROWS, FUN60_ROWS, KeyCapDef, MCHOSE_G75_PRO_ROWS, MOD007_RY_ROWS,
+    MOD007_YC_ROWS, RK84_RGB_ROWS, RK84_SINGLE_ROWS, cap_for_slot, default_entry,
+    default_keymap_for_rows, default_slot_entry, is_modifier, layout_rows, layout_slots,
+    slot_for_hid, slots_for_hid,
 };
 pub use mouse::{
     BatteryLifeEstimate, ButtonBinding, ButtonSlot, DpiStage, LodMode, MouseSettings,
@@ -104,7 +105,7 @@ impl ConnectionKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceState {
     pub id: String,
     pub name: String,
@@ -277,6 +278,10 @@ pub enum DeviceCommand {
         knob_mode: u8,
         side_bar_mode: u8,
     },
+    KbSetLowLatency {
+        device_id: String,
+        enabled: bool,
+    },
     KbSetOptions {
         device_id: String,
         win_lock: bool,
@@ -389,6 +394,7 @@ impl DeviceCommand {
             | Self::KbSetPerKeyRgb { device_id, .. }
             | Self::KbSetRkSleep { device_id, .. }
             | Self::KbSetAulaExtras { device_id, .. }
+            | Self::KbSetLowLatency { device_id, .. }
             | Self::KbSetOptions { device_id, .. }
             | Self::KbSetKeyBinding { device_id, .. }
             | Self::KbSetFnKeyBinding { device_id, .. }

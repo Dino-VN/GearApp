@@ -15,8 +15,8 @@ use super::protocol::{
     DCMD_PSD, DCMD_READ_BATTERY, DCMD_RGB_TAB, DONGLE_MAX_CHUNK, DONGLE_PACKET_LEN,
     DONGLE_REPORT_ID, DongleEvent, KEYMAP_DONGLE_LEN, KEYMAP_WIRED_LEN, LED_BLOCK_LEN,
     PER_KEY_PLANES_LEN, PER_KEY_WIRED_LEN, RGB_TAB_DONGLE_LEN, RGB_TAB_WIRED_LEN,
-    WCMD_FACTORY_RESET, WCMD_KEYMAP, WCMD_LED_BLOCK, WCMD_PER_KEY, WCMD_READ_PSD, WCMD_RGB_TAB,
-    WIRED_MAX_CHUNK, WIRED_PACKET_LEN, WIRED_REPORT_ID, build_dongle_packet, build_wired_packet,
+    WCMD_FACTORY_RESET, WCMD_KEYMAP, WCMD_LED_BLOCK, WCMD_PER_KEY, WCMD_READ_BATTERY,
+    WCMD_READ_PSD, WCMD_RGB_TAB, WIRED_MAX_CHUNK, WIRED_PACKET_LEN, WIRED_REPORT_ID, build_dongle_packet, build_wired_packet,
     chunk_dongle_payload, is_dongle_nak, is_valid_led_block, parse_dongle_battery_bytes,
     parse_dongle_event,
 };
@@ -500,27 +500,33 @@ impl AulaTransport {
         }
     }
 
-    pub(super) fn query_dongle_battery(&mut self) -> Result<Option<(u8, bool)>, String> {
-        let Self::Dongle {
-            dev,
-            last_battery,
-            last_link,
-            ..
-        } = self
-        else {
-            return Ok(None);
-        };
-
-        // Try direct 0x4A query first; fall back to 0x05 trigger -> 13 0A 05 event.
-        if let Ok(data) = Self::dongle_read_raw(dev, DCMD_READ_BATTERY, 0, 2, last_battery, last_link)
-        {
-            return Ok(Some(parse_dongle_battery_bytes(data[0], data[1])));
+    pub(super) fn query_battery(&mut self) -> Result<Option<(u8, bool)>, String> {
+        match self {
+            Self::Wired(dev) => match Self::wired_read(dev, WCMD_READ_BATTERY, 0x02, 2) {
+                Ok(data) if data.len() >= 2 => {
+                    Ok(Some(parse_dongle_battery_bytes(data[0], data[1])))
+                }
+                _ => Ok(None),
+            },
+            Self::Dongle {
+                dev,
+                last_battery,
+                last_link,
+                ..
+            } => {
+                // Try direct 0x4A query first; fall back to 0x05 trigger -> 13 0A 05 event.
+                if let Ok(data) =
+                    Self::dongle_read_raw(dev, DCMD_READ_BATTERY, 0, 2, last_battery, last_link)
+                {
+                    return Ok(Some(parse_dongle_battery_bytes(data[0], data[1])));
+                }
+                if let Some(bat) = last_battery.take() {
+                    return Ok(Some(bat));
+                }
+                let _ = Self::dongle_query_single(dev, DCMD_PSD, 240, last_battery, last_link);
+                Ok(last_battery.take())
+            }
         }
-        if let Some(bat) = last_battery.take() {
-            return Ok(Some(bat));
-        }
-        let _ = Self::dongle_query_single(dev, DCMD_PSD, 240, last_battery, last_link);
-        Ok(last_battery.take())
     }
 
     pub(super) fn read_led_block(&mut self) -> Result<[u8; LED_BLOCK_LEN], String> {

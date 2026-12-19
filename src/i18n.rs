@@ -6,10 +6,12 @@
 //! (next to `settings.json`) are automatically discovered at startup and when
 //! calling [`reload`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 
@@ -38,10 +40,26 @@ struct LocaleStore {
     locales: HashMap<String, LocaleEntry>,
 }
 
-static STORE: OnceLock<RwLock<LocaleStore>> = OnceLock::new();
+static STORE: OnceLock<RwLock<Arc<LocaleStore>>> = OnceLock::new();
+static STORE_GEN: AtomicU64 = AtomicU64::new(1);
 
-fn store() -> &'static RwLock<LocaleStore> {
-    STORE.get_or_init(|| RwLock::new(LocaleStore::load(locales_dir().as_deref())))
+thread_local! {
+    static LOCAL_STORE: RefCell<(u64, Option<Arc<LocaleStore>>)> = const { RefCell::new((0, None)) };
+}
+
+fn store() -> &'static RwLock<Arc<LocaleStore>> {
+    STORE.get_or_init(|| RwLock::new(Arc::new(LocaleStore::load(locales_dir().as_deref()))))
+}
+
+fn with_store<R>(f: impl FnOnce(&LocaleStore) -> R) -> R {
+    let generation = STORE_GEN.load(Ordering::Acquire);
+    LOCAL_STORE.with_borrow_mut(|slot| {
+        if slot.0 != generation || slot.1.is_none() {
+            let arc = store().read().unwrap_or_else(|e| e.into_inner()).clone();
+            *slot = (generation, Some(arc));
+        }
+        f(slot.1.as_deref().unwrap())
+    })
 }
 
 /// Directory for user-supplied locale JSON files (`locales/` sibling of `settings.json`).
@@ -53,23 +71,22 @@ pub fn locales_dir() -> Option<PathBuf> {
 
 /// Reload built-in locales and re-scan [`locales_dir`] for additions or overrides.
 pub fn reload() {
-    let fresh = LocaleStore::load(locales_dir().as_deref());
+    let fresh = Arc::new(LocaleStore::load(locales_dir().as_deref()));
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
     *guard = fresh;
+    STORE_GEN.fetch_add(1, Ordering::Release);
 }
 
 /// Return all available locales sorted with `vi` first, `en` second, and any
 /// custom user locales alphabetically by code.
 pub fn available_locales() -> Vec<LocaleMeta> {
-    let guard = store().read().unwrap_or_else(|e| e.into_inner());
-    guard.available_locales()
+    with_store(|s| s.available_locales())
 }
 
 /// Translate `key` for `lang`, falling back to `"en"` if missing, and finally
 /// returning `key.to_string()` if undefined everywhere. Never panics.
 pub fn tr(lang: &str, key: &str) -> String {
-    let guard = store().read().unwrap_or_else(|e| e.into_inner());
-    guard.translate(lang, key)
+    with_store(|s| s.translate(lang, key))
 }
 
 /// Translate `key` for `lang` and substitute `{name}` placeholders from `args`.
@@ -162,6 +179,24 @@ impl LocaleStore {
     }
 
     fn translate(&self, lang: &str, key: &str) -> String {
+        // Zero-allocation fast path for already-normalized codes ("vi", "en", etc.).
+        if let Some(val) = self
+            .locales
+            .get(lang)
+            .and_then(|entry| entry.strings.get(key))
+        {
+            return val.clone();
+        }
+        if lang != FALLBACK_LANG
+            && self.locales.contains_key(lang)
+            && let Some(val) = self
+                .locales
+                .get(FALLBACK_LANG)
+                .and_then(|entry| entry.strings.get(key))
+        {
+            return val.clone();
+        }
+
         let normalized = normalize_code(lang);
 
         if let Some(val) = self

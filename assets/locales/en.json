@@ -528,5 +528,9 @@
   "kb.rk_live_preview_open": "Customize",
   "kb.aula_mode_retinue": "Retinue Scanning",
   "kb.aula_mode_waterfall": "Colorful Waterfall",
-  "kb.aula_mode_blossom": "Blossoming"
+  "kb.aula_mode_blossom": "Blossoming",
+  "kb.mchose_mode_flowing": "Flowing Water",
+  "kb.mchose_mode_tidal": "Tidal Rhythm",
+  "kb.mchose_mode_light_shadow": "Light & Shadow",
+  "kb.mchose_mode_flower_dance": "Flower Dance"
 }

@@ -9,8 +9,8 @@ use crate::app::{GearAppView, Snapshot, TestButton, display_name, stage_led};
 use crate::device::{ButtonSlot, DeviceState};
 use crate::mouse_visuals::{
     MouseMesh3D, PART_LEFT_CLICK, PART_RIGHT_CLICK, PART_SCROLL_WHEEL, PART_SIDE_BACK,
-    PART_SIDE_FORWARD, RenderedMouse3D, SIDE, THREE_QUARTER, TOP, color_variants, render_mouse_3d,
-    x1,
+    PART_SIDE_FORWARD, RenderedMouse3D, SIDE, THREE_QUARTER, TOP, color_variants,
+    render_mouse_3d_quality, x1,
 };
 use crate::ui::kit::{StudioStyle, choice_row, s_label, s_seg_item, swatch_dot, tr_pair};
 use crate::ui::state::{StudioTool, TourTarget};
@@ -26,6 +26,7 @@ struct Render3DKey {
     hovered: Option<u8>,
     pressed_mask: u8,
     size: u32,
+    high_quality: bool,
 }
 
 pub(crate) struct CachedRender3D {
@@ -34,12 +35,20 @@ pub(crate) struct CachedRender3D {
 }
 
 impl GearAppView {
+    /// Release the cached 3D GPU texture from the window's sprite atlas immediately.
+    pub(crate) fn release_cached_3d(&self, window: &mut Window) {
+        if let Some(old) = self.cached_3d.borrow_mut().take() {
+            let _ = window.drop_image(old.frame.image);
+        }
+    }
+
     /// Memoized 3D raster frame + interactive 360° orbit & per-pixel button pick viewport.
     /// In `Buttons` Remap mode, highlights the active `selected_part` directly on the 3D shell
     /// and allows clicking any part on the mesh to select its [`ButtonSlot`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn mouse_3d_viewport(
         &self,
+        window: &mut Window,
         id: &'static str,
         mesh: &Arc<MouseMesh3D>,
         top_swatch_hex: u32,
@@ -74,10 +83,11 @@ impl GearAppView {
             }
         }
 
-        // Keep a single crisp 480×480 raster target across all window sizes so
-        // resizing or maximizing the window never triggers a mid-frame CPU
-        // re-rasterization or Metal texture upload spike.
-        let render_px: u32 = 480;
+        // Use fast interactive 1× LOD at 320px while actively orbiting so 3D rotation stays
+        // silky-smooth at 60–120 FPS, then snap immediately to crisp 480px 2× SSAA on release.
+        let is_actively_orbiting = self.orbit_dragging.is_some() && self.orbit_drag_moved;
+        let high_quality = !is_actively_orbiting;
+        let render_px: u32 = if high_quality { 480 } else { 320 };
         let key = Render3DKey {
             mesh_ptr: Arc::as_ptr(mesh) as usize,
             yaw_bits: self.orbit_yaw.to_bits(),
@@ -86,12 +96,13 @@ impl GearAppView {
             hovered: hovered_part,
             pressed_mask,
             size: render_px,
+            high_quality,
         };
 
         let frame = {
             let mut slot = self.cached_3d.borrow_mut();
             if slot.as_ref().is_none_or(|c| c.key != key) {
-                let rendered = render_mouse_3d(
+                let rendered = render_mouse_3d_quality(
                     mesh,
                     self.orbit_yaw,
                     self.orbit_pitch,
@@ -99,11 +110,14 @@ impl GearAppView {
                     hovered_part,
                     pressed_mask,
                     render_px,
+                    high_quality,
                 );
-                *slot = Some(CachedRender3D {
+                if let Some(old) = slot.replace(CachedRender3D {
                     key,
                     frame: rendered,
-                });
+                }) {
+                    let _ = window.drop_image(old.frame.image);
+                }
             }
             slot.as_ref().unwrap().frame.clone()
         };
@@ -235,7 +249,7 @@ impl GearAppView {
 
     pub(crate) fn v2_mouse_stage(
         &self,
-        window: &Window,
+        window: &mut Window,
         snap: &Snapshot,
         dev: &DeviceState,
         style: StudioStyle<'_>,
@@ -286,6 +300,7 @@ impl GearAppView {
         let visual: AnyElement = if let Some(mesh) = mesh_3d {
             // Keep real interactive 3D mouse model; enable click-to-select button on the 3D body!
             self.mouse_3d_viewport(
+                window,
                 "v2-mouse-3d",
                 &mesh,
                 active_swatch_hex,
@@ -295,9 +310,10 @@ impl GearAppView {
                 cx,
             )
         } else {
+            self.release_cached_3d(window);
             let led = stage_led(dev);
             let led_lit = dev.online && dev.has_dpi_led && s.dpi_led_enabled;
-            let led_breathing = s.dpi_led_mode == 2;
+            let led_breathing = s.dpi_led_mode == 2 && window.is_window_active();
             let scale = if wide { 1.38 } else { 1.12 };
             div()
                 .flex()

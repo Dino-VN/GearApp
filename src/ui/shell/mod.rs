@@ -61,7 +61,25 @@ pub(crate) fn device_live_summary(dev: &DeviceState, lang: &str) -> String {
 
 impl GearAppView {
     pub(crate) fn studio_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.studio.toast = Some((msg.into(), Instant::now()));
+        let now = Instant::now();
+        self.studio.toast = Some((msg.into(), now));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2650))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .studio
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(2600))
+                {
+                    this.studio.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -204,17 +222,34 @@ impl GearAppView {
                     }
                 }
             }
-            // Request live frames while lighting preview is shown
+            // Drive animated keyboard RGB previews at a smooth 30 FPS (instead of 120 FPS
+            // full-tree relayouts), and never animate static, per-key, off, occluded, or
+            // modal-covered states.
             if let Some(kb) = &dev.keyboard
                 && self.studio.tool == StudioTool::Light
                 && kb.rgb.mode != 0
+                && kb.rgb.mode != kb.static_rgb_mode()
+                && !kb.is_per_key_rgb_active()
                 && kb.rgb.brightness > 0
                 && !motion_disabled()
                 && matches!(self.studio.dialog, StudioDialog::None)
+                && window.is_window_active()
+                && !self.studio.rgb_timer_pending
             {
-                window.request_animation_frame();
+                self.studio.rgb_timer_pending = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(33))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.studio.rgb_timer_pending = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         } else {
+            self.release_cached_3d(window);
             self.stop_switch_lab_live(cx);
             self.studio.tool_synced_device = None;
         }
@@ -300,7 +335,7 @@ impl GearAppView {
 
     fn v2_workspace(
         &self,
-        window: &Window,
+        window: &mut Window,
         snap: &Snapshot,
         dev: &DeviceState,
         style: StudioStyle<'_>,
@@ -491,7 +526,7 @@ impl GearAppView {
 
     fn v2_center_stage(
         &self,
-        window: &Window,
+        window: &mut Window,
         snap: &Snapshot,
         dev: &DeviceState,
         side_width: f32,
@@ -501,6 +536,7 @@ impl GearAppView {
         let StudioStyle { p, lang, wide } = style;
         let stage_width = f32::from(window.viewport_size().width) - side_width;
         let content: AnyElement = if let Some(kb) = &dev.keyboard {
+            self.release_cached_3d(window);
             self.v2_keyboard_stage(window, dev, kb, stage_width, style, cx)
         } else {
             self.v2_mouse_stage(window, snap, dev, style, cx)

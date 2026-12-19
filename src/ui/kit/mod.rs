@@ -14,7 +14,7 @@ pub mod roller;
 pub mod section;
 pub mod slider;
 
-pub use backdrop::studio_stage_backdrop;
+pub use backdrop::{clear_backdrop_caches, studio_stage_backdrop};
 pub use controls::{
     Choice, choice_row, compact_segment, compact_track, icon_button, s_btn, s_btn_danger,
     s_btn_primary, s_chip, s_help_btn, s_icon_btn, s_notice, s_option, s_scrollbar, s_seg_item,

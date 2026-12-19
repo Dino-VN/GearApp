@@ -16,10 +16,11 @@ use crate::updater::UpdateStatus;
 
 use super::core::GearCore;
 
+#[derive(Clone)]
 pub struct Snapshot {
-    pub(crate) devices: Vec<DeviceState>,
+    pub(crate) devices: Arc<[Arc<DeviceState>]>,
     pub(crate) blocked: Vec<BlockedDevice>,
-    pub(crate) selected: Option<DeviceState>,
+    pub(crate) selected: Option<Arc<DeviceState>>,
     pub(crate) mouse_images: HashMap<String, Arc<gpui::RenderImage>>,
     pub(crate) mouse_models: HashMap<String, Arc<MouseMesh3D>>,
     pub(crate) has_real: bool,
@@ -35,31 +36,46 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn capture(core: &GearCore) -> Self {
-        let active = core.active_devices();
-        let mut mouse_images = HashMap::with_capacity(active.len());
-        let mut mouse_models = HashMap::with_capacity(active.len());
-        for dev in active {
+        let devices = core.active_devices_arc();
+        let selected = if devices.is_empty() {
+            None
+        } else {
+            core.selected_device_id
+                .as_ref()
+                .and_then(|id| devices.iter().find(|d| &d.id == id))
+                .or_else(|| devices.first())
+                .cloned()
+        };
+
+        let mut mouse_images = HashMap::new();
+        let mut mouse_models = HashMap::new();
+        for dev in devices.iter() {
+            if dev.is_keyboard() {
+                continue;
+            }
+            let disp = display_name(dev);
             let col = core.settings.mouse_colors.get(&dev.id).map(String::as_str);
-            if let Some(img) = core
-                .image_cache
-                .get(&display_name(dev), col)
-                .or_else(|| core.image_cache.get(&dev.name, col))
-            {
+            if let Some(img) = core.image_cache.get(&disp, col).or_else(|| {
+                (disp != dev.name)
+                    .then(|| core.image_cache.get(&dev.name, col))
+                    .flatten()
+            }) {
                 mouse_images.insert(dev.id.clone(), img);
             }
             if core.settings.show_3d_models
-                && let Some(mesh) = core
-                    .model_cache
-                    .get(&display_name(dev))
-                    .or_else(|| core.model_cache.get(&dev.name))
+                && let Some(mesh) = core.model_cache.get(&disp).or_else(|| {
+                    (disp != dev.name)
+                        .then(|| core.model_cache.get(&dev.name))
+                        .flatten()
+                })
             {
                 mouse_models.insert(dev.id.clone(), mesh);
             }
         }
         Self {
-            devices: active.to_vec(),
+            devices,
             blocked: core.blocked_devices.clone(),
-            selected: core.selected_device().cloned(),
+            selected,
             mouse_images,
             mouse_models,
             has_real: !core.real_devices.is_empty(),

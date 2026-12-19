@@ -75,7 +75,7 @@ impl GearAppView {
         if in_settings {
             let back_name = snap
                 .selected
-                .as_ref()
+                .as_deref()
                 .map(display_name)
                 .unwrap_or_else(|| tr_pair(lang, "Thiết bị", "Devices").to_string());
             return bar

@@ -38,6 +38,7 @@ pub enum WriteKey {
     KbPerKeyRgb(String),
     KbRkSleep(String),
     KbAulaExtras(String),
+    KbLowLatency(String),
     KbOptions(String),
     KbKeyBinding(String, u8),
     KbFnKeyBinding(String, u8),
@@ -75,6 +76,7 @@ impl WriteKey {
             | Self::KbPerKeyRgb(id)
             | Self::KbRkSleep(id)
             | Self::KbAulaExtras(id)
+            | Self::KbLowLatency(id)
             | Self::KbOptions(id)
             | Self::KbKeyBinding(id, _)
             | Self::KbFnKeyBinding(id, _)
@@ -170,6 +172,9 @@ pub fn write_key_for(cmd: &DeviceCommand) -> Option<WriteKey> {
         }
         DeviceCommand::KbSetAulaExtras { device_id, .. } => {
             Some(WriteKey::KbAulaExtras(device_id.clone()))
+        }
+        DeviceCommand::KbSetLowLatency { device_id, .. } => {
+            Some(WriteKey::KbLowLatency(device_id.clone()))
         }
         DeviceCommand::KbSetOptions { device_id, .. } => {
             Some(WriteKey::KbOptions(device_id.clone()))
@@ -477,7 +482,12 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
                 }
                 kb.rgb.mode = kb.per_key_rgb_mode().unwrap_or(14);
                 if kb.rgb.brightness == 0 {
-                    kb.rgb.brightness = if kb.proto == KeyboardProtocol::AulaF75 {
+                    kb.rgb.brightness = if matches!(
+                        kb.proto,
+                        KeyboardProtocol::AulaF75
+                            | KeyboardProtocol::AulaF99
+                            | KeyboardProtocol::MchoseG75Pro
+                    ) {
                         kb.max_brightness
                     } else {
                         kb.max_brightness.clamp(1, 4)
@@ -503,8 +513,17 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
             {
-                kb.aula_knob_mode = Some((*knob_mode).min(1));
+                if kb.proto == KeyboardProtocol::AulaF75 || kb.aula_knob_mode.is_some() {
+                    kb.aula_knob_mode = Some((*knob_mode).min(1));
+                }
                 kb.aula_side_bar_mode = Some((*side_bar_mode).min(3));
+            }
+        }
+        DeviceCommand::KbSetLowLatency { device_id, enabled } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.mchose_low_latency = Some(*enabled);
             }
         }
         DeviceCommand::KbSetOptions {
@@ -518,7 +537,11 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
             {
-                kb.win_key_lock = *win_lock;
+                kb.win_key_lock = if kb.proto == KeyboardProtocol::MchoseG75Pro && *mac_mode {
+                    false
+                } else {
+                    *win_lock
+                };
                 kb.mac_mode = *mac_mode;
                 kb.wasd_arrow_swap = *wasd_swap;
                 kb.anti_mistouch = *anti_mistouch;
@@ -917,9 +940,19 @@ pub fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> 
             .find(|d| &d.id == device_id)
             .and_then(|d| d.keyboard.as_ref())
             .is_some_and(|kb| {
-                kb.aula_knob_mode == Some((*knob_mode).min(1))
-                    && kb.aula_side_bar_mode == Some((*side_bar_mode).min(3))
+                let knob_ok = if kb.proto == KeyboardProtocol::AulaF75 || kb.aula_knob_mode.is_some()
+                {
+                    kb.aula_knob_mode == Some((*knob_mode).min(1))
+                } else {
+                    true
+                };
+                knob_ok && kb.aula_side_bar_mode == Some((*side_bar_mode).min(3))
             }),
+        DeviceCommand::KbSetLowLatency { device_id, enabled } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.mchose_low_latency == Some(*enabled)),
         DeviceCommand::KbSetOptions {
             device_id,
             win_lock,
@@ -932,7 +965,12 @@ pub fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> 
             .find(|d| &d.id == device_id)
             .and_then(|d| d.keyboard.as_ref())
             .is_some_and(|kb| {
-                kb.win_key_lock == *win_lock
+                let want_wl = if kb.proto == KeyboardProtocol::MchoseG75Pro && *mac_mode {
+                    false
+                } else {
+                    *win_lock
+                };
+                kb.win_key_lock == want_wl
                     && kb.mac_mode == *mac_mode
                     && kb.wasd_arrow_swap == *wasd_swap
                     && kb.anti_mistouch == *anti_mistouch
@@ -1164,6 +1202,10 @@ impl WriteQueue {
                 }
             }
         }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// Pop all debounced writes whose timer has elapsed and arm their anti-snapback shield.

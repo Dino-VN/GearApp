@@ -21,12 +21,21 @@ pub struct HidHotplugWatcher {
 }
 
 impl HidHotplugWatcher {
+    #[allow(dead_code)]
     pub fn start() -> Self {
+        Self::start_inner(None)
+    }
+
+    pub fn start_with_wake(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::start_inner(Some(Arc::new(wake)))
+    }
+
+    fn start_inner(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let changed = Arc::new(AtomicBool::new(false));
 
         #[cfg(target_os = "macos")]
         {
-            match macos::start(changed.clone()) {
+            match macos::start(changed.clone(), wake) {
                 Some(guard) => Self {
                     changed,
                     event_driven: true,
@@ -42,7 +51,7 @@ impl HidHotplugWatcher {
 
         #[cfg(windows)]
         {
-            match windows_impl::start(changed.clone()) {
+            match windows_impl::start(changed.clone(), wake) {
                 Some(guard) => Self {
                     changed,
                     event_driven: true,
@@ -58,6 +67,7 @@ impl HidHotplugWatcher {
 
         #[cfg(not(any(target_os = "macos", windows)))]
         {
+            let _ = wake;
             Self {
                 changed,
                 event_driven: false,
@@ -120,6 +130,7 @@ mod macos {
     struct CallbackCtx {
         changed: Arc<AtomicBool>,
         armed: AtomicBool,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
     }
 
     fn drain_iterator(iter: u32) -> usize {
@@ -145,6 +156,9 @@ mod macos {
         let ctx = unsafe { &*(refcon as *const CallbackCtx) };
         if ctx.armed.load(Ordering::Acquire) {
             ctx.changed.store(true, Ordering::Release);
+            if let Some(wake) = &ctx.wake {
+                wake();
+            }
         }
     }
 
@@ -188,7 +202,10 @@ mod macos {
         }
     }
 
-    pub fn start(changed: Arc<AtomicBool>) -> Option<MacOsHotplugGuard> {
+    pub fn start(
+        changed: Arc<AtomicBool>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<MacOsHotplugGuard> {
         let (tx, rx) = mpsc::channel::<Result<SendPtr, ()>>();
         let stopped = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
@@ -216,6 +233,7 @@ mod macos {
                 let ctx = Box::new(CallbackCtx {
                     changed,
                     armed: AtomicBool::new(false),
+                    wake,
                 });
                 let ctx_ptr = Box::into_raw(ctx) as *mut c_void;
 
@@ -367,6 +385,11 @@ mod windows_impl {
         fn CM_Unregister_Notification(notify_context: *mut c_void) -> u32;
     }
 
+    struct WindowsCallbackCtx {
+        changed: Arc<AtomicBool>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    }
+
     unsafe extern "system" fn on_cm_hid_notify(
         _h_notify: *mut c_void,
         context: *const c_void,
@@ -380,15 +403,18 @@ mod windows_impl {
                 CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL | CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL
             )
         {
-            let changed = unsafe { &*(context as *const AtomicBool) };
-            changed.store(true, Ordering::Release);
+            let ctx = unsafe { &*(context as *const WindowsCallbackCtx) };
+            ctx.changed.store(true, Ordering::Release);
+            if let Some(wake) = &ctx.wake {
+                wake();
+            }
         }
         0 // ERROR_SUCCESS
     }
 
     pub struct WindowsHotplugGuard {
         handle: *mut c_void,
-        ctx_ptr: *const AtomicBool,
+        ctx_ptr: *const WindowsCallbackCtx,
     }
 
     unsafe impl Send for WindowsHotplugGuard {}
@@ -410,7 +436,10 @@ mod windows_impl {
         }
     }
 
-    pub fn start(changed: Arc<AtomicBool>) -> Option<WindowsHotplugGuard> {
+    pub fn start(
+        changed: Arc<AtomicBool>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<WindowsHotplugGuard> {
         let mut filter = CmNotifyFilter {
             cb_size: size_of::<CmNotifyFilter>() as u32,
             flags: 0,
@@ -426,7 +455,7 @@ mod windows_impl {
             );
         }
 
-        let ctx_ptr = Arc::into_raw(changed);
+        let ctx_ptr = Arc::into_raw(Arc::new(WindowsCallbackCtx { changed, wake }));
         let mut handle: *mut c_void = ptr::null_mut();
         let rc = unsafe {
             CM_Register_Notification(

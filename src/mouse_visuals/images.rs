@@ -394,7 +394,7 @@ fn process_webp_to_clean_png(webp_bytes: &[u8]) -> Option<Vec<u8>> {
     let final_rgba = if h > TARGET_MAX_H {
         let new_h = TARGET_MAX_H;
         let new_w = ((w as f64 * new_h as f64 / h as f64).round() as u32).max(1);
-        resize_premultiplied(&rgba, new_w, new_h)
+        resize_premultiplied(rgba, new_w, new_h)
     } else {
         rgba
     };
@@ -522,10 +522,9 @@ fn defringe_and_bleed_edges(img: &mut RgbaImage) {
     }
 }
 
-/// Downscale in premultiplied alpha space so transparent pixels never bleed
-/// color into opaque borders, then un-premultiply cleanly.
-fn resize_premultiplied(src: &RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
-    let mut premul = src.clone();
+/// Downscale in premultiplied alpha space in-place (avoiding a full extra image clone)
+/// so transparent pixels never bleed color into opaque borders, then un-premultiply cleanly.
+fn resize_premultiplied(mut premul: RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
     for p in premul.pixels_mut() {
         let a = p[3] as f32 / 255.0;
         p[0] = (p[0] as f32 * a).round().clamp(0.0, 255.0) as u8;
@@ -549,7 +548,10 @@ fn resize_premultiplied(src: &RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
     resized
 }
 
-fn download_and_cache(key: &str, url: &str) -> Option<Arc<RenderImage>> {
+fn load_or_download_and_cache(key: &str, url: &str) -> Option<Arc<RenderImage>> {
+    if let Some(img) = read_cached_png(key) {
+        return Some(img);
+    }
     let raw_webp = fetch_bytes(
         url,
         Some("image/webp,image/*,*/*;q=0.8"),
@@ -567,9 +569,12 @@ fn download_and_cache(key: &str, url: &str) -> Option<Arc<RenderImage>> {
 
 const RETRY_COOLDOWN: Duration = Duration::from_secs(12);
 const MAX_RETRIES: u8 = 4;
+const MAX_CACHED_IMAGES: usize = 6;
 
 pub struct MouseImageCache {
-    loaded: HashMap<String, Arc<RenderImage>>,
+    loaded: HashMap<String, (Arc<RenderImage>, u64)>,
+    access_seq: u64,
+    evicted: Vec<Arc<RenderImage>>,
     in_flight: HashSet<String>,
     retry_after: HashMap<String, (Instant, u8)>,
     tx: Sender<(String, Option<Arc<RenderImage>>)>,
@@ -581,6 +586,8 @@ impl MouseImageCache {
         let (tx, rx) = mpsc::channel();
         Self {
             loaded: HashMap::new(),
+            access_seq: 0,
+            evicted: Vec::new(),
             in_flight: HashSet::new(),
             retry_after: HashMap::new(),
             tx,
@@ -593,23 +600,64 @@ impl MouseImageCache {
         self.retry_after.clear();
     }
 
+    /// Evict all decoded 2D images when closing the last window to tray.
+    pub fn clear_for_tray(&mut self) {
+        self.loaded.clear();
+        self.evicted.clear();
+    }
+
+    /// Drain evicted GPU images so the active window can call `window.drop_image`.
+    pub fn drain_evicted(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.evicted)
+    }
+
+    pub fn has_evicted(&self) -> bool {
+        !self.evicted.is_empty()
+    }
+
+    pub fn has_in_flight(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
+    fn insert_lru(&mut self, key: String, img: Arc<RenderImage>) {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let seq = self.access_seq;
+        if let Some((old, _)) = self.loaded.insert(key, (img, seq)) {
+            self.evicted.push(old);
+        }
+        while self.loaded.len() > MAX_CACHED_IMAGES {
+            if let Some(oldest) = self
+                .loaded
+                .iter()
+                .min_by_key(|(_, (_, s))| *s)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some((old, _)) = self.loaded.remove(&oldest) {
+                    self.evicted.push(old);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
     /// Ensure the product render for `(model_name, preferred_color)` is loaded
-    /// from memory, v2 disk cache, or queued for a one-time background download.
+    /// from memory, or queued for background disk-cache decode / download.
     pub fn ensure(&mut self, model_name: &str, preferred_color: Option<&str>) {
         let Some((key, variant)) = resolve_variant(model_name, preferred_color) else {
             return;
         };
-        if self.loaded.contains_key(&key) || self.in_flight.contains(&key) {
+        if let Some((_, seq)) = self.loaded.get_mut(&key) {
+            self.access_seq = self.access_seq.wrapping_add(1);
+            *seq = self.access_seq;
+            return;
+        }
+        if self.in_flight.contains(&key) {
             return;
         }
         if let Some(&(until, attempts)) = self.retry_after.get(&key)
             && (attempts >= MAX_RETRIES || Instant::now() < until)
         {
-            return;
-        }
-        if let Some(img) = read_cached_png(&key) {
-            self.retry_after.remove(&key);
-            self.loaded.insert(key, img);
             return;
         }
 
@@ -619,7 +667,7 @@ impl MouseImageCache {
         std::thread::Builder::new()
             .name(format!("gearapp-img-{key}"))
             .spawn(move || {
-                let res = download_and_cache(&key, &url_owned);
+                let res = load_or_download_and_cache(&key, &url_owned);
                 let _ = tx.send((key, res));
             })
             .ok();
@@ -632,7 +680,7 @@ impl MouseImageCache {
             self.in_flight.remove(&key);
             if let Some(img) = res {
                 self.retry_after.remove(&key);
-                self.loaded.insert(key, img);
+                self.insert_lru(key, img);
                 changed = true;
             } else {
                 let attempts = self
@@ -658,7 +706,7 @@ impl MouseImageCache {
     /// Look up the already-cached pre-decoded `Arc<RenderImage>` for `(model_name, preferred_color)`.
     pub fn get(&self, model_name: &str, preferred_color: Option<&str>) -> Option<Arc<RenderImage>> {
         let (key, _) = resolve_variant(model_name, preferred_color)?;
-        self.loaded.get(&key).cloned()
+        self.loaded.get(&key).map(|(img, _)| img.clone())
     }
 }
 

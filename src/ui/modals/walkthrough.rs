@@ -25,8 +25,8 @@ impl GearAppView {
                 Connect,
                 tr("Kết nối thiết bị", "Connect your device"),
                 tr(
-                    "Cắm chuột hoặc bàn phím rồi bấm Quét lại. Bạn cũng có thể chọn Xem thử Demo để khám phá bảy thiết bị mẫu.",
-                    "Connect a mouse or keyboard and rescan, or try Demo to explore seven sample devices.",
+                    "Cắm chuột hoặc bàn phím rồi bấm Quét lại. Bạn cũng có thể chọn Xem thử Demo để khám phá các thiết bị mẫu.",
+                    "Connect a mouse or keyboard and rescan, or try Demo to explore sample devices.",
                 ),
                 0,
                 1,

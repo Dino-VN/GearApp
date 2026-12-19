@@ -9,13 +9,15 @@
 //! branches or protocol string checks.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use hidapi::HidApi;
 
-use crate::device::{ButtonSlot, DeviceCommand, DeviceState};
+use crate::device::{ButtonSlot, DeviceCategory, DeviceCommand, DeviceState};
 use crate::providers::hotplug::HidHotplugWatcher;
 use crate::providers::{
     BlockedDevice, DeviceDriver, HardwareEvent, discover_all_devices,
@@ -50,26 +52,53 @@ pub enum HidEvent {
     },
 }
 
+enum WorkerMsg {
+    Command(DeviceCommand),
+    Hotplug,
+    Shutdown,
+}
+
+type LatestTravelSlot = Arc<Mutex<Option<(String, f32)>>>;
+
 pub struct HidWorker {
-    cmd_tx: Sender<DeviceCommand>,
+    cmd_tx: Sender<WorkerMsg>,
     evt_rx: Receiver<HidEvent>,
+    latest_travel: LatestTravelSlot,
+    tray_mode: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl HidWorker {
     pub fn start() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (evt_tx, evt_rx) = mpsc::channel();
+        let latest_travel: LatestTravelSlot = Arc::new(Mutex::new(None));
+        let tray_mode = Arc::new(AtomicBool::new(false));
 
-        thread::Builder::new()
+        let wake_tx = cmd_tx.clone();
+        let travel_bg = latest_travel.clone();
+        let tray_bg = tray_mode.clone();
+
+        let handle = thread::Builder::new()
             .name("atk-hid-worker".into())
-            .spawn(move || run_worker(cmd_rx, evt_tx))
+            .spawn(move || run_worker(cmd_rx, wake_tx, evt_tx, travel_bg, tray_bg))
             .expect("failed to spawn HID worker thread");
 
-        Self { cmd_tx, evt_rx }
+        Self {
+            cmd_tx,
+            evt_rx,
+            latest_travel,
+            tray_mode,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn set_tray_mode(&self, tray: bool) {
+        self.tray_mode.store(tray, Ordering::Relaxed);
     }
 
     pub fn send(&self, cmd: DeviceCommand) {
-        let _ = self.cmd_tx.send(cmd);
+        let _ = self.cmd_tx.send(WorkerMsg::Command(cmd));
     }
 
     pub fn drain_events(&self) -> Vec<HidEvent> {
@@ -77,7 +106,28 @@ impl HidWorker {
         while let Ok(ev) = self.evt_rx.try_recv() {
             out.push(ev);
         }
+        if let Ok(mut slot) = self.latest_travel.lock()
+            && let Some((device_id, depth_mm)) = slot.take()
+        {
+            out.push(HidEvent::KeyTravel {
+                device_id,
+                depth_mm,
+            });
+        }
         out
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.cmd_tx.send(WorkerMsg::Shutdown);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for HidWorker {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -106,6 +156,7 @@ enum CoalesceKey {
     KbPerKeyRgb(String),
     KbRkSleep(String),
     KbAulaExtras(String),
+    KbLowLatency(String),
     KbOptions(String),
     KbKeyBinding(String, u8),
     KbFnKeyBinding(String, u8),
@@ -195,6 +246,9 @@ fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
         }
         DeviceCommand::KbSetAulaExtras { device_id, .. } => {
             Some(CoalesceKey::KbAulaExtras(device_id.clone()))
+        }
+        DeviceCommand::KbSetLowLatency { device_id, .. } => {
+            Some(CoalesceKey::KbLowLatency(device_id.clone()))
         }
         DeviceCommand::KbSetOptions { device_id, .. } => {
             Some(CoalesceKey::KbOptions(device_id.clone()))
@@ -305,13 +359,58 @@ fn coalesce_commands(raw: Vec<DeviceCommand>) -> Vec<DeviceCommand> {
     out
 }
 
+struct DriverEntry {
+    driver: Box<dyn DeviceDriver>,
+    next_status_poll: Instant,
+    offline_backoff_secs: u64,
+}
+
+impl DriverEntry {
+    fn new(driver: Box<dyn DeviceDriver>, now: Instant, tray: bool) -> Self {
+        let online = driver.state().online;
+        let next_status_poll = now + status_poll_delay(&*driver, online, 2, tray);
+        Self {
+            driver,
+            next_status_poll,
+            offline_backoff_secs: 2,
+        }
+    }
+
+    fn wants_fast_event_poll(&self) -> bool {
+        if self.driver.has_active_travel_stream() {
+            return true;
+        }
+        let st = self.driver.state();
+        st.category == DeviceCategory::Mouse || !st.connection.is_wired()
+    }
+}
+
+fn status_poll_delay(
+    driver: &dyn DeviceDriver,
+    online: bool,
+    offline_backoff_secs: u64,
+    tray: bool,
+) -> Duration {
+    if !driver.supports_passive_open_sync() {
+        return Duration::from_secs(60);
+    }
+    if !online {
+        let cap = if tray { 30 } else { 15 };
+        Duration::from_secs(offline_backoff_secs.clamp(2, cap))
+    } else if tray {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(6)
+    }
+}
+
 fn emit_snapshot(
-    drivers: &[Box<dyn DeviceDriver>],
+    entries: &[DriverEntry],
     blocked: &[BlockedDevice],
     evt_tx: &Sender<HidEvent>,
     scanning: bool,
 ) {
-    let devices = drivers.iter().map(|d| d.state().clone()).collect();
+    let devices = entries.iter().map(|e| e.driver.state().clone()).collect();
     let _ = evt_tx.send(HidEvent::DevicesUpdated {
         devices,
         blocked: blocked.to_vec(),
@@ -319,7 +418,13 @@ fn emit_snapshot(
     });
 }
 
-fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
+fn run_worker(
+    cmd_rx: Receiver<WorkerMsg>,
+    wake_tx: Sender<WorkerMsg>,
+    evt_tx: Sender<HidEvent>,
+    latest_travel: LatestTravelSlot,
+    tray_mode: Arc<AtomicBool>,
+) {
     let mut api = match HidApi::new() {
         Ok(api) => api,
         Err(err) => {
@@ -342,27 +447,48 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         scanning: true,
     });
 
-    let hotplug = HidHotplugWatcher::start();
+    let hotplug = HidHotplugWatcher::start_with_wake(move || {
+        let _ = wake_tx.send(WorkerMsg::Hotplug);
+    });
     let mut last_topology = supported_hid_topology_signature(&api);
     let initial = discover_all_devices(&api);
-    let mut drivers = initial.drivers;
+    let now = Instant::now();
+    let tray = tray_mode.load(Ordering::Relaxed);
+    let mut entries: Vec<DriverEntry> = initial
+        .drivers
+        .into_iter()
+        .map(|d| DriverEntry::new(d, now, tray))
+        .collect();
     let mut blocked = initial.blocked;
-    emit_snapshot(&drivers, &blocked, &evt_tx, false);
+    emit_snapshot(&entries, &blocked, &evt_tx, false);
 
-    let mut last_battery_poll = Instant::now();
     let mut last_topology_check = Instant::now();
     let mut last_rescan = Instant::now();
+    let mut next_event_poll = Instant::now();
+    let mut carried_msg: Option<WorkerMsg> = None;
 
-    loop {
+    'worker: loop {
         let mut needs_rescan = false;
         let mut manual_rescan = false;
         let mut snapshot_dirty = false;
         let mut pending_write_error: Option<String> = None;
+        let mut hotplug_woke = false;
 
         // 1. Drain & coalesce UI commands so rapid inputs only write final state.
         let mut raw_cmds = Vec::new();
-        while let Ok(cmd) = cmd_rx.try_recv() {
-            raw_cmds.push(cmd);
+        if let Some(msg) = carried_msg.take() {
+            match msg {
+                WorkerMsg::Command(cmd) => raw_cmds.push(cmd),
+                WorkerMsg::Hotplug => hotplug_woke = true,
+                WorkerMsg::Shutdown => break 'worker,
+            }
+        }
+        while let Ok(msg) = cmd_rx.try_recv() {
+            match msg {
+                WorkerMsg::Command(cmd) => raw_cmds.push(cmd),
+                WorkerMsg::Hotplug => hotplug_woke = true,
+                WorkerMsg::Shutdown => break 'worker,
+            }
         }
         for cmd in coalesce_commands(raw_cmds) {
             match cmd {
@@ -371,12 +497,22 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                     needs_rescan = true;
                 }
                 DeviceCommand::RefreshDevice { device_id } => {
-                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
-                        match drv.refresh_full() {
+                    if let Some(entry) = entries.iter_mut().find(|e| e.driver.id() == device_id) {
+                        match entry.driver.refresh_full() {
                             Ok(()) => {
                                 snapshot_dirty = true;
+                                let now = Instant::now();
+                                let tray = tray_mode.load(Ordering::Relaxed);
+                                entry.offline_backoff_secs = 2;
+                                entry.next_status_poll = now
+                                    + status_poll_delay(
+                                        &*entry.driver,
+                                        entry.driver.state().online,
+                                        entry.offline_backoff_secs,
+                                        tray,
+                                    );
                                 let _ = evt_tx.send(HidEvent::StatusNotice {
-                                    text: format!("Synced {}", drv.state().name),
+                                    text: format!("Synced {}", entry.driver.state().name),
                                     is_error: false,
                                 });
                             }
@@ -388,8 +524,11 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                     }
                 }
                 DeviceCommand::SyncDeviceOnOpen { device_id } => {
-                    // Check if USB topology changed right before opening; if so, full rescan.
-                    if api.refresh_devices().is_ok() {
+                    // Only re-enumerate OS HID devices when hotplug is not event-driven or
+                    // an OS hotplug event actually fired.
+                    if (!hotplug.is_event_driven() || hotplug_woke)
+                        && api.refresh_devices().is_ok()
+                    {
                         let sig = supported_hid_topology_signature(&api);
                         if sig != last_topology {
                             last_topology = sig;
@@ -397,14 +536,26 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                             continue;
                         }
                     }
-                    if let Some(drv) = drivers.iter_mut().find(|d| d.id() == device_id) {
-                        if !drv.supports_passive_open_sync() {
+                    if let Some(entry) = entries.iter_mut().find(|e| e.driver.id() == device_id) {
+                        if !entry.driver.supports_passive_open_sync() {
                             continue;
                         }
-                        match drv.refresh_full() {
+                        let prev = entry.driver.state().clone();
+                        match entry.driver.refresh_full() {
                             Ok(()) => {
-                                snapshot_dirty = true;
-                                last_battery_poll = Instant::now();
+                                if prev != *entry.driver.state() {
+                                    snapshot_dirty = true;
+                                }
+                                let now = Instant::now();
+                                let tray = tray_mode.load(Ordering::Relaxed);
+                                entry.offline_backoff_secs = 2;
+                                entry.next_status_poll = now
+                                    + status_poll_delay(
+                                        &*entry.driver,
+                                        entry.driver.state().online,
+                                        entry.offline_backoff_secs,
+                                        tray,
+                                    );
                             }
                             Err(_) => {
                                 needs_rescan = true;
@@ -421,16 +572,16 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
                         _ => None,
                     };
                     if let Some(dev_id) = target_id
-                        && let Some(drv) = drivers.iter_mut().find(|d| d.id() == dev_id)
+                        && let Some(entry) = entries.iter_mut().find(|e| e.driver.id() == dev_id)
                     {
-                        match drv.apply_command(other) {
+                        match entry.driver.apply_command(other) {
                             Ok(outcome) => {
                                 if outcome.state_changed {
                                     snapshot_dirty = true;
                                 }
                                 if let Some((stage_index, dpi)) = outcome.dpi_changed {
                                     let _ = evt_tx.send(HidEvent::DpiChanged {
-                                        device_name: drv.state().name.clone(),
+                                        device_name: entry.driver.state().name.clone(),
                                         stage_index,
                                         dpi,
                                         from_mouse_button: false,
@@ -471,78 +622,123 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         }
 
         // 2. Listen for unsolicited hardware reports (physical buttons + live HE key travel).
-        let streaming = drivers.iter().any(|d| d.has_active_travel_stream());
-        for drv in &mut drivers {
-            let poll_ms = if streaming {
-                if drv.has_active_travel_stream() { 6 } else { 0 }
-            } else {
-                25
-            };
-            for ev in drv.poll_events(poll_ms) {
-                match ev {
-                    HardwareEvent::Dpi {
-                        device_name,
-                        stage_index,
-                        dpi,
-                    } => {
-                        snapshot_dirty = true;
-                        let _ = evt_tx.send(HidEvent::DpiChanged {
+        let now = Instant::now();
+        let tray = tray_mode.load(Ordering::Relaxed);
+        let streaming = entries.iter().any(|e| e.driver.has_active_travel_stream());
+        let any_fast_events = entries.iter().any(DriverEntry::wants_fast_event_poll);
+        if streaming || (any_fast_events && now >= next_event_poll) {
+            if !streaming {
+                let cadence = if tray {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_millis(100)
+                };
+                next_event_poll = now + cadence;
+            }
+            for entry in &mut entries {
+                if !streaming && !entry.wants_fast_event_poll() {
+                    continue;
+                }
+                // Only block briefly on the actively streaming Hall Effect sensor; all passive
+                // devices drain buffered kernel HID reports non-blocking (`timeout_ms = 0`).
+                let poll_ms = if streaming && entry.driver.has_active_travel_stream() {
+                    6
+                } else {
+                    0
+                };
+                let prev = if entry.driver.state().category == DeviceCategory::Keyboard
+                    && !entry.driver.state().connection.is_wired()
+                    && !entry.driver.has_active_travel_stream()
+                {
+                    Some(entry.driver.state().clone())
+                } else {
+                    None
+                };
+                for ev in entry.driver.poll_events(poll_ms) {
+                    match ev {
+                        HardwareEvent::Dpi {
                             device_name,
                             stage_index,
                             dpi,
-                            from_mouse_button: true,
-                        });
-                    }
-                    HardwareEvent::PollingRate { hz } => {
-                        snapshot_dirty = true;
-                        let _ = evt_tx.send(HidEvent::StatusNotice {
-                            text: format!("Polling rate changed on mouse: {hz} Hz"),
-                            is_error: false,
-                        });
-                    }
-                    HardwareEvent::Profile { profile } => {
-                        snapshot_dirty = true;
-                        let _ = evt_tx.send(HidEvent::StatusNotice {
-                            text: format!("Profile switched on mouse: Profile {}", profile + 1),
-                            is_error: false,
-                        });
-                    }
-                    HardwareEvent::KeyTravel {
-                        device_id,
-                        depth_mm,
-                    } => {
-                        let _ = evt_tx.send(HidEvent::KeyTravel {
+                        } => {
+                            snapshot_dirty = true;
+                            let _ = evt_tx.send(HidEvent::DpiChanged {
+                                device_name,
+                                stage_index,
+                                dpi,
+                                from_mouse_button: true,
+                            });
+                        }
+                        HardwareEvent::PollingRate { hz } => {
+                            snapshot_dirty = true;
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("Polling rate changed on mouse: {hz} Hz"),
+                                is_error: false,
+                            });
+                        }
+                        HardwareEvent::Profile { profile } => {
+                            snapshot_dirty = true;
+                            let _ = evt_tx.send(HidEvent::StatusNotice {
+                                text: format!("Profile switched on mouse: Profile {}", profile + 1),
+                                is_error: false,
+                            });
+                        }
+                        HardwareEvent::KeyTravel {
                             device_id,
                             depth_mm,
-                        });
+                        } => {
+                            if let Ok(mut slot) = latest_travel.lock() {
+                                *slot = Some((device_id, depth_mm));
+                            }
+                        }
                     }
+                }
+                if let Some(prev_state) = prev
+                    && prev_state != *entry.driver.state()
+                {
+                    snapshot_dirty = true;
                 }
             }
         }
 
-        // 3. Periodic battery & online status poll (every 2s if a device is sleeping so wake is quick, else every 6s).
-        let any_sleeping = drivers.iter().any(|d| !d.state().online);
-        let poll_interval = if any_sleeping {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_secs(6)
-        };
-        if !drivers.is_empty() && !needs_rescan && last_battery_poll.elapsed() >= poll_interval {
-            last_battery_poll = Instant::now();
-            for drv in &mut drivers {
-                match drv.poll_status() {
-                    Ok(()) => snapshot_dirty = true,
+        // 3. Per-device battery & online status poll with sleeping backoff and change detection.
+        if !entries.is_empty() && !needs_rescan {
+            let poll_now = Instant::now();
+            for entry in &mut entries {
+                if poll_now < entry.next_status_poll {
+                    continue;
+                }
+                let prev = entry.driver.state().clone();
+                match entry.driver.poll_status() {
+                    Ok(()) => {
+                        let online = entry.driver.state().online;
+                        if prev != *entry.driver.state() {
+                            snapshot_dirty = true;
+                        }
+                        if online {
+                            entry.offline_backoff_secs = 2;
+                        } else {
+                            entry.offline_backoff_secs =
+                                (entry.offline_backoff_secs.saturating_mul(2)).min(30);
+                        }
+                        entry.next_status_poll = Instant::now()
+                            + status_poll_delay(
+                                &*entry.driver,
+                                online,
+                                entry.offline_backoff_secs,
+                                tray,
+                            );
+                    }
                     Err(_) => {
                         needs_rescan = true;
+                        break;
                     }
                 }
             }
         }
 
         // 4. Native OS USB/HID hot-plug detection (IOKit on macOS, CM_Register_Notification on Windows).
-        // Zero periodic scanning when event-driven; falls back to 800 ms polling on unsupported OSes,
-        // and always re-checks topology immediately after a write error.
-        let hotplug_triggered = hotplug.take_changed();
+        let hotplug_triggered = hotplug.take_changed() || hotplug_woke;
         let fallback_poll_due = !hotplug.is_event_driven()
             && last_topology_check.elapsed() >= Duration::from_millis(800);
         if !needs_rescan
@@ -573,7 +769,7 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
 
         // 5. Periodic permission retry when a device was blocked (e.g. macOS Input Monitoring newly granted).
         if !needs_rescan
-            && drivers.is_empty()
+            && entries.is_empty()
             && !blocked.is_empty()
             && last_rescan.elapsed() >= Duration::from_secs(4)
         {
@@ -583,29 +779,76 @@ fn run_worker(cmd_rx: Receiver<DeviceCommand>, evt_tx: Sender<HidEvent>) {
         if needs_rescan {
             last_rescan = Instant::now();
             last_topology_check = Instant::now();
-            last_battery_poll = Instant::now();
             if manual_rescan {
-                emit_snapshot(&drivers, &blocked, &evt_tx, true);
+                emit_snapshot(&entries, &blocked, &evt_tx, true);
             } else {
                 // Brief settle window so sibling HID interfaces on a newly plugged USB device finish enumerating.
                 thread::sleep(Duration::from_millis(120));
             }
             // Drop old handles before refreshing HID device enumeration.
-            drivers.clear();
+            entries.clear();
             blocked.clear();
             if api.refresh_devices().is_ok() {
                 last_topology = supported_hid_topology_signature(&api);
                 let res = discover_all_devices(&api);
-                drivers = res.drivers;
+                let now = Instant::now();
+                let tray = tray_mode.load(Ordering::Relaxed);
+                entries = res
+                    .drivers
+                    .into_iter()
+                    .map(|d| DriverEntry::new(d, now, tray))
+                    .collect();
                 blocked = res.blocked;
             }
-            emit_snapshot(&drivers, &blocked, &evt_tx, false);
+            next_event_poll = Instant::now();
+            emit_snapshot(&entries, &blocked, &evt_tx, false);
         } else if snapshot_dirty {
-            emit_snapshot(&drivers, &blocked, &evt_tx, false);
+            emit_snapshot(&entries, &blocked, &evt_tx, false);
         }
 
-        if !streaming {
-            thread::sleep(Duration::from_millis(25));
+        // 6. Deadline-driven wait: 0 wakeups/sec when idle with no devices & event-driven hotplug.
+        if streaming {
+            continue;
+        }
+
+        let mut next_deadline: Option<Instant> = None;
+        let mut push_deadline = |d: Instant| {
+            next_deadline = Some(match next_deadline {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
+
+        if entries.iter().any(DriverEntry::wants_fast_event_poll) {
+            push_deadline(next_event_poll);
+        }
+        for entry in &entries {
+            push_deadline(entry.next_status_poll);
+        }
+        if !hotplug.is_event_driven() {
+            push_deadline(last_topology_check + Duration::from_millis(800));
+        }
+        if entries.is_empty() && !blocked.is_empty() {
+            push_deadline(last_rescan + Duration::from_secs(4));
+        }
+
+        match next_deadline {
+            None => match cmd_rx.recv() {
+                Ok(WorkerMsg::Shutdown) | Err(_) => break 'worker,
+                Ok(msg) => carried_msg = Some(msg),
+            },
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    match cmd_rx.recv_timeout(wait) {
+                        Ok(WorkerMsg::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                            break 'worker;
+                        }
+                        Ok(msg) => carried_msg = Some(msg),
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            }
         }
     }
 }

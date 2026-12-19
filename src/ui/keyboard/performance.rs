@@ -100,7 +100,11 @@ impl GearAppView {
                 tr_pair(lang, "Chế độ macOS", "macOS mode"),
                 kb.mac_mode,
                 make_opts_cmd(
-                    kb.win_key_lock,
+                    if kb.proto == KeyboardProtocol::MchoseG75Pro && !kb.mac_mode {
+                        false
+                    } else {
+                        kb.win_key_lock
+                    },
                     !kb.mac_mode,
                     kb.wasd_arrow_swap,
                     kb.anti_mistouch,
@@ -109,6 +113,19 @@ impl GearAppView {
                 cx,
             ),
         ];
+
+        if let Some(low_lat) = kb.mchose_low_latency {
+            sys_items.push(opt_toggle(
+                "v2-opt-low-lat",
+                tr_pair(lang, "Chế độ độ trễ thấp", "Low-latency mode"),
+                low_lat,
+                DeviceCommand::KbSetLowLatency {
+                    device_id: did.clone(),
+                    enabled: !low_lat,
+                },
+                cx,
+            ));
+        }
 
         if kb.has_hall_effect {
             sys_items.push(opt_toggle(
@@ -264,17 +281,36 @@ impl GearAppView {
         }
 
         // 3. Wireless sleep timers (when supported)
-        if kb.supports_sleep_time && kb.proto == KeyboardProtocol::AulaF75 {
+        if kb.supports_sleep_time
+            && matches!(
+                kb.proto,
+                KeyboardProtocol::AulaF75
+                    | KeyboardProtocol::AulaF99
+                    | KeyboardProtocol::MchoseG75Pro
+            )
+        {
             let sleep = kb.sleep;
             let cur = sleep.rf24_idle_secs;
-            let choices: [(u16, &str); 6] = [
-                (0, tr_pair(lang, "Tắt", "Off")),
-                (60, "1m"),
-                (180, "3m"),
-                (300, "5m"),
-                (600, "10m"),
-                (1200, "20m"),
-            ];
+            let choices: Vec<(u16, &str)> = if kb.proto == KeyboardProtocol::MchoseG75Pro {
+                vec![
+                    (0, tr_pair(lang, "Tắt", "Off")),
+                    (60, "1m"),
+                    (180, "3m"),
+                    (300, "5m"),
+                    (600, "10m"),
+                    (1200, "20m"),
+                    (1800, "30m"),
+                ]
+            } else {
+                vec![
+                    (0, tr_pair(lang, "Tắt", "Off")),
+                    (60, "1m"),
+                    (180, "3m"),
+                    (300, "5m"),
+                    (600, "10m"),
+                    (1200, "20m"),
+                ]
+            };
             let custom_lbl = (!choices.iter().any(|(secs, _)| *secs == cur)).then(|| {
                 if cur.is_multiple_of(60) {
                     format!("{}m", cur / 60)

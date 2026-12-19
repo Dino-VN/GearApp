@@ -10,6 +10,7 @@
 //! - Pure-Rust CPU rasterizer uploads only a flat 2D BGRA `RenderImage` to GPUI,
 //!   so no 3D vertex/index buffers ever touch GPU VRAM.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -104,8 +105,8 @@ pub struct MouseMesh3D {
 #[derive(Clone)]
 pub struct RenderedMouse3D {
     pub image: Arc<RenderImage>,
-    /// Row-major `width * height` part ID buffer (`0xFF` = background).
-    pub pick_map: Vec<u8>,
+    /// Row-major `width * height` part ID buffer (`0xFF` = background), shared via `Arc`.
+    pub pick_map: Arc<[u8]>,
     pub width: u32,
     pub height: u32,
 }
@@ -350,9 +351,11 @@ fn load_or_download_encrypted(slug: &str) -> Option<Arc<MouseMesh3D>> {
 
 const RETRY_COOLDOWN: Duration = Duration::from_secs(15);
 const MAX_RETRIES: u8 = 3;
+const MAX_CACHED_MODELS: usize = 4;
 
 pub struct MouseModelCache {
-    loaded: HashMap<String, Arc<MouseMesh3D>>,
+    loaded: HashMap<String, (Arc<MouseMesh3D>, u64)>,
+    access_seq: u64,
     in_flight: HashSet<String>,
     retry_after: HashMap<String, (Instant, u8)>,
     tx: Sender<(String, Option<Arc<MouseMesh3D>>)>,
@@ -364,6 +367,7 @@ impl MouseModelCache {
         let (tx, rx) = mpsc::channel();
         Self {
             loaded: HashMap::new(),
+            access_seq: 0,
             in_flight: HashSet::new(),
             retry_after: HashMap::new(),
             tx,
@@ -375,6 +379,28 @@ impl MouseModelCache {
         self.retry_after.clear();
     }
 
+    pub fn clear_for_tray(&mut self) {
+        self.loaded.clear();
+    }
+
+    fn insert_lru(&mut self, slug: String, mesh: Arc<MouseMesh3D>) {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let seq = self.access_seq;
+        self.loaded.insert(slug, (mesh, seq));
+        while self.loaded.len() > MAX_CACHED_MODELS {
+            if let Some(oldest) = self
+                .loaded
+                .iter()
+                .min_by_key(|(_, (_, s))| *s)
+                .map(|(k, _)| k.clone())
+            {
+                self.loaded.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn ensure(&mut self, model_name: &str) {
         if !is_3d_vault_available() {
             return;
@@ -382,7 +408,12 @@ impl MouseModelCache {
         let Some(slug) = resolve_model_slug(model_name) else {
             return;
         };
-        if self.loaded.contains_key(slug) || self.in_flight.contains(slug) {
+        if let Some((_, seq)) = self.loaded.get_mut(slug) {
+            self.access_seq = self.access_seq.wrapping_add(1);
+            *seq = self.access_seq;
+            return;
+        }
+        if self.in_flight.contains(slug) {
             return;
         }
         if let Some(&(until, attempts)) = self.retry_after.get(slug)
@@ -391,12 +422,8 @@ impl MouseModelCache {
             return;
         }
 
-        if let Some(mesh) = load_local_encrypted(slug) {
-            self.retry_after.remove(slug);
-            self.loaded.insert(slug.to_string(), mesh);
-            return;
-        }
-
+        // Load local encrypted cache or download on a background thread so Ed25519
+        // verification, XChaCha20 decryption, and Deflate inflation never hitch the UI thread.
         let slug_owned = slug.to_string();
         self.in_flight.insert(slug_owned.clone());
         let tx = self.tx.clone();
@@ -415,7 +442,7 @@ impl MouseModelCache {
             self.in_flight.remove(&slug);
             if let Some(mesh) = res {
                 self.retry_after.remove(&slug);
-                self.loaded.insert(slug, mesh);
+                self.insert_lru(slug, mesh);
                 changed = true;
             } else {
                 let attempts = self
@@ -437,9 +464,13 @@ impl MouseModelCache {
             .any(|&(until, attempts)| attempts < MAX_RETRIES && now >= until)
     }
 
+    pub fn has_in_flight(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
     pub fn get(&self, model_name: &str) -> Option<Arc<MouseMesh3D>> {
         let slug = resolve_model_slug(model_name)?;
-        self.loaded.get(slug).cloned()
+        self.loaded.get(slug).map(|(mesh, _)| mesh.clone())
     }
 }
 
@@ -590,13 +621,52 @@ impl Finish {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Sample {
-    depth: f32,
-    rgb: [f32; 3],
-    part: u8,
+struct GBufHit {
+    tri_idx: u32,
+    wa: f32,
+    wb: f32,
 }
 
-/// Render to straight-alpha BGRA and a matching per-pixel button pick map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GeometryCacheKey {
+    mesh_ptr: usize,
+    mesh_verts: usize,
+    mesh_tris: usize,
+    yaw_bits: u32,
+    pitch_bits: u32,
+    size: u32,
+    high_quality: bool,
+}
+
+#[derive(Default)]
+struct RasterScratch {
+    projected: Vec<[f32; 3]>,
+    depth_buf: Vec<f32>,
+    hit_buf: Vec<GBufHit>,
+    key: Option<GeometryCacheKey>,
+    min_x: usize,
+    max_x: usize,
+    min_y: usize,
+    max_y: usize,
+}
+
+thread_local! {
+    static RASTER_SCRATCH: RefCell<RasterScratch> = RefCell::new(RasterScratch::default());
+}
+
+/// Release thread-local 3D rasterizer scratch buffers (e.g. when minimizing to tray).
+pub fn clear_raster_scratch() {
+    RASTER_SCRATCH.with_borrow_mut(|s| {
+        s.projected = Vec::new();
+        s.depth_buf = Vec::new();
+        s.hit_buf = Vec::new();
+        s.key = None;
+    });
+}
+
+/// Render to straight-alpha BGRA and a matching per-pixel button pick map
+/// at full studio 2× staggered SSAA quality.
+#[allow(dead_code)]
 pub fn render_mouse_3d(
     mesh: &MouseMesh3D,
     yaw: f32,
@@ -606,104 +676,280 @@ pub fn render_mouse_3d(
     pressed_mask: u8,
     size: u32,
 ) -> RenderedMouse3D {
+    render_mouse_3d_quality(
+        mesh,
+        yaw,
+        pitch,
+        top_color_hex,
+        hovered_part,
+        pressed_mask,
+        size,
+        true,
+    )
+}
+
+/// Render the 3D mouse using a two-pass deferred G-buffer rasterizer with reusable
+/// thread-local scratch buffers and geometry caching across pure material/hover updates.
+///
+/// - `high_quality = true`: 2× staggered sub-pixel SSAA for crisp silhouettes & seams.
+/// - `high_quality = false`: 1× fast interactive pass for silky-smooth 60–120 FPS orbit dragging.
+#[allow(clippy::too_many_arguments)]
+pub fn render_mouse_3d_quality(
+    mesh: &MouseMesh3D,
+    yaw: f32,
+    pitch: f32,
+    top_color_hex: u32,
+    hovered_part: Option<u8>,
+    pressed_mask: u8,
+    size: u32,
+    high_quality: bool,
+) -> RenderedMouse3D {
     let w = size as usize;
     let materials = Finish::palette(mesh.shape, top_color_hex, hovered_part, pressed_mask);
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
-    let rotate = |v| rotate_yx(v, cy, sy, cp, sp);
+    let rotate = |v: [f32; 3]| rotate_yx(v, cy, sy, cp, sp);
     let dist = mesh.radius * 3.95;
     let focal = size as f32 * 1.79;
     let center = size as f32 * 0.5;
-    let projected: Vec<_> = mesh
-        .positions
-        .iter()
-        .map(|&p| {
-            let [x, y, z] = rotate(p);
-            let q = focal / (dist - z);
-            [center + x * q, center - y * q, q]
-        })
-        .collect();
+    let rows_per_px: usize = if high_quality { 2 } else { 1 };
+    let total_rows = w * rows_per_px;
+    let total_samples = total_rows * w;
 
-    // Two staggered samples per pixel cover silhouettes and internal seams.
-    // Each row of the sample grid has one point per pixel, alternating X phase.
-    let mut samples = vec![Sample::default(); 2 * w * w];
-    for tri in mesh.indices.as_chunks::<3>().0 {
-        let [i, j, k] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-        let [x0, y0, q0] = projected[i];
-        let [x1, y1, q1] = projected[j];
-        let [x2, y2, q2] = projected[k];
-        let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-        if area >= -1e-6 {
-            continue;
-        }
-        let inv = area.recip();
-        let left = x0.min(x1).min(x2) as usize;
-        let right = (x0.max(x1).max(x2).ceil() as usize).min(w);
-        let top = (2.0 * y0.min(y1).min(y2)) as usize;
-        let bottom = ((2.0 * y0.max(y1).max(y2)).ceil() as usize).min(w * 2);
-        for row in top..bottom {
-            let y = (row as f32 + 0.5) * 0.5;
-            let offset = if row % 2 == 0 { 0.75 } else { 0.25 };
-            for col in left..right {
-                let x = col as f32 + offset;
-                let a = ((x1 - x) * (y2 - y) - (y1 - y) * (x2 - x)) * inv;
-                let b = ((x2 - x) * (y0 - y) - (y2 - y) * (x0 - x)) * inv;
-                let c = 1.0 - a - b;
-                if a.min(b).min(c) < -1e-5 {
+    let geom_key = GeometryCacheKey {
+        mesh_ptr: mesh as *const MouseMesh3D as usize,
+        mesh_verts: mesh.positions.len(),
+        mesh_tris: mesh.indices.len() / 3,
+        yaw_bits: yaw.to_bits(),
+        pitch_bits: pitch.to_bits(),
+        size,
+        high_quality,
+    };
+
+    let mut pick_map = vec![0xffu8; w * w];
+    let mut bgra = vec![0u8; 4 * w * w];
+
+    RASTER_SCRATCH.with_borrow_mut(|scratch| {
+        // Pass 1: Geometry + Early-Z G-Buffer (skipped completely when only hover/press/color changed).
+        if scratch.key != Some(geom_key) {
+            scratch.projected.clear();
+            scratch.projected.reserve(mesh.positions.len());
+            for &p in &mesh.positions {
+                let [x, y, z] = rotate(p);
+                let q = focal / (dist - z);
+                scratch.projected.push([center + x * q, center - y * q, q]);
+            }
+
+            if scratch.depth_buf.len() < total_samples {
+                scratch.depth_buf.resize(total_samples, 0.0);
+                scratch.hit_buf.resize(total_samples, GBufHit::default());
+            } else {
+                scratch.depth_buf[..total_samples].fill(0.0);
+            }
+
+            let mut min_col = w;
+            let mut max_col = 0usize;
+            let mut min_row = total_rows;
+            let mut max_row = 0usize;
+
+            let projected = &scratch.projected;
+            let depth_buf = &mut scratch.depth_buf[..total_samples];
+            let hit_buf = &mut scratch.hit_buf[..total_samples];
+            let row_scale = rows_per_px as f32;
+
+            for (tri_idx, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                let i = tri[0] as usize;
+                let j = tri[1] as usize;
+                let k = tri[2] as usize;
+                let [x0, y0, q0] = projected[i];
+                let [x1, y1, q1] = projected[j];
+                let [x2, y2, q2] = projected[k];
+                let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                if area >= -1e-6 {
                     continue;
                 }
-                let sample = &mut samples[row * w + col];
-                let (a, b, c) = (a * q0, b * q1, c * q2);
-                let depth = a + b + c;
-                if depth <= sample.depth {
+                let inv = area.recip();
+                let min_fx = x0.min(x1).min(x2);
+                let max_fx = x0.max(x1).max(x2);
+                let min_fy = y0.min(y1).min(y2);
+                let max_fy = y0.max(y1).max(y2);
+                if max_fx <= 0.0 || max_fy <= 0.0 || min_fx >= size as f32 || min_fy >= size as f32
+                {
                     continue;
                 }
-                // Perspective-correct interpolation keeps a constant object-space
-                // height perfectly level even across long oblique triangles.
-                let inv_depth = depth.recip();
-                let interpolate = |values: &[[f32; 3]]| -> [f32; 3] {
-                    std::array::from_fn(|axis| {
-                        (a * values[i][axis] + b * values[j][axis] + c * values[k][axis])
-                            * inv_depth
-                    })
-                };
-                let p = reference_point(interpolate(&mesh.positions), mesh.scale);
-                let n = normalize3(interpolate(&mesh.normals));
-                let (part, ao) = mesh.shape.surface(p, n);
-                let v = normalize3([center - x, y - center, focal]);
-                *sample = Sample {
-                    depth,
-                    part,
-                    rgb: materials[part as usize].shade(rotate(n), v, ao),
-                };
-            }
-        }
-    }
+                let left = (min_fx.max(0.0) as usize).min(w);
+                let right = (max_fx.ceil().max(0.0) as usize).min(w);
+                let top = ((row_scale * min_fy).max(0.0) as usize).min(total_rows);
+                let bottom = ((row_scale * max_fy).ceil().max(0.0) as usize).min(total_rows);
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                min_col = min_col.min(left);
+                max_col = max_col.max(right);
+                min_row = min_row.min(top);
+                max_row = max_row.max(bottom);
 
-    let mut pick_map = vec![0xff; w * w];
-    let mut bgra = vec![0; 4 * w * w];
-    for y in 0..w {
-        for x in 0..w {
-            let idx = y * w + x;
-            let a = samples[2 * y * w + x];
-            let b = samples[2 * y * w + x + w];
-            if a.depth == 0.0 && b.depth == 0.0 {
-                continue;
+                // Incremental barycentric edge gradients along +X.
+                let da_dx = (y1 - y2) * inv;
+                let db_dx = (y2 - y0) * inv;
+                let tri_u32 = tri_idx as u32;
+
+                for row in top..bottom {
+                    let (y, offset) = if high_quality {
+                        ((row as f32 + 0.5) * 0.5, if row & 1 == 0 { 0.75 } else { 0.25 })
+                    } else {
+                        (row as f32 + 0.5, 0.5)
+                    };
+                    let x_start = left as f32 + offset;
+                    let mut a = ((x1 - x_start) * (y2 - y) - (y1 - y) * (x2 - x_start)) * inv;
+                    let mut b = ((x2 - x_start) * (y0 - y) - (y2 - y) * (x0 - x_start)) * inv;
+                    let row_off = row * w;
+
+                    for col in left..right {
+                        let c = 1.0 - a - b;
+                        if a >= -1e-5 && b >= -1e-5 && c >= -1e-5 {
+                            let wa = a * q0;
+                            let wb = b * q1;
+                            let depth = wa + wb + c * q2;
+                            let sidx = row_off + col;
+                            if depth > depth_buf[sidx] {
+                                depth_buf[sidx] = depth;
+                                hit_buf[sidx] = GBufHit {
+                                    tri_idx: tri_u32,
+                                    wa,
+                                    wb,
+                                };
+                            }
+                        }
+                        a += da_dx;
+                        b += db_dx;
+                    }
+                }
             }
-            let full = a.depth > 0.0 && b.depth > 0.0;
-            let scale = if full { 0.5 } else { 1.0 };
-            pick_map[idx] = if a.depth >= b.depth { a.part } else { b.part };
-            for ch in 0..3 {
-                bgra[4 * idx + 2 - ch] =
-                    (((a.rgb[ch] + b.rgb[ch]) * scale).sqrt() * 255.0 + 0.5) as u8;
-            }
-            bgra[4 * idx + 3] = if full { 255 } else { 128 };
+
+            scratch.min_x = min_col;
+            scratch.max_x = max_col;
+            scratch.min_y = min_row / rows_per_px;
+            scratch.max_y = max_row.div_ceil(rows_per_px).min(w);
+            scratch.key = Some(geom_key);
         }
-    }
+
+        // Pass 2: Deferred shading strictly over winning front-most samples inside occupied bounds.
+        let depth_buf = &scratch.depth_buf[..total_samples];
+        let hit_buf = &scratch.hit_buf[..total_samples];
+        let positions = &mesh.positions;
+        let normals = &mesh.normals;
+        let indices = &mesh.indices;
+        let scale = mesh.scale;
+        let shape = mesh.shape;
+
+        let shade_sample = |sidx: usize, x: f32, y: f32| -> (u8, [f32; 3]) {
+            let depth = depth_buf[sidx];
+            let hit = hit_buf[sidx];
+            let base = hit.tri_idx as usize * 3;
+            let i = indices[base] as usize;
+            let j = indices[base + 1] as usize;
+            let k = indices[base + 2] as usize;
+            let wa = hit.wa;
+            let wb = hit.wb;
+            let wc = depth - wa - wb;
+            let inv_depth = depth.recip();
+
+            let pi = positions[i];
+            let pj = positions[j];
+            let pk = positions[k];
+            let p = reference_point(
+                [
+                    (wa * pi[0] + wb * pj[0] + wc * pk[0]) * inv_depth,
+                    (wa * pi[1] + wb * pj[1] + wc * pk[1]) * inv_depth,
+                    (wa * pi[2] + wb * pj[2] + wc * pk[2]) * inv_depth,
+                ],
+                scale,
+            );
+
+            let ni = normals[i];
+            let nj = normals[j];
+            let nk = normals[k];
+            let n = normalize3([
+                (wa * ni[0] + wb * nj[0] + wc * nk[0]) * inv_depth,
+                (wa * ni[1] + wb * nj[1] + wc * nk[1]) * inv_depth,
+                (wa * ni[2] + wb * nj[2] + wc * nk[2]) * inv_depth,
+            ]);
+
+            let (part, ao) = shape.surface(p, n);
+            let v = normalize3([center - x, y - center, focal]);
+            (part, materials[part as usize].shade(rotate(n), v, ao))
+        };
+
+        if high_quality {
+            for y in scratch.min_y..scratch.max_y {
+                let row0 = 2 * y * w;
+                let row1 = row0 + w;
+                let py0 = (2 * y) as f32 * 0.5 + 0.25;
+                let py1 = (2 * y + 1) as f32 * 0.5 + 0.25;
+                let dst_row = y * w;
+                for x in scratch.min_x..scratch.max_x {
+                    let s0 = row0 + x;
+                    let s1 = row1 + x;
+                    let d0 = depth_buf[s0];
+                    let d1 = depth_buf[s1];
+                    if d0 == 0.0 && d1 == 0.0 {
+                        continue;
+                    }
+                    let idx = dst_row + x;
+                    let (part, rgb, alpha) = if d0 > 0.0 && d1 > 0.0 {
+                        let (p0, c0) = shade_sample(s0, x as f32 + 0.75, py0);
+                        let (p1, c1) = shade_sample(s1, x as f32 + 0.25, py1);
+                        let part = if d0 >= d1 { p0 } else { p1 };
+                        (
+                            part,
+                            [
+                                (c0[0] + c1[0]) * 0.5,
+                                (c0[1] + c1[1]) * 0.5,
+                                (c0[2] + c1[2]) * 0.5,
+                            ],
+                            255u8,
+                        )
+                    } else if d0 > 0.0 {
+                        let (p0, c0) = shade_sample(s0, x as f32 + 0.75, py0);
+                        (p0, c0, 128u8)
+                    } else {
+                        let (p1, c1) = shade_sample(s1, x as f32 + 0.25, py1);
+                        (p1, c1, 128u8)
+                    };
+                    pick_map[idx] = part;
+                    let out = 4 * idx;
+                    bgra[out] = (rgb[2].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 1] = (rgb[1].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 2] = (rgb[0].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 3] = alpha;
+                }
+            }
+        } else {
+            for y in scratch.min_y..scratch.max_y {
+                let row0 = y * w;
+                let py = y as f32 + 0.5;
+                for x in scratch.min_x..scratch.max_x {
+                    let s0 = row0 + x;
+                    if depth_buf[s0] == 0.0 {
+                        continue;
+                    }
+                    let (part, rgb) = shade_sample(s0, x as f32 + 0.5, py);
+                    pick_map[s0] = part;
+                    let out = 4 * s0;
+                    bgra[out] = (rgb[2].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 1] = (rgb[1].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 2] = (rgb[0].sqrt() * 255.0 + 0.5) as u8;
+                    bgra[out + 3] = 255;
+                }
+            }
+        }
+    });
+
     let img_buf = RgbaImage::from_raw(size, size, bgra).expect("valid BGRA dimensions");
     RenderedMouse3D {
         image: Arc::new(RenderImage::new([Frame::new(img_buf)])),
-        pick_map,
+        pick_map: Arc::from(pick_map),
         width: size,
         height: size,
     }
@@ -900,10 +1146,10 @@ mod tests {
     }
 
     fn benchmark(slug: &str, mesh: &MouseMesh3D) {
-        let mut times = Vec::new();
+        let mut times_hq = Vec::new();
         for i in 0..120 {
             let now = Instant::now();
-            let frame = render_mouse_3d(
+            let frame = render_mouse_3d_quality(
                 mesh,
                 i as f32 * std::f32::consts::TAU / 120.0,
                 0.76,
@@ -911,17 +1157,106 @@ mod tests {
                 None,
                 0,
                 480,
+                true,
             );
             std::hint::black_box(frame);
-            times.push(now.elapsed().as_secs_f64() * 1000.0);
+            times_hq.push(now.elapsed().as_secs_f64() * 1000.0);
         }
-        times.sort_by(f64::total_cmp);
+        times_hq.sort_by(f64::total_cmp);
+
+        let mut times_drag = Vec::new();
+        for i in 0..120 {
+            let now = Instant::now();
+            let frame = render_mouse_3d_quality(
+                mesh,
+                i as f32 * std::f32::consts::TAU / 120.0,
+                0.76,
+                x1::RED,
+                None,
+                0,
+                320,
+                false,
+            );
+            std::hint::black_box(frame);
+            times_drag.push(now.elapsed().as_secs_f64() * 1000.0);
+        }
+        times_drag.sort_by(f64::total_cmp);
+
+        // Prime G-buffer at 480px, then measure pure hover/colorway re-shading (cache hit).
+        let _ = render_mouse_3d_quality(mesh, THREE_QUARTER.0, THREE_QUARTER.1, x1::BLACK, None, 0, 480, true);
+        let mut times_hover = Vec::new();
+        for i in 0..60 {
+            let hov = if i % 2 == 0 { Some(PART_LEFT_CLICK) } else { Some(PART_RIGHT_CLICK) };
+            let now = Instant::now();
+            let frame = render_mouse_3d_quality(
+                mesh,
+                THREE_QUARTER.0,
+                THREE_QUARTER.1,
+                x1::BLACK,
+                hov,
+                0,
+                480,
+                true,
+            );
+            std::hint::black_box(frame);
+            times_hover.push(now.elapsed().as_secs_f64() * 1000.0);
+        }
+        times_hover.sort_by(f64::total_cmp);
+
         eprintln!(
-            "{slug} 480px orbit mean {:.2} ms median {:.2} ms p95 {:.2} ms",
-            times.iter().sum::<f64>() / 120.,
-            times[60],
-            times[113]
+            "{slug}: 480px 2xSSAA mean {:.2}ms (med {:.2}ms, p95 {:.2}ms) | 320px drag mean {:.2}ms (med {:.2}ms, p95 {:.2}ms) | 480px hover-reshade mean {:.2}ms",
+            times_hq.iter().sum::<f64>() / 120.,
+            times_hq[60],
+            times_hq[113],
+            times_drag.iter().sum::<f64>() / 120.,
+            times_drag[60],
+            times_drag[113],
+            times_hover.iter().sum::<f64>() / 60.,
         );
+    }
+
+    #[test]
+    fn interactive_lod_and_gbuffer_reshade_preserve_pick_map() {
+        let bytes = std::fs::read("assets/models/x1-v2.gm3d.enc")
+            .expect("assets/models/x1-v2.gm3d.enc exists");
+        let mesh = open_encrypted_model(&bytes, "x1-v2").expect("x1-v2.gm3d.enc decrypts");
+        let base = render_mouse_3d_quality(
+            &mesh,
+            THREE_QUARTER.0,
+            THREE_QUARTER.1,
+            x1::BLACK,
+            None,
+            0,
+            240,
+            true,
+        );
+        // Same camera angle + different hover/color hits the G-buffer cache.
+        let reshaded = render_mouse_3d_quality(
+            &mesh,
+            THREE_QUARTER.0,
+            THREE_QUARTER.1,
+            x1::WHITE,
+            Some(PART_LEFT_CLICK),
+            1 << PART_LEFT_CLICK,
+            240,
+            true,
+        );
+        assert_eq!(base.pick_map, reshaded.pick_map);
+        assert_ne!(base.image.as_bytes(0), reshaded.image.as_bytes(0));
+
+        // Interactive 1x LOD renders cleanly with all core clickable parts.
+        let drag = render_mouse_3d_quality(
+            &mesh,
+            THREE_QUARTER.0,
+            THREE_QUARTER.1,
+            x1::RED,
+            None,
+            0,
+            240,
+            false,
+        );
+        assert!(drag.pick_map.iter().filter(|&&p| p != 0xff).count() > 2500);
+        clear_raster_scratch();
     }
 
     fn dump_x1(mesh: &MouseMesh3D) {

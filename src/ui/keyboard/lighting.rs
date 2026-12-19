@@ -28,11 +28,15 @@ impl GearAppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_rk = kb.proto == KeyboardProtocol::RoyalKludge;
-        let is_aula = kb.proto == KeyboardProtocol::AulaF75;
+        let is_aula = matches!(
+            kb.proto,
+            KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99
+        );
+        let is_mchose = kb.proto == KeyboardProtocol::MchoseG75Pro;
         let mono = !kb.supports_rgb_color;
         let per_key_mode_id = kb.per_key_rgb_mode();
         let is_pk = kb.is_per_key_rgb_active();
-        let default_on_bri = if is_aula {
+        let default_on_bri = if is_aula || is_mchose {
             kb.max_brightness.max(1)
         } else {
             kb.max_brightness.clamp(1, 4)
@@ -156,6 +160,47 @@ impl GearAppView {
                 ],
                 p,
             ));
+        } else if is_mchose {
+            let quick: [(u8, &str); 4] = [
+                (0, tr_pair(lang, "Tắt", "Off")),
+                (1, tr_pair(lang, "Tĩnh", "Static")),
+                (11, tr_pair(lang, "Thủy triều", "Tidal")),
+                (21, tr_pair(lang, "Từng phím", "Custom")),
+            ];
+            sections.push(kb_section(
+                s_label(tr_pair(lang, "Chỉnh nhanh", "Quick controls"), 13.5, p.ink)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .into_any_element(),
+                vec![
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap(px(5.0))
+                        .children(quick.into_iter().map(|(m_id, lbl)| {
+                            s_option(
+                                ("v2-mchose-quick", m_id as usize),
+                                lbl,
+                                kb.rgb.mode == m_id,
+                                p,
+                            )
+                            .flex_1()
+                            .h(px(30.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.kb_set_rgb(
+                                    |r| {
+                                        r.mode = m_id;
+                                        if m_id != 0 && r.brightness == 0 {
+                                            r.brightness = default_on_bri;
+                                        }
+                                    },
+                                    cx,
+                                );
+                            }))
+                        }))
+                        .into_any_element(),
+                ],
+                p,
+            ));
         }
 
         // 2. Brightness, Speed, Color Swatches & Rainbow/Dazzle
@@ -221,7 +266,7 @@ impl GearAppView {
             if !is_pk {
                 light_items.push(
                     toggle_row(
-                        if is_rk || is_aula {
+                        if is_rk || is_aula || is_mchose {
                             tr_pair(lang, "Cầu vồng", "Rainbow")
                         } else {
                             tr_pair(lang, "Cầu vồng / Dazzle", "Rainbow / Dazzle")

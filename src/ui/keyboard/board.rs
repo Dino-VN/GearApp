@@ -146,7 +146,10 @@ impl GearAppView {
         let gap = if max_w > 640.0 { 4.0 } else { 2.4 };
         let fn_gap = if matches!(
             kb.layout,
-            KeyboardLayoutKind::Layout75 | KeyboardLayoutKind::Layout75Knob80
+            KeyboardLayoutKind::Layout75
+                | KeyboardLayoutKind::Layout75Knob80
+                | KeyboardLayoutKind::Layout75NoKnob82
+                | KeyboardLayoutKind::Layout96F99
         ) {
             6.0
         } else {
@@ -166,13 +169,12 @@ impl GearAppView {
         let is_extra = self.studio.tool == StudioTool::Extra;
         let is_map = self.studio.tool == StudioTool::Map;
 
-        // Animate RGB lighting smoothly while in Lighting mode.
+        // RGB animation pacing (30 FPS) is owned by `render_studio_v2`; just compute phase here.
         let is_static_or_per_key =
             kb.rgb.mode == 0 || kb.rgb.mode == kb.static_rgb_mode() || kb.is_per_key_rgb_active();
         let rgb_phase = if is_light && !is_static_or_per_key {
             let period = rgb_period_ms(&kb.rgb).max(400) as f32;
             let now_ms = self.started.elapsed().as_millis() as f32;
-            window.request_animation_frame();
             (now_ms % period) / period
         } else {
             0.0
@@ -239,14 +241,11 @@ impl GearAppView {
                                 slot,
                                 rgb_phase,
                             ),
-                            KeyboardProtocol::AulaF75 => key_rgb_aula_at(
-                                &kb.rgb,
-                                kb.max_brightness,
-                                nx,
-                                ny,
-                                slot,
-                                rgb_phase,
-                            ),
+                            KeyboardProtocol::AulaF75
+                            | KeyboardProtocol::AulaF99
+                            | KeyboardProtocol::MchoseG75Pro => {
+                                key_rgb_aula_at(&kb.rgb, kb.max_brightness, nx, ny, slot, rgb_phase)
+                            }
                             KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => {
                                 key_rgb_at(&kb.rgb, nx, ny, slot, rgb_phase)
                             }
@@ -531,6 +530,12 @@ impl GearAppView {
                         }));
                 }
                 row_div = row_div.child(div().flex_1()).mb(px(fn_gap)).child(knob_el);
+            } else if matches!(
+                kb.layout,
+                KeyboardLayoutKind::Layout75NoKnob82 | KeyboardLayoutKind::Layout96F99
+            ) && r_idx == 0
+            {
+                row_div = row_div.mb(px(fn_gap));
             }
             row_els.push(row_div.into_any_element());
         }

@@ -5,7 +5,7 @@
 //! archive, swaps the running binary safely, and relaunches GearApp.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -162,9 +162,50 @@ fn is_github_asset_url(url: &str) -> bool {
             .starts_with("/Dino-VN/GearApp/releases/download/")
 }
 
+fn sha256_hex_from_digest(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    sha256_hex_from_digest(&digest)
+}
+
+/// Stream `reader` directly to `dest` in 64 KiB chunks while computing SHA-256
+/// and enforcing `max_bytes`, keeping peak updater RAM flat (~64 KiB).
+fn stream_to_file_and_hash<R: Read>(
+    mut reader: R,
+    dest: &Path,
+    max_bytes: u64,
+) -> Result<(u64, String), String> {
+    let file =
+        fs::File::create(dest).map_err(|e| format!("Failed creating staged archive file: {e}"))?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading update download: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err("Update archive exceeds the 128 MiB safety limit".into());
+        }
+        hasher.update(&buf[..n]);
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Failed writing staged update archive: {e}"))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("Failed flushing staged update archive: {e}"))?;
+    Ok((total, sha256_hex_from_digest(&hasher.finalize())))
 }
 
 struct StagingCleanup(PathBuf);
@@ -284,21 +325,17 @@ pub fn download_and_install(
     {
         return Err(format!("Update archive is too large ({length} bytes)"));
     }
-    let mut archive_bytes = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take(MAX_UPDATE_BYTES + 1)
-        .read_to_end(&mut archive_bytes)
-        .map_err(|e| format!("Failed reading update download: {e}"))?;
-    if archive_bytes.len() as u64 > MAX_UPDATE_BYTES {
-        return Err("Update archive exceeds the 128 MiB safety limit".into());
-    }
+    let archive_path = staging_dir.join("archive.bin");
+    let (_, actual_sha256) = stream_to_file_and_hash(
+        resp.body_mut().as_reader(),
+        &archive_path,
+        MAX_UPDATE_BYTES,
+    )?;
 
-    if let Some(expected) = release.asset_sha256.as_deref() {
-        let actual = sha256_hex(&archive_bytes);
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err("Update archive checksum does not match GitHub".into());
-        }
+    if let Some(expected) = release.asset_sha256.as_deref()
+        && !actual_sha256.eq_ignore_ascii_case(expected)
+    {
+        return Err("Update archive checksum does not match GitHub".into());
     }
 
     let is_zip = release
@@ -308,10 +345,10 @@ pub fn download_and_install(
         .to_ascii_lowercase()
         .ends_with(".zip");
     if is_zip {
-        let extracted_bin = extract_binary_from_zip(&archive_bytes, &staging_dir)?;
+        let extracted_bin = extract_binary_from_zip(&archive_path, &staging_dir)?;
         replace_running_binary(&current_exe, &extracted_bin)?;
     } else {
-        unpack_tar_gz(&archive_bytes, &staging_dir)?;
+        unpack_tar_gz(&archive_path, &staging_dir)?;
         #[cfg(target_os = "macos")]
         {
             if let Some(current_app) = macos_app_bundle_root(&current_exe) {
@@ -355,8 +392,10 @@ pub fn download_and_install(
     Ok(())
 }
 
-fn unpack_tar_gz(bytes: &[u8], out_dir: &Path) -> Result<(), String> {
-    let gz = flate2::read::GzDecoder::new(bytes);
+fn unpack_tar_gz(archive_path: &Path, out_dir: &Path) -> Result<(), String> {
+    let file =
+        fs::File::open(archive_path).map_err(|e| format!("Failed opening tar.gz update: {e}"))?;
+    let gz = flate2::read::GzDecoder::new(BufReader::with_capacity(64 * 1024, file));
     let mut archive = tar::Archive::new(gz);
     archive
         .unpack(out_dir)
@@ -447,10 +486,11 @@ fn replace_macos_app_bundle(current_app: &Path, new_app: &Path) -> Result<(), St
     Ok(())
 }
 
-fn extract_binary_from_zip(bytes: &[u8], out_dir: &Path) -> Result<PathBuf, String> {
-    let cursor = io::Cursor::new(bytes);
+fn extract_binary_from_zip(archive_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let file =
+        fs::File::open(archive_path).map_err(|e| format!("Failed opening zip update: {e}"))?;
     let mut zip =
-        zip::ZipArchive::new(cursor).map_err(|e| format!("Failed reading zip update: {e}"))?;
+        zip::ZipArchive::new(file).map_err(|e| format!("Failed reading zip update: {e}"))?;
     for i in 0..zip.len() {
         let mut entry = zip
             .by_index(i)
@@ -564,6 +604,25 @@ mod tests {
             sha256_hex(b"GearApp update"),
             "b9e4bae94380e0a140e15148ee7a48fcd8e4c2d8386e49ce7451294b5d69ad5c"
         );
+    }
+
+    #[test]
+    fn streaming_hash_matches_and_enforces_size_limit() {
+        let payload = b"GearApp update";
+        let path = std::env::temp_dir().join(format!(
+            "gearapp-stream-hash-{}.bin",
+            std::process::id()
+        ));
+        let (len, digest) =
+            stream_to_file_and_hash(io::Cursor::new(payload), &path, 1024).expect("stream ok");
+        assert_eq!(len, payload.len() as u64);
+        assert_eq!(digest, sha256_hex(payload));
+        assert_eq!(fs::read(&path).expect("read back"), payload);
+
+        let err = stream_to_file_and_hash(io::Cursor::new(payload), &path, 4)
+            .expect_err("must enforce max bytes");
+        assert!(err.contains("128 MiB"));
+        let _ = fs::remove_file(&path);
     }
 
     #[cfg(target_os = "macos")]

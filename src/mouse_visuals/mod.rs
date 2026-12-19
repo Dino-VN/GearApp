@@ -11,5 +11,6 @@ pub use parts::{
     PART_LEFT_CLICK, PART_RIGHT_CLICK, PART_SCROLL_WHEEL, PART_SIDE_BACK, PART_SIDE_FORWARD,
 };
 pub use render_3d::{
-    MouseMesh3D, MouseModelCache, RenderedMouse3D, SIDE, THREE_QUARTER, TOP, render_mouse_3d,
+    MouseMesh3D, MouseModelCache, RenderedMouse3D, SIDE, THREE_QUARTER, TOP, clear_raster_scratch,
+    render_mouse_3d_quality, resolve_model_slug,
 };

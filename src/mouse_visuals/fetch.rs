@@ -5,10 +5,26 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const USER_AGENT: &str = "GearApp";
+
+fn shared_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(FETCH_TIMEOUT))
+            .build()
+            .new_agent()
+    })
+}
 
 /// Resolve the OS-appropriate GearApp cache subdirectory (e.g. `"mouse-images"`,
 /// `"mouse-models"`).
@@ -66,15 +82,7 @@ pub(super) fn write_file_atomic(path: &Path, bytes: &[u8]) {
 }
 
 fn fetch_with_ureq(url: &str, accept: Option<&str>, max_bytes: usize) -> Option<Vec<u8>> {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
-    let agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(FETCH_TIMEOUT))
-        .build()
-        .new_agent();
+    let agent = shared_http_agent();
 
     let mut req = agent.get(url).header("User-Agent", USER_AGENT);
     if let Some(accept_hdr) = accept {

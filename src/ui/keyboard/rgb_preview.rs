@@ -94,6 +94,26 @@ pub const AULA_F75_RGB_MODES: &[(u8, &str)] = &[
     (18, "kb.rk_mode_storm"),
 ];
 
+/// Full RGB effect catalog (+ Off & Per-Key Custom mode 21) for MCHOSE G75 Pro.
+pub const MCHOSE_G75_PRO_RGB_MODES: &[(u8, &str)] = &[
+    (0, "kb.rgb_mode_off"),
+    (1, "kb.rgb_mode_static"),
+    (2, "kb.rgb_mode_breathing"),
+    (21, "kb.rk_mode_custom"),
+    (3, "kb.rgb_mode_neon"),
+    (4, "kb.rk_mode_flash_away"),
+    (5, "kb.rgb_mode_raindrop"),
+    (7, "kb.rgb_mode_ripple"),
+    (8, "kb.rk_mode_stars"),
+    (10, "kb.mchose_mode_flowing"),
+    (11, "kb.mchose_mode_tidal"),
+    (12, "kb.rgb_mode_reactive"),
+    (13, "kb.rk_mode_sine_wave"),
+    (15, "kb.mchose_mode_light_shadow"),
+    (16, "kb.aula_mode_waterfall"),
+    (17, "kb.mchose_mode_flower_dance"),
+];
+
 pub fn rgb_modes_for(kb: &KeyboardState) -> &'static [(u8, &'static str)] {
     match kb.proto {
         KeyboardProtocol::RoyalKludge => {
@@ -103,7 +123,8 @@ pub fn rgb_modes_for(kb: &KeyboardState) -> &'static [(u8, &'static str)] {
                 RK_SINGLE_MODES
             }
         }
-        KeyboardProtocol::AulaF75 => AULA_F75_RGB_MODES,
+        KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 => AULA_F75_RGB_MODES,
+        KeyboardProtocol::MchoseG75Pro => MCHOSE_G75_PRO_RGB_MODES,
         KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => KB_RGB_MODES,
     }
 }
@@ -219,7 +240,9 @@ pub fn key_rgb_for(kb: &KeyboardState, x: f32, y: f32, slot: u8) -> Option<(Rgba
             slot,
             0.0,
         ),
-        KeyboardProtocol::AulaF75 => key_rgb_aula_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0),
+        KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            key_rgb_aula_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0)
+        }
         KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => key_rgb(&kb.rgb, x, y, slot),
     }
 }
