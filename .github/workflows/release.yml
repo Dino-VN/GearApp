@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.1)"
+        description: "Release tag (e.g. v0.4.0)"
         required: true
-        default: "v0.3.1"
+        default: "v0.4.0"
 
 permissions:
   contents: write
@@ -149,6 +149,9 @@ jobs:
         run: |
           & packaging\windows\sign-windows.ps1 -Files @("target\release\gearapp.exe")
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # The in-app updater consumes this small signed payload and replaces
+          # gearapp.exe in the per-user install. The setup.exe below is the
+          # full first-install / repair installer for users downloading manually.
           Compress-Archive -Path target/release/gearapp.exe -DestinationPath dist/GearApp-windows-x64.zip -Force
 
       - name: Build & sign Windows Installer (Inno Setup)

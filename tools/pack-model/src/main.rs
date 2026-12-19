@@ -25,7 +25,7 @@ use serde::Deserialize;
 const GM3D_MAGIC: &[u8; 4] = b"GM3D";
 const GM3D_FORMAT_VER: u8 = 1;
 
-#[path = "../../../src/mouse_parts.rs"]
+#[path = "../../../src/mouse_visuals/parts.rs"]
 mod mouse_parts;
 
 #[derive(Deserialize)]

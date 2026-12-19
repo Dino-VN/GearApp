@@ -3,7 +3,7 @@
 ; can safely replace gearapp.exe without requiring UAC elevation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.1"
+  #define MyAppVersion "0.4.0"
 #endif
 
 [Setup]
@@ -25,6 +25,17 @@ UninstallDisplayIcon={app}\gearapp.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=GearAppWizard.bmp
+WizardSmallImageFile=GearAppWizardSmall.bmp
+WizardImageStretch=no
+WizardSmallImageStretch=no
+DisableWelcomePage=no
+DisableDirPage=no
+AppVerName=GearApp {#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductName=GearApp
+VersionInfoDescription=Native HID control center for ATK gaming devices
+VersionInfoCopyright=Copyright (c) Dino-VN
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
@@ -38,7 +49,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "startup"; Description: "Launch GearApp automatically at Windows startup (minimized in tray)"; GroupDescription: "Startup:"
 
 [Files]
-Source: "..\..\target\release\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 
 [Icons]
 Name: "{autoprograms}\GearApp"; Filename: "{app}\gearapp.exe"; AppUserModelID: "com.dino.gearapp"

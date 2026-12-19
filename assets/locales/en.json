@@ -525,5 +525,8 @@
   "kb.rk_quick_light": "Quick backlight",
   "kb.rk_toggle_on": "Turn on",
   "kb.rk_toggle_off": "Turn off",
-  "kb.rk_live_preview_open": "Customize"
+  "kb.rk_live_preview_open": "Customize",
+  "kb.aula_mode_retinue": "Retinue Scanning",
+  "kb.aula_mode_waterfall": "Colorful Waterfall",
+  "kb.aula_mode_blossom": "Blossoming"
 }

@@ -16,6 +16,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ICON_BUNDLE="$REPO_ROOT/assets/icons/GearApp.icon"
 ICON_ICNS="$REPO_ROOT/assets/icons/GearApp.icns"
 ICON_CAR="$REPO_ROOT/assets/icons/Assets.car"
+DMG_BACKGROUND="$SCRIPT_DIR/dmg-background.png"
 
 APP_DIR="$STAGE_DIR/GearApp.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
@@ -119,18 +120,60 @@ COPYFILE_DISABLE=1 tar -C "$STAGE_DIR" -czf "$OUT_DIR/GearApp-macos-${ARCH_LABEL
 
 # 2. Drag-and-drop macOS .dmg installer.
 DMG_ROOT="$STAGE_DIR/dmg"
-mkdir -p "$DMG_ROOT"
+mkdir -p "$DMG_ROOT/.background"
 cp -R "$APP_DIR" "$DMG_ROOT/GearApp.app"
 ln -s /Applications "$DMG_ROOT/Applications"
+if [ -f "$DMG_BACKGROUND" ]; then
+  cp "$DMG_BACKGROUND" "$DMG_ROOT/.background/background.png"
+fi
 
 DMG_OUT="$OUT_DIR/GearApp-${VERSION}-macos-${ARCH_LABEL}.dmg"
-rm -f "$DMG_OUT"
+RW_DMG="$STAGE_DIR/GearApp-${VERSION}-${ARCH_LABEL}-rw.dmg"
+rm -f "$DMG_OUT" "$RW_DMG"
 hdiutil create \
   -volname "GearApp ${VERSION}" \
   -srcfolder "$DMG_ROOT" \
   -ov \
-  -format UDZO \
-  "$DMG_OUT"
+  -format UDRW \
+  "$RW_DMG" >/dev/null
+
+# Give the drag-and-drop disk a predictable, polished Finder layout. This is
+# best-effort because headless macOS runners may not have Finder available.
+MOUNT_POINT=""
+if ATTACH_OUTPUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" 2>/dev/null)"; then
+  MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUTPUT" | sed -n 's#^.*\(/Volumes/.*\)$#\1#p' | tail -1)"
+fi
+if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
+  cp "$ICON_ICNS" "$MOUNT_POINT/.VolumeIcon.icns" 2>/dev/null || true
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$MOUNT_POINT" >/dev/null 2>&1 || true
+  fi
+fi
+if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ] && command -v osascript >/dev/null 2>&1; then
+  osascript <<OSA >/dev/null 2>&1 || true
+tell application "Finder"
+  tell disk "GearApp ${VERSION}"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set bounds of container window to {120, 90, 920, 570}
+    set arrangement of icon view options to not arranged
+    set icon size of icon view options to 128
+    if exists file ".background:background.png" then
+      set background picture of icon view options to file ".background:background.png"
+    end if
+    set position of item "GearApp.app" to {245, 270}
+    set position of item "Applications" to {635, 270}
+    close
+  end tell
+end tell
+OSA
+fi
+if [ -n "$MOUNT_POINT" ]; then
+  hdiutil detach "$MOUNT_POINT" -quiet >/dev/null 2>&1 || true
+fi
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_OUT" >/dev/null
 
 echo "Built macOS artifacts:"
 ls -lh "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" "$DMG_OUT"

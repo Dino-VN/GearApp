@@ -314,12 +314,18 @@ pub fn download_and_install(
         unpack_tar_gz(&archive_bytes, &staging_dir)?;
         #[cfg(target_os = "macos")]
         {
-            if let (Some(current_app), Some(new_app)) = (
-                macos_app_bundle_root(&current_exe),
-                find_app_bundle_recursive(&staging_dir),
-            ) {
+            if let Some(current_app) = macos_app_bundle_root(&current_exe) {
+                // A bundled install must be upgraded as a complete bundle. Updating only
+                // Contents/MacOS/gearapp would leave the old Info.plist, icon and resources
+                // behind, and can invalidate the bundle signature.
+                let new_app = find_app_bundle_recursive(&staging_dir).ok_or_else(|| {
+                    "The macOS update archive does not contain a complete GearApp.app bundle"
+                        .to_string()
+                })?;
+                validate_macos_app_bundle(&new_app, &release.version)?;
                 replace_macos_app_bundle(&current_app, &new_app)?;
             } else {
+                // A binary launched from a development checkout has no .app to replace.
                 let extracted_bin =
                     find_binary_recursive(&staging_dir, "gearapp").ok_or_else(|| {
                         "Updated `gearapp` binary not found inside tar.gz archive".to_string()
@@ -378,6 +384,31 @@ fn find_app_bundle_recursive(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn validate_macos_app_bundle(app: &Path, expected_version: &str) -> Result<(), String> {
+    let executable = app.join("Contents").join("MacOS").join("gearapp");
+    let plist = app.join("Contents").join("Info.plist");
+    if !executable.is_file() || !plist.is_file() {
+        return Err("The macOS update contains an incomplete GearApp.app bundle".into());
+    }
+
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(&plist)
+        .output()
+        .map_err(|e| format!("Failed reading updated macOS bundle version: {e}"))?;
+    if !output.status.success() {
+        return Err("The updated macOS app has an invalid Info.plist".into());
+    }
+    let bundled_version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if bundled_version != expected_version {
+        return Err(format!(
+            "The macOS update bundle is v{bundled_version}, expected v{expected_version}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -533,5 +564,32 @@ mod tests {
             sha256_hex(b"GearApp update"),
             "b9e4bae94380e0a140e15148ee7a48fcd8e4c2d8386e49ce7451294b5d69ad5c"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_bundle_validation_checks_contents_and_version() {
+        let root = std::env::temp_dir().join(format!(
+            "gearapp-updater-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let contents = root.join("GearApp.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).expect("create test app");
+        fs::write(contents.join("MacOS/gearapp"), b"test").expect("write test executable");
+        fs::write(
+            contents.join("Info.plist"),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.3.1</string></dict></plist>"#,
+        )
+        .expect("write test plist");
+        let app = root.join("GearApp.app");
+        assert!(validate_macos_app_bundle(&app, "0.3.1").is_ok());
+        assert!(validate_macos_app_bundle(&app, "0.3.2").is_err());
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -525,5 +525,8 @@
   "kb.rk_quick_light": "Đèn nền nhanh",
   "kb.rk_toggle_on": "Bật đèn",
   "kb.rk_toggle_off": "Tắt đèn",
-  "kb.rk_live_preview_open": "Chỉnh đèn"
+  "kb.rk_live_preview_open": "Chỉnh đèn",
+  "kb.aula_mode_retinue": "Quét tuần hoàn",
+  "kb.aula_mode_waterfall": "Thác màu",
+  "kb.aula_mode_blossom": "Hoa nở"
 }
