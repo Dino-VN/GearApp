@@ -1,20 +1,100 @@
-//! Pure wire-protocol codecs and safety validators for **AULA F75 / F75 Pro / F99** keyboards.
+//! Pure wire-protocol codecs and safety validators for **AULA `BytechMechanical`** keyboards
+//! (`F75` / `F75 Pro`, `F87` / `F87 Pro`, `F99`, `F99 Pro`, `F68`).
 //!
-//! Zero OS / HID / UI dependencies: covers PSD model verification (`AulaModel::F75` vs
-//! `AulaModel::F99`), 520-byte wired Feature Report `0x06`, 20-byte 2.4G dongle Report `0x13`,
-//! 128-byte LED & settings block RMW, `RgbTab` palette slots, 3-plane per-key RGB, and
-//! Layer-0 / Fn keymap translation.
+//! Zero OS / HID / UI dependencies: covers PSD model verification across all 6 models,
+//! 520-byte wired Feature Report `0x06`, 20-byte 2.4G dongle Report `0x13` (with indexed
+//! reassembly), 128-byte LED & settings block RMW (including key debounce `block[3]`),
+//! `RgbTab` palette slots, 3-plane per-key RGB, and lossless Layer-0 / Fn keymap translation.
 
-use crate::device::{KeyboardRgbState, KeyboardState};
+use crate::device::{KeyboardLayoutKind, KeyboardProtocol, KeyboardRgbState, KeyboardState};
 
-/// Supported AULA keyboard models sharing the Sinowealth `258A:010C` / `3554:FA09` transport.
+/// All 6 supported AULA `BytechMechanical` (Sinowealth) keyboard models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AulaModel {
-    /// AULA F75 / F75 Pro (80-key 75% + rotary knob at slot 84).
+    /// AULA F75 / F75 Pro (80-key 75% + rotary knob at slot 84 + side bar).
     F75,
+    /// AULA F87 (87-key TKL, no knob).
+    F87,
+    /// AULA F87 Pro (87-key TKL, no knob).
+    F87Pro,
     /// AULA F99 (99-key 96% / 1800-compact with numpad, no knob, ambient strip at `0x1C..0x1F`).
     F99,
+    /// AULA F99 Pro (100-key 96% with numpad + rotary knob + side bar).
+    F99Pro,
+    /// AULA F68 (67-key 65%, no knob, custom LED mode `0x113` / 19).
+    F68,
 }
+
+impl AulaModel {
+    /// Custom per-key RGB hardware mode low byte (`19` = `0x113` on F68, `21` = `0x115` on others).
+    pub const fn custom_rgb_mode(self) -> u8 {
+        match self {
+            Self::F68 => MODE_PER_KEY_F68,
+            Self::F75 | Self::F87 | Self::F87Pro | Self::F99 | Self::F99Pro => MODE_PER_KEY_OEM,
+        }
+    }
+
+    /// Default maximum hardware brightness (`9` on F75, `4` on F87/F87Pro/F99/F99Pro/F68).
+    pub const fn max_brightness(self) -> u8 {
+        match self {
+            Self::F75 => 9,
+            Self::F87 | Self::F87Pro | Self::F99 | Self::F99Pro | Self::F68 => 4,
+        }
+    }
+
+    /// True if this model has a physical rotary knob controlled by LED block byte `26`.
+    pub const fn has_knob(self) -> bool {
+        matches!(self, Self::F75 | Self::F99Pro)
+    }
+
+    /// True if this model has a side light bar / ambient strip controlled in the LED block.
+    pub const fn has_side_bar(self) -> bool {
+        matches!(self, Self::F75 | Self::F99 | Self::F99Pro)
+    }
+
+    /// Physical keycap layout for this AULA model.
+    pub const fn layout(self) -> KeyboardLayoutKind {
+        match self {
+            Self::F75 => KeyboardLayoutKind::Layout75Knob80,
+            Self::F87 | Self::F87Pro => KeyboardLayoutKind::LayoutTklAulaF87,
+            Self::F99 => KeyboardLayoutKind::Layout96F99,
+            Self::F99Pro => KeyboardLayoutKind::Layout96AulaF99Pro,
+            Self::F68 => KeyboardLayoutKind::Layout65AulaF68,
+        }
+    }
+
+    /// Layer-0 keyboard protocol tag for this AULA model.
+    pub const fn protocol(self) -> KeyboardProtocol {
+        match self {
+            Self::F75 => KeyboardProtocol::AulaF75,
+            Self::F87 | Self::F87Pro => KeyboardProtocol::AulaF87,
+            Self::F99 => KeyboardProtocol::AulaF99,
+            Self::F99Pro => KeyboardProtocol::AulaF99Pro,
+            Self::F68 => KeyboardProtocol::AulaF68,
+        }
+    }
+}
+
+/// Verified 6-byte hardware PSDs for **AULA F75 / F75 Pro** (including legacy revisions).
+pub const AULA_F75_PSDS: &[[u8; 6]] = &[
+    [0x03, 0x00, 0x00, 0x00, 0x00, 0xCD], // AULA F75 Tri-Mode (hub.aulacn.com / KB.ini)
+    [0x03, 0x00, 0x00, 0x00, 0x00, 0xC6], // AULA F75 legacy hardware rev
+    [0x03, 0x00, 0x00, 0x00, 0x00, 0xE1], // AULA F75 wired-only
+    [0x03, 0x00, 0x00, 0x00, 0x01, 0x91], // AULA F75 KR
+    [0x03, 0x00, 0x00, 0x00, 0x03, 0xC2], // AULA F75 / F75 Pro wild rev
+    [0x03, 0x00, 0x00, 0x00, 0x03, 0x66], // AULA F75 / F75 Pro wild rev
+];
+
+/// Verified 6-byte hardware PSDs for **AULA F87**.
+pub const AULA_F87_PSDS: &[[u8; 6]] = &[
+    [0x03, 0x00, 0x00, 0x00, 0x00, 0x8F], // AULA F87 (hub.aulacn.com)
+];
+
+/// Verified 6-byte hardware PSDs for **AULA F87 Pro** (including legacy revision).
+pub const AULA_F87_PRO_PSDS: &[[u8; 6]] = &[
+    [0x03, 0x00, 0x00, 0x00, 0x03, 0xE3], // AULA F87 Pro (hub.aulacn.com)
+    [0x03, 0x00, 0x00, 0x00, 0x00, 0x0B], // AULA F87 Pro legacy rev
+];
 
 /// Verified 6-byte hardware PSDs for standard **AULA F99** (tri-mode, wired-only, Noctis).
 pub const AULA_F99_PSDS: &[[u8; 6]] = &[
@@ -23,15 +103,28 @@ pub const AULA_F99_PSDS: &[[u8; 6]] = &[
     [0x03, 0x00, 0x00, 0x00, 0x03, 0xC3], // AULA F99 Noctis
 ];
 
+/// Verified 6-byte hardware PSDs for **AULA F99 Pro**.
+pub const AULA_F99_PRO_PSDS: &[[u8; 6]] = &[
+    [0x03, 0x00, 0x00, 0x00, 0x01, 0x58], // AULA F99 Pro (hub.aulacn.com)
+];
+
+/// Verified 6-byte hardware PSDs for **AULA F68**.
+pub const AULA_F68_PSDS: &[[u8; 6]] = &[
+    [0x06, 0x00, 0x00, 0x00, 0x00, 0xB6], // AULA F68 (hub.aulacn.com)
+];
+
 // ── USB Identifiers & HID Interfaces ──────────────────────────────────────────
 
 pub const AULA_WIRED_VID: u16 = 0x258A;
 pub const AULA_WIRED_PID: u16 = 0x010C;
+pub const AULA_F68_WIRED_PID: u16 = 0x019D;
 pub const AULA_WIRED_USAGE_PAGE: u16 = 0xFF00;
 pub const AULA_WIRED_USAGE: u16 = 0x0001;
 
 pub const AULA_DONGLE_VID: u16 = 0x3554;
 pub const AULA_DONGLE_PID: u16 = 0xFA09;
+pub const AULA_F68_DONGLE_VID: u16 = 0x258A;
+pub const AULA_F68_DONGLE_PID: u16 = 0x0150;
 pub const AULA_DONGLE_USAGE_PAGE: u16 = 0xFF02;
 pub const AULA_DONGLE_USAGE: u16 = 0x0002;
 
@@ -78,6 +171,7 @@ pub(super) const LED_COUNT: usize = 126;
 pub(super) const KNOB_MATRIX_SLOT: usize = 84;
 
 // Verified 128B LED & settings block offsets
+pub(super) const OFF_DEBOUNCE: usize = 3; // 0x03: Key debounce level 0..=4 (~1..5 ms)
 pub(super) const OFF_SELF_DEFINE: usize = 9;
 pub(super) const OFF_ACTIVE_MODE: usize = 10;
 pub(super) const OFF_CUSTOM_GROUP: usize = 11;
@@ -91,7 +185,8 @@ pub(super) const OFF_F99_AMBIENT_BRIGHT: usize = 30; // 0x1E: 0..=4
 const OFF_SLOTS_BASE: usize = 58; // 0x3A: 58 + 2*(hw - 1)
 pub(super) const OFF_F99_CUSTOM_BRIGHT: usize = 117; // 0x75: verified F99 per-key brightness offset
 
-pub(super) const MODE_PER_KEY_OEM: u8 = 21;
+pub(super) const MODE_PER_KEY_F68: u8 = 19; // 0x113 (275) on AULA F68
+pub(super) const MODE_PER_KEY_OEM: u8 = 21; // 0x115 (277) on F75/F87/F87Pro/F99/F99Pro
 pub(super) const MODE_PER_KEY_ALT: u8 = 32;
 const COLOR_NIBBLE_DAZZLE: u8 = 7;
 
@@ -107,53 +202,46 @@ const DEFAULT_PALETTE_7: [(u8, u8, u8); 7] = [
 
 // ── Pure Protocol Helpers (Unit-Tested) ───────────────────────────────────────
 
+/// True if `(vid, pid)` belongs exclusively to **AULA F68** (`258A:019D` wired or `258A:0150` 2.4G).
+pub const fn is_aula_f68_vid_pid(vid: u16, pid: u16) -> bool {
+    (vid == AULA_WIRED_VID && pid == AULA_F68_WIRED_PID)
+        || (vid == AULA_F68_DONGLE_VID && pid == AULA_F68_DONGLE_PID)
+}
+
 /// Verify the 6-byte hardware PSD belongs to a standard **AULA F99** (99-key, no knob).
-///
-/// Verified PSDs:
-/// - `03 00 00 00 00 A4` (AULA F99 tri-mode)
-/// - `03 00 00 00 00 9A` (AULA F99 wired-only / alt batch)
-/// - `03 00 00 00 03 C3` (AULA F99 Noctis)
-///
-/// Explicitly rejects AULA F99 Pro (`03 00 00 00 01 58`, which has a rotary knob and 21 shifted slots).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_aula_f99_psd(psd: &[u8]) -> bool {
     psd.len() >= 6 && AULA_F99_PSDS.iter().any(|known| psd[..6] == *known)
 }
 
-/// Verify the 6-byte hardware PSD belongs to an AULA F75 / F75 Pro revision.
+/// Verify the 6-byte hardware PSD belongs to a verified **AULA F75 / F75 Pro** revision.
 ///
-/// Known verified F75 PSDs all start with `[0x03, 0x00, 0x00, 0x00]`:
-/// - `03 00 00 00 00 CD` (F75 tri-mode, OpenRGB match)
-/// - `03 00 00 00 00 E1` (F75 wired-only)
-/// - `03 00 00 00 01 91` (F75 KR)
-/// - `03 00 00 00 03 C2` / `03 00 00 00 03 66` (F75 / F75 Pro wild revs)
-///
-/// Rejects sibling boards sharing `258A:010C` / `3554:FA09` and the `03 00 00 00` prefix:
-/// MCHOSE G75 Pro (`01 15`), MCHOSE G75 V2 (`03 35`), AULA F99 (`00 A4`/`00 9A`/`03 C3`),
-/// AULA F99 Pro (`01 58`), AULA F87 Pro (`00 0B`), Kreo Swarm (`00 BE`), LEOBOG Hi75C Pro (`00 A3`).
+/// Strictly allowlist-based so sibling Sinowealth boards sharing `258A:010C` / `3554:FA09`
+/// (all MCHOSE models, Kreo Swarm, LEOBOG Hi75C Pro, etc.) are NEVER misidentified as AULA.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_aula_f75_psd(psd: &[u8]) -> bool {
-    if psd.len() < 6 || psd[0] != 0x03 || psd[1] != 0x00 || psd[2] != 0x00 || psd[3] != 0x00 {
-        return false;
-    }
-    !matches!(
-        (psd[4], psd[5]),
-        (0x01, 0x15) // MCHOSE G75 Pro
-            | (0x03, 0x35) // MCHOSE G75 V2 (1K)
-            | (0x00, 0xA4) // AULA F99 Tri-Mode
-            | (0x00, 0x9A) // AULA F99 Wired
-            | (0x03, 0xC3) // AULA F99 Noctis
-            | (0x01, 0x58) // AULA F99 Pro (knob + shifted layout)
-            | (0x00, 0x0B) // AULA F87 Pro
-            | (0x00, 0xBE) // Kreo Swarm
-            | (0x00, 0xA3) // LEOBOG Hi75C Pro
-    )
+    psd.len() >= 6 && AULA_F75_PSDS.iter().any(|known| psd[..6] == *known)
 }
 
-/// Classify a 6-byte hardware PSD into a supported [`AulaModel`], or `None` for other boards.
+/// Classify a 6-byte hardware PSD into one of the 6 supported [`AulaModel`] variants,
+/// or `None` for any unknown / MCHOSE / non-AULA board.
 pub fn detect_aula_model(psd: &[u8]) -> Option<AulaModel> {
-    if is_aula_f99_psd(psd) {
-        Some(AulaModel::F99)
-    } else if is_aula_f75_psd(psd) {
+    if psd.len() < 6 {
+        return None;
+    }
+    let id = &psd[..6];
+    if AULA_F75_PSDS.iter().any(|k| id == *k) {
         Some(AulaModel::F75)
+    } else if AULA_F87_PSDS.iter().any(|k| id == *k) {
+        Some(AulaModel::F87)
+    } else if AULA_F87_PRO_PSDS.iter().any(|k| id == *k) {
+        Some(AulaModel::F87Pro)
+    } else if AULA_F99_PSDS.iter().any(|k| id == *k) {
+        Some(AulaModel::F99)
+    } else if AULA_F99_PRO_PSDS.iter().any(|k| id == *k) {
+        Some(AulaModel::F99Pro)
+    } else if AULA_F68_PSDS.iter().any(|k| id == *k) {
+        Some(AulaModel::F68)
     } else {
         None
     }
@@ -275,13 +363,48 @@ pub fn is_valid_led_block(block: &[u8]) -> bool {
         && block[LED_MAGIC_OFFSET + 1] == 0xA5
 }
 
+/// Locate the per-effect table base inside the 128B LED block via `0xFF 0xFF` / `0xFF 0xF0`
+/// marker (`findSecond255Index` in `SPEC.md` §3.2), falling back to `OFF_SLOTS_BASE` (`0x3A`).
+fn effect_table_base(block: &[u8; LED_BLOCK_LEN]) -> usize {
+    for i in 0..LED_BLOCK_LEN.saturating_sub(4) {
+        if block[i] == 0xFF && (block[i + 1] == 0xFF || block[i + 1] == 0xF0) {
+            return i + 2;
+        }
+    }
+    OFF_SLOTS_BASE
+}
+
 /// Byte offset of per-effect `(brightness, speed|color)` slot inside the 128B LED block.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn led_effect_slot_offset(hw_effect: u8) -> Option<usize> {
     if (1..=34).contains(&hw_effect) {
         Some(OFF_SLOTS_BASE + 2 * (hw_effect as usize - 1))
     } else {
         None
     }
+}
+
+fn led_effect_slot_offset_in_block(block: &[u8; LED_BLOCK_LEN], hw_effect: u8) -> Option<usize> {
+    if !(1..=34).contains(&hw_effect) {
+        return None;
+    }
+    let off = effect_table_base(block) + 2 * (hw_effect as usize - 1);
+    (off + 1 < LED_MAGIC_OFFSET).then_some(off)
+}
+
+/// Reassemble indexed 14-byte chunks (`0..total`) into a contiguous payload buffer.
+///
+/// Always appends all 14 bytes `pkt[5..19]` for every packet in index order (`0..total`) so
+/// chunks containing trailing zeros never shift subsequent offsets (crucial for Layer 1 Fn reads).
+pub fn reassemble_dongle_chunks(slots: &[Option<[u8; DONGLE_MAX_CHUNK]>], total: usize) -> Option<Vec<u8>> {
+    if total == 0 || slots.len() < total || !slots[..total].iter().all(Option::is_some) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total * DONGLE_MAX_CHUNK);
+    for slot in &slots[..total] {
+        out.extend_from_slice(&slot.unwrap());
+    }
+    Some(out)
 }
 
 /// Read RGB triplet for built-in effect `hw` (`1..=18`) and palette color index `c` (`0..=6`).
@@ -349,25 +472,30 @@ pub fn apply_led_block_to_state_for(
     rgb_tab: &[u8],
     kb: &mut KeyboardState,
 ) {
+    let custom_mode = model.custom_rgb_mode();
     let raw_mode = block[OFF_ACTIVE_MODE];
-    let is_per_key = raw_mode == MODE_PER_KEY_OEM
+    let is_per_key = raw_mode == custom_mode
         || raw_mode == MODE_PER_KEY_ALT
         || (block[OFF_SELF_DEFINE] == 1 && raw_mode != 0);
 
     if is_per_key {
-        kb.rgb.mode = MODE_PER_KEY_OEM;
+        kb.rgb.mode = custom_mode;
         let raw_b = match model {
-            AulaModel::F99 => {
+            AulaModel::F99 | AulaModel::F99Pro => {
                 let b75 = block[OFF_F99_CUSTOM_BRIGHT];
                 if b75 != 0 {
                     b75
                 } else {
-                    block[led_effect_slot_offset(MODE_PER_KEY_OEM).unwrap_or(98)]
+                    led_effect_slot_offset_in_block(block, custom_mode)
+                        .map(|o| block[o])
+                        .unwrap_or(0)
                 }
             }
-            AulaModel::F75 => block[led_effect_slot_offset(MODE_PER_KEY_OEM).unwrap_or(98)],
+            _ => led_effect_slot_offset_in_block(block, custom_mode)
+                .map(|o| block[o])
+                .unwrap_or(0),
         };
-        if model == AulaModel::F99 && raw_b > 4 {
+        if model.max_brightness() < 9 && raw_b > model.max_brightness() {
             kb.max_brightness = 9;
         }
         kb.rgb.brightness = raw_b.min(kb.max_brightness.max(1));
@@ -378,9 +506,9 @@ pub fn apply_led_block_to_state_for(
     } else {
         let hw = raw_mode.clamp(1, 18);
         kb.rgb.mode = hw;
-        if let Some(off) = led_effect_slot_offset(hw) {
+        if let Some(off) = led_effect_slot_offset_in_block(block, hw) {
             let raw_b = block[off];
-            if model == AulaModel::F99 && raw_b > 4 {
+            if model.max_brightness() < 9 && raw_b > model.max_brightness() {
                 kb.max_brightness = 9;
             }
             kb.rgb.brightness = raw_b.min(kb.max_brightness.max(1));
@@ -394,22 +522,24 @@ pub fn apply_led_block_to_state_for(
         }
     }
 
+    kb.aula_debounce_level = Some(block[OFF_DEBOUNCE].min(4));
     kb.win_key_lock = block[OFF_WIN_LOCK] != 0;
     let sleep_secs = (block[OFF_SLEEP_30S].min(40) as u16) * 30;
     kb.sleep.rf24_idle_secs = sleep_secs;
     kb.sleep.bt_idle_secs = sleep_secs;
     kb.mac_mode = block[OFF_OS_MODE] == 2;
 
-    match model {
-        AulaModel::F75 => {
-            kb.aula_side_bar_mode = Some(block[OFF_SIDE_BAR].min(3));
-            kb.aula_knob_mode = Some(if block[OFF_KNOB_MODE] == 1 { 1 } else { 0 });
-        }
-        AulaModel::F99 => {
-            kb.aula_knob_mode = None;
-            kb.aula_side_bar_mode = Some(block[OFF_F99_AMBIENT_MODE].min(3));
-        }
-    }
+    kb.aula_knob_mode = if model.has_knob() {
+        Some(if block[OFF_KNOB_MODE] == 1 { 1 } else { 0 })
+    } else {
+        None
+    };
+
+    kb.aula_side_bar_mode = match model {
+        AulaModel::F75 => Some(block[OFF_SIDE_BAR].min(3)),
+        AulaModel::F99 | AulaModel::F99Pro => Some(block[OFF_F99_AMBIENT_MODE].min(3)),
+        AulaModel::F87 | AulaModel::F87Pro | AulaModel::F68 => None,
+    };
 }
 
 /// Decode the 128-byte LED & settings block (+ optional `RgbTab`) into `KeyboardState` (AULA F75).
@@ -422,6 +552,17 @@ pub fn apply_led_block_to_state(
     apply_led_block_to_state_for(AulaModel::F75, block, rgb_tab, kb);
 }
 
+/// Alias for [`apply_led_block_to_state_for`] matching `SPEC.md` §3.2 naming.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn decode_led_block_into_state(
+    model: AulaModel,
+    block: &[u8; LED_BLOCK_LEN],
+    rgb_tab: &[u8],
+    kb: &mut KeyboardState,
+) {
+    apply_led_block_to_state_for(model, block, rgb_tab, kb);
+}
+
 /// Apply `KeyboardRgbState` into a 128B LED block in-place for `model` (preserving unknown bytes).
 pub fn encode_rgb_into_led_block_for(
     model: AulaModel,
@@ -429,19 +570,24 @@ pub fn encode_rgb_into_led_block_for(
     rgb: KeyboardRgbState,
     max_brightness: u8,
 ) {
+    let custom_mode = model.custom_rgb_mode();
     let max_b = max_brightness.clamp(1, 9);
+    let is_custom = rgb.mode == custom_mode
+        || rgb.mode == MODE_PER_KEY_OEM
+        || rgb.mode == MODE_PER_KEY_F68
+        || rgb.mode == MODE_PER_KEY_ALT;
     if rgb.mode == 0 {
         block[OFF_SELF_DEFINE] = 0;
         block[OFF_ACTIVE_MODE] = 0;
-    } else if rgb.mode == MODE_PER_KEY_OEM || rgb.mode == MODE_PER_KEY_ALT {
+    } else if is_custom {
         block[OFF_SELF_DEFINE] = 1;
-        block[OFF_ACTIVE_MODE] = MODE_PER_KEY_OEM;
+        block[OFF_ACTIVE_MODE] = custom_mode;
         block[OFF_CUSTOM_GROUP] = 0x20;
         let bri = rgb.brightness.min(max_b);
         match model {
-            AulaModel::F99 => block[OFF_F99_CUSTOM_BRIGHT] = bri,
-            AulaModel::F75 => {
-                if let Some(off) = led_effect_slot_offset(MODE_PER_KEY_OEM) {
+            AulaModel::F99 | AulaModel::F99Pro => block[OFF_F99_CUSTOM_BRIGHT] = bri,
+            _ => {
+                if let Some(off) = led_effect_slot_offset_in_block(block, custom_mode) {
                     block[off] = bri;
                 }
             }
@@ -450,7 +596,7 @@ pub fn encode_rgb_into_led_block_for(
         let hw = rgb.mode.clamp(1, 18);
         block[OFF_SELF_DEFINE] = 0;
         block[OFF_ACTIVE_MODE] = hw;
-        if let Some(off) = led_effect_slot_offset(hw) {
+        if let Some(off) = led_effect_slot_offset_in_block(block, hw) {
             block[off] = rgb.brightness.min(max_b);
             let color_nibble = if rgb.dazzle { COLOR_NIBBLE_DAZZLE } else { 0 };
             block[off + 1] = (rgb.speed.min(4) << 4) | color_nibble;
@@ -462,6 +608,13 @@ pub fn encode_rgb_into_led_block_for(
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_rgb_into_led_block(block: &mut [u8; LED_BLOCK_LEN], rgb: KeyboardRgbState) {
     encode_rgb_into_led_block_for(AulaModel::F75, block, rgb, 9);
+}
+
+/// Apply hardware key debounce level (`block[3]`, `0..=4`, ~1–5 ms) into a 128B LED block in-place.
+pub fn encode_aula_debounce_into_led_block(block: &mut [u8; LED_BLOCK_LEN], level: u8) -> u8 {
+    let clamped = level.min(4);
+    block[OFF_DEBOUNCE] = clamped;
+    clamped
 }
 
 /// Apply Win-Lock and OS mode (Windows/Mac) into a 128B LED block in-place.
@@ -488,24 +641,31 @@ pub fn encode_sleep_into_led_block(block: &mut [u8; LED_BLOCK_LEN], secs: u16) -
     (units as u16) * 30
 }
 
-/// Apply Knob mode (F75 only) and Side/Ambient Light Strip mode into a 128B LED block.
+/// Apply Knob mode (only when `model.has_knob()`) and Side/Ambient Light Strip mode
+/// (only when `model.has_side_bar()`) into a 128B LED block without clobbering unused bytes
+/// on models that lack those features (`F87`, `F87Pro`, `F68`).
 pub fn encode_aula_extras_into_led_block_for(
     model: AulaModel,
     block: &mut [u8; LED_BLOCK_LEN],
     knob_mode: u8,
     side_bar_mode: u8,
 ) {
-    let side = side_bar_mode.min(3);
-    match model {
-        AulaModel::F75 => {
-            block[OFF_KNOB_MODE] = knob_mode.min(1);
-            block[OFF_SIDE_BAR] = side;
-        }
-        AulaModel::F99 => {
-            block[OFF_F99_AMBIENT_MODE] = side;
-            if side > 0 && block[OFF_F99_AMBIENT_BRIGHT] == 0 {
-                block[OFF_F99_AMBIENT_BRIGHT] = 4;
+    if model.has_knob() {
+        block[OFF_KNOB_MODE] = knob_mode.min(1);
+    }
+    if model.has_side_bar() {
+        let side = side_bar_mode.min(3);
+        match model {
+            AulaModel::F75 => {
+                block[OFF_SIDE_BAR] = side;
             }
+            AulaModel::F99 | AulaModel::F99Pro => {
+                block[OFF_F99_AMBIENT_MODE] = side;
+                if side > 0 && block[OFF_F99_AMBIENT_BRIGHT] == 0 {
+                    block[OFF_F99_AMBIENT_BRIGHT] = 4;
+                }
+            }
+            AulaModel::F87 | AulaModel::F87Pro | AulaModel::F68 => {}
         }
     }
 }
@@ -571,10 +731,10 @@ pub fn decode_per_key_planes(buf: &[u8]) -> Vec<(u8, u8, u8)> {
     decode_per_key_planes_for(AulaModel::F75, buf)
 }
 
-/// Convert a GearApp internal 4-byte keymap entry into AULA F75 wire format.
+/// Convert a GearApp internal 4-byte keymap entry into AULA Sinowealth wire format (`SPEC.md` §4.3).
 pub fn encode_aula_keymap_entry(entry: [u8; 4]) -> [u8; 4] {
     match entry[0] {
-        // Standard key, pure modifier (0xE0..=0xE7), or modifier+key combo.
+        // Standard key, pure modifier (0xE0..=0xE7), or modifier+key combo -> [00, mod, 00, hid].
         0 => {
             let mod_mask = entry[1];
             let key = entry[2];
@@ -585,10 +745,27 @@ pub fn encode_aula_keymap_entry(entry: [u8; 4]) -> [u8; 4] {
                 [0x00, mod_mask, 0x00, key]
             }
         }
-        // Consumer / Media: GearApp stores [3, 0, lo, hi] -> AULA wire [0x02, 0x00, hi, lo].
+        // Mouse button: GearApp [1, btn, 0, 0] (or legacy Akko [1, 0, 240..=244, 0]) -> [01, btn, 01, 00].
+        1 => {
+            let btn = if entry[1] != 0 {
+                entry[1]
+            } else if (240..=244).contains(&entry[2]) {
+                entry[2] - 239
+            } else {
+                0
+            };
+            [0x01, btn, 0x01, 0x00]
+        }
+        // Consumer / Media: GearApp [3, 0, lo, hi] -> AULA wire [02, 00, hi, lo].
         3 => [0x02, 0x00, entry[3], entry[2]],
-        // Fn layer shift key: GearApp [10, 1, 0, 0] -> AULA wire [0x0D, 0x00, 0x00, 0x00].
-        10 => [0x0D, 0x00, 0x00, 0x00],
+        // Macro trigger: GearApp [9, mode, idx, count] -> AULA wire [03, mode, count, idx].
+        9 => [0x03, entry[1], entry[3], entry[2]],
+        // Fn / Fn2 layer shift: GearApp [10, 1, 0, 0] -> [0D, 00, 00, 00]; [10, 2, 0, 0] -> [0D, 01, 00, 00].
+        10 => [0x0D, entry[1].saturating_sub(1), 0x00, 0x00],
+        // System / built-in Fn special (0x07): lossless [11, b1, b2, b3] -> [07, b1, b2, b3].
+        11 => [0x07, entry[1], entry[2], entry[3]],
+        // Onboard lighting / built-in Fn (0x08): lossless [12, b1, b2, b3] -> [08, b1, b2, b3].
+        12 => [0x08, entry[1], entry[2], entry[3]],
         // Unknown / disabled.
         _ => [0x00, 0x00, 0x00, 0x00],
     }
@@ -612,15 +789,18 @@ pub fn encode_aula_keymap_entry_for_slot(slot: usize, entry: [u8; 4]) -> [u8; 4]
     encode_aula_keymap_entry_for_slot_model(AulaModel::F75, slot, entry)
 }
 
-/// Convert an AULA F75 4-byte wire keymap entry into GearApp internal `[u8; 4]` format.
+/// Convert an AULA Sinowealth 4-byte wire keymap entry into GearApp internal `[u8; 4]` format
+/// (`SPEC.md` §4.3).
 ///
-/// Opaque firmware-special entries (`0x07`, `0x08`, `0x03`, etc.) map cleanly without error
-/// while the raw layer buffer preserves their exact wire bytes during RMW writes.
+/// Decodes all standard, modifier, combo (both byte orders), mouse (both forms), consumer
+/// (canonical & `HV` swapped forms), macro (`0x03`), Fn/Fn2 (`0x0D`), system (`0x07` -> `11`),
+/// and lighting (`0x08` -> `12`) entries losslessly. Any other opaque `b0` (such as F87 advanced
+/// keys `0x20..=0x22`) stays preserved in the cached raw 512B layer buffer during RMW writes.
 pub fn decode_aula_keymap_entry(wire: [u8; 4]) -> [u8; 4] {
     match wire[0] {
         0x00 => {
             let mod_mask = wire[1];
-            let hid = wire[3];
+            let hid = if wire[3] != 0 { wire[3] } else { wire[2] };
             if hid == 0 && mod_mask != 0 && mod_mask.is_power_of_two() {
                 let key = 0xE0 + mod_mask.trailing_zeros() as u8;
                 [0, 0, key, 0]
@@ -628,13 +808,42 @@ pub fn decode_aula_keymap_entry(wire: [u8; 4]) -> [u8; 4] {
                 [0, mod_mask, hid, 0]
             }
         }
-        // Consumer / Media: AULA [0x02, 0x00, hi, lo] -> GearApp [3, 0, lo, hi].
-        0x02 => [3, 0, wire[3], wire[2]],
-        // Fn key: AULA [0x0D, 0x00, 0x00, 0x00] -> GearApp [10, 1, 0, 0].
-        0x0D => [10, 1, 0, 0],
-        // Factory default knob press (07 00 00 1D = Mute / Next Effect) displays as Mute.
-        0x07 if wire[3] == 0x1D => [3, 0, 0xE2, 0],
-        // Other opaque special / lighting / macro entries remain preserved in raw buffer.
+        // Mouse buttons: both [01, btn, 01, 00] and [01, btn, 00, 01] -> [1, btn, 0, 0].
+        0x01 => [1, wire[1], 0, 0],
+        // Consumer / Media: canonical [02, 00, hi, lo] and swapped HV forms -> [3, 0, lo, hi].
+        0x02 => {
+            let (hi, lo) = (wire[2], wire[3]);
+            if hi != 0
+                && lo == 0
+                && matches!(
+                    hi,
+                    0x6F | 0x70 | 0xB5 | 0xB6 | 0xB7 | 0xCD | 0xE2 | 0xE9 | 0xEA
+                )
+            {
+                [3, 0, hi, 0]
+            } else if matches!(
+                (hi, lo),
+                (0x83, 0x01)
+                    | (0x8A, 0x01)
+                    | (0x92, 0x01)
+                    | (0x94, 0x01)
+                    | (0x23, 0x02)
+                    | (0x2A, 0x02)
+            ) {
+                [3, 0, hi, lo]
+            } else {
+                [3, 0, lo, hi]
+            }
+        }
+        // Macro trigger: [03, mode, count, idx] -> [9, mode, idx, count].
+        0x03 => [9, wire[1], wire[3], wire[2]],
+        // System / built-in Fn special: [07, b1, b2, b3] -> [11, b1, b2, b3] (lossless).
+        0x07 => [11, wire[1], wire[2], wire[3]],
+        // Onboard lighting / built-in Fn: [08, b1, b2, b3] -> [12, b1, b2, b3] (lossless).
+        0x08 => [12, wire[1], wire[2], wire[3]],
+        // Fn / Fn2 shift: [0D, 00, 00, 00] -> [10, 1, 0, 0]; [0D, 01, 00, 00] -> [10, 2, 0, 0].
+        0x0D => [10, wire[1].saturating_add(1), 0, 0],
+        // Other opaque codes (e.g. 0x20/0x21/0x22 advanced keys on F87) preserved in raw buffer.
         _ => [0, 0, 0, 0],
     }
 }
@@ -655,40 +864,70 @@ pub fn decode_aula_keymap_layer(raw: &[u8]) -> Vec<[u8; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{default_aula_f75_state, default_aula_f99_state};
+    use super::super::{default_aula_f75_state, default_aula_f99_state, default_aula_model_state};
     use super::*;
 
     #[test]
-    fn psd_matching_accepts_all_f75_revs_and_rejects_sibling_boards() {
-        // Verified AULA F75 / F75 Pro revisions
+    fn psd_matching_accepts_all_six_aula_models_and_rejects_mchose_and_siblings() {
+        // 1. AULA F75 / F75 Pro (including all legacy revisions)
         for psd in [
-            [0x03, 0x00, 0x00, 0x00, 0x00, 0xCD], // Tri-mode (OpenRGB)
+            [0x03, 0x00, 0x00, 0x00, 0x00, 0xCD], // Tri-mode (hub.aulacn.com / KB.ini)
+            [0x03, 0x00, 0x00, 0x00, 0x00, 0xC6], // Legacy rev
             [0x03, 0x00, 0x00, 0x00, 0x00, 0xE1], // Wired-only
             [0x03, 0x00, 0x00, 0x00, 0x01, 0x91], // F75 KR
-            [0x03, 0x00, 0x00, 0x00, 0x03, 0xC2], // Battray rev
-            [0x03, 0x00, 0x00, 0x00, 0x03, 0x66], // Aula-Manager rev
+            [0x03, 0x00, 0x00, 0x00, 0x03, 0xC2], // Wild rev
+            [0x03, 0x00, 0x00, 0x00, 0x03, 0x66], // Wild rev
         ] {
             assert!(is_aula_f75_psd(&psd), "expected F75 match for {psd:02X?}");
             assert_eq!(detect_aula_model(&psd), Some(AulaModel::F75));
         }
 
-        // Verified standard AULA F99 revisions (99-key, no knob)
+        // 2. AULA F87
+        assert_eq!(
+            detect_aula_model(&[0x03, 0x00, 0x00, 0x00, 0x00, 0x8F]),
+            Some(AulaModel::F87)
+        );
+
+        // 3. AULA F87 Pro (current + legacy 00 0B)
         for psd in [
-            [0x03, 0x00, 0x00, 0x00, 0x00, 0xA4], // AULA F99 Tri-Mode
-            [0x03, 0x00, 0x00, 0x00, 0x00, 0x9A], // AULA F99 Wired / alt batch
-            [0x03, 0x00, 0x00, 0x00, 0x03, 0xC3], // AULA F99 Noctis
+            [0x03, 0x00, 0x00, 0x00, 0x03, 0xE3],
+            [0x03, 0x00, 0x00, 0x00, 0x00, 0x0B],
+        ] {
+            assert_eq!(detect_aula_model(&psd), Some(AulaModel::F87Pro));
+        }
+
+        // 4. AULA F99 (tri-mode + legacy revs)
+        for psd in [
+            [0x03, 0x00, 0x00, 0x00, 0x00, 0xA4], // Tri-Mode
+            [0x03, 0x00, 0x00, 0x00, 0x00, 0x9A], // Wired / alt batch
+            [0x03, 0x00, 0x00, 0x00, 0x03, 0xC3], // Noctis
         ] {
             assert!(is_aula_f99_psd(&psd), "expected F99 match for {psd:02X?}");
             assert!(!is_aula_f75_psd(&psd), "F99 must NOT match F75: {psd:02X?}");
             assert_eq!(detect_aula_model(&psd), Some(AulaModel::F99));
         }
 
-        // Sibling boards sharing 258A:010C / 3554:FA09 MUST be rejected by both F75 and F99
+        // 5. AULA F99 Pro
+        assert_eq!(
+            detect_aula_model(&[0x03, 0x00, 0x00, 0x00, 0x01, 0x58]),
+            Some(AulaModel::F99Pro)
+        );
+
+        // 6. AULA F68
+        assert_eq!(
+            detect_aula_model(&[0x06, 0x00, 0x00, 0x00, 0x00, 0xB6]),
+            Some(AulaModel::F68)
+        );
+        assert!(is_aula_f68_vid_pid(AULA_WIRED_VID, AULA_F68_WIRED_PID));
+        assert!(is_aula_f68_vid_pid(AULA_F68_DONGLE_VID, AULA_F68_DONGLE_PID));
+        assert!(!is_aula_f68_vid_pid(AULA_WIRED_VID, AULA_WIRED_PID));
+        assert!(!is_aula_f68_vid_pid(AULA_DONGLE_VID, AULA_DONGLE_PID));
+
+        // MCHOSE & unrelated Sinowealth boards MUST be rejected
         for other in [
             [0x03, 0x00, 0x00, 0x00, 0x01, 0x15], // MCHOSE G75 Pro
             [0x03, 0x00, 0x00, 0x00, 0x03, 0x35], // MCHOSE G75 V2 (1K)
-            [0x03, 0x00, 0x00, 0x00, 0x01, 0x58], // AULA F99 Pro (knob + shifted slots)
-            [0x03, 0x00, 0x00, 0x00, 0x00, 0x0B], // AULA F87 Pro
+            [0x03, 0x00, 0x00, 0x00, 0x01, 0x20], // Unlisted MCHOSE / sibling
             [0x03, 0x00, 0x00, 0x00, 0x00, 0xBE], // Kreo Swarm
             [0x03, 0x00, 0x00, 0x00, 0x00, 0xA3], // LEOBOG Hi75C Pro
             [0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // Uninitialized / empty
@@ -696,15 +935,81 @@ mod tests {
         ] {
             assert!(!is_aula_f75_psd(&other), "F75 must reject {other:02X?}");
             assert!(!is_aula_f99_psd(&other), "F99 must reject {other:02X?}");
-            assert_eq!(detect_aula_model(&other), None);
+            assert_eq!(detect_aula_model(&other), None, "must reject {other:02X?}");
         }
-        assert!(!is_aula_f75_psd(&[0x03, 0x00, 0x00]));
-        assert!(!is_aula_f99_psd(&[0x03, 0x00, 0x00]));
+        assert_eq!(detect_aula_model(&[0x03, 0x00, 0x00]), None);
     }
 
     #[test]
-    fn f99_led_block_uses_ambient_strip_28_and_custom_brightness_117() {
+    fn f68_uses_0x113_custom_mode_and_does_not_clobber_knob_or_sidebar() {
         let mut block = [0u8; LED_BLOCK_LEN];
+        block[3] = 3; // debounce level 3
+        block[18] = 0xAA; // unused side bar byte on F68
+        block[26] = 0xBB; // unused knob byte on F68
+        block[28] = 0xCC; // unused ambient byte on F68
+        block[56] = 0xFF;
+        block[57] = 0xFF;
+        block[126] = 0x5A;
+        block[127] = 0xA5;
+
+        // Encoding extras on F68 / F87 / F87Pro must NOT clobber knob (26) or side bar (18/28)
+        for no_extra_model in [AulaModel::F68, AulaModel::F87, AulaModel::F87Pro] {
+            let mut b = block;
+            encode_aula_extras_into_led_block_for(no_extra_model, &mut b, 1, 3);
+            assert_eq!(b[18], 0xAA);
+            assert_eq!(b[26], 0xBB);
+            assert_eq!(b[28], 0xCC);
+        }
+
+        // F68 custom LED mode encodes as 0x113 (block[9]=1, block[10]=19)
+        let f68_pk = KeyboardRgbState {
+            mode: MODE_PER_KEY_F68,
+            brightness: 4,
+            speed: 2,
+            color: (0x38, 0x98, 0xFF),
+            dazzle: false,
+            option: 0,
+        };
+        encode_rgb_into_led_block_for(AulaModel::F68, &mut block, f68_pk, 4);
+        assert_eq!(block[OFF_SELF_DEFINE], 1);
+        assert_eq!(block[OFF_ACTIVE_MODE], 19);
+        assert_eq!(block[led_effect_slot_offset(19).unwrap()], 4);
+
+        let mut kb_f68 = default_aula_model_state(AulaModel::F68, true);
+        let tab = default_rgb_tab(false);
+        decode_led_block_into_state(AulaModel::F68, &block, &tab, &mut kb_f68);
+        assert_eq!(kb_f68.rgb.mode, 19);
+        assert_eq!(kb_f68.rgb.brightness, 4);
+        assert_eq!(kb_f68.aula_debounce_level, Some(3));
+        assert_eq!(kb_f68.aula_knob_mode, None);
+        assert_eq!(kb_f68.aula_side_bar_mode, None);
+
+        // Meanwhile F87 / F75 / F99Pro use 0x115 (block[9]=1, block[10]=21)
+        let mut block_f87 = block;
+        let f87_pk = KeyboardRgbState {
+            mode: MODE_PER_KEY_OEM,
+            brightness: 3,
+            speed: 2,
+            color: (0x38, 0x98, 0xFF),
+            dazzle: false,
+            option: 0,
+        };
+        encode_rgb_into_led_block_for(AulaModel::F87, &mut block_f87, f87_pk, 4);
+        assert_eq!(block_f87[OFF_SELF_DEFINE], 1);
+        assert_eq!(block_f87[OFF_ACTIVE_MODE], 21);
+        assert_eq!(block_f87[led_effect_slot_offset(21).unwrap()], 3);
+
+        let mut kb_f87 = default_aula_model_state(AulaModel::F87, false);
+        decode_led_block_into_state(AulaModel::F87, &block_f87, &tab, &mut kb_f87);
+        assert_eq!(kb_f87.rgb.mode, 21);
+        assert_eq!(kb_f87.rgb.brightness, 3);
+        assert_eq!(kb_f87.aula_debounce_level, Some(3));
+    }
+
+    #[test]
+    fn f99_and_f99_pro_led_block_uses_ambient_strip_28_and_custom_brightness_117() {
+        let mut block = [0u8; LED_BLOCK_LEN];
+        block[3] = 1; // debounce level 1
         block[26] = 0x77; // Untouched knob byte on F99
         block[28] = 2; // Ambient strip mode (Breathing/Gradient)
         block[30] = 0; // Strip brightness starts 0
@@ -716,6 +1021,12 @@ mod tests {
         assert_eq!(block[26], 0x77);
         assert_eq!(block[OFF_F99_AMBIENT_MODE], 3);
         assert_eq!(block[OFF_F99_AMBIENT_BRIGHT], 4);
+
+        // Encoding F99 Pro extras writes BOTH knob (26) and ambient strip (28)
+        let mut pro_block = block;
+        encode_aula_extras_into_led_block_for(AulaModel::F99Pro, &mut pro_block, 1, 2);
+        assert_eq!(pro_block[OFF_KNOB_MODE], 1);
+        assert_eq!(pro_block[OFF_F99_AMBIENT_MODE], 2);
 
         // Encoding F99 per-key mode 21 writes custom brightness at 0x75 (117)
         let pk_rgb = KeyboardRgbState {
@@ -737,6 +1048,7 @@ mod tests {
         assert_eq!(kb.rgb.mode, MODE_PER_KEY_OEM);
         assert_eq!(kb.rgb.brightness, 4);
         assert_eq!(kb.max_brightness, 4);
+        assert_eq!(kb.aula_debounce_level, Some(1));
         assert_eq!(kb.aula_knob_mode, None);
         assert_eq!(kb.aula_side_bar_mode, Some(3));
 
@@ -745,6 +1057,37 @@ mod tests {
         apply_led_block_to_state_for(AulaModel::F99, &block, &tab, &mut kb);
         assert_eq!(kb.max_brightness, 9);
         assert_eq!(kb.rgb.brightness, 8);
+    }
+
+    #[test]
+    fn debounce_block3_rmw_clamps_and_preserves_other_bytes() {
+        let mut block = [0u8; LED_BLOCK_LEN];
+        block[1] = 0x05;
+        block[3] = 0x02;
+        block[24] = 10;
+        block[126] = 0x5A;
+        block[127] = 0xA5;
+
+        assert_eq!(encode_aula_debounce_into_led_block(&mut block, 0), 0);
+        assert_eq!(block[OFF_DEBOUNCE], 0);
+        assert_eq!(encode_aula_debounce_into_led_block(&mut block, 4), 4);
+        assert_eq!(block[OFF_DEBOUNCE], 4);
+        // Clamped above 4
+        assert_eq!(encode_aula_debounce_into_led_block(&mut block, 9), 4);
+        assert_eq!(block[OFF_DEBOUNCE], 4);
+        // Other bytes & trailer untouched
+        assert_eq!(block[1], 0x05);
+        assert_eq!(block[24], 10);
+        assert!(is_valid_led_block(&block));
+
+        let mut kb = default_aula_f75_state(false);
+        decode_led_block_into_state(AulaModel::F75, &block, &default_rgb_tab(true), &mut kb);
+        assert_eq!(kb.aula_debounce_level, Some(4));
+
+        // Out-of-range firmware byte clamps cleanly on decode
+        block[OFF_DEBOUNCE] = 0xFF;
+        decode_led_block_into_state(AulaModel::F75, &block, &default_rgb_tab(true), &mut kb);
+        assert_eq!(kb.aula_debounce_level, Some(4));
     }
 
     #[test]
@@ -758,6 +1101,13 @@ mod tests {
         );
         assert!(psd_req[8..].iter().all(|&b| b == 0));
 
+        // Wired 0x83 Fn keymap read: len = 504 (0x01F8 = [0xF8, 0x01]), sub = 1
+        let fn_req = build_wired_packet(WCMD_KEYMAP | 0x80, 1, 1, 0, KEYMAP_DONGLE_LEN as u16, &[]);
+        assert_eq!(
+            &fn_req[..8],
+            &[0x06, 0x83, 0x01, 0x00, 0x01, 0x00, 0xF8, 0x01]
+        );
+
         // Per-key 384B (0x0180 LE)
         let payload = [0xAA; 16];
         let pk = build_wired_packet(WCMD_PER_KEY, 0x00, 1, 0, 384, &payload);
@@ -766,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn dongle_20b_chunking_checksum_and_nak_detection() {
+    fn dongle_20b_chunking_indexed_reassembly_and_nak_detection() {
         // 2.4G PSD probe: [0x13, 0x05, 0x01, 0x00, 0x00, ..., 0x19]
         let psd = build_dongle_packet(DCMD_PSD, 1, 0, 0, &[]);
         assert_eq!(psd.len(), 20);
@@ -791,6 +1141,28 @@ mod tests {
         for p in &pkts {
             assert_eq!(p[19], dongle_checksum(&p[..19]));
         }
+
+        // Out-of-order 36-packet Layer 1 reassembly preserves all 14B per packet (no mid-stream trim!)
+        let mut expected_504 = vec![0u8; KEYMAP_DONGLE_LEN];
+        expected_504[0..4].copy_from_slice(&[0x07, 0x00, 0x00, 0x05]);
+        // Chunk 1 has trailing zeros — must NOT shift chunk 2's offset!
+        expected_504[14..18].copy_from_slice(&[0x08, 0x01, 0x00, 0x00]);
+        expected_504[500..504].copy_from_slice(&[0x0D, 0x00, 0x00, 0x00]);
+
+        let total_pkts = expected_504.len() / DONGLE_MAX_CHUNK; // 36
+        let mut slots: Vec<Option<[u8; DONGLE_MAX_CHUNK]>> = vec![None; total_pkts];
+        // Insert in reverse order to verify out-of-order reassembly
+        for idx in (0..total_pkts).rev() {
+            let mut c = [0u8; DONGLE_MAX_CHUNK];
+            c.copy_from_slice(&expected_504[idx * 14..(idx + 1) * 14]);
+            slots[idx] = Some(c);
+        }
+        let reassembled = reassemble_dongle_chunks(&slots, total_pkts).unwrap();
+        assert_eq!(reassembled, expected_504);
+
+        // Missing packet returns None
+        slots[17] = None;
+        assert!(reassemble_dongle_chunks(&slots, total_pkts).is_none());
 
         // NAK detection
         let mut ack = [0u8; 20];
@@ -869,6 +1241,7 @@ mod tests {
         assert_eq!(kb.rgb.speed, 4);
         assert!(!kb.rgb.dazzle);
         assert_eq!(kb.rgb.color, (0x12, 0x34, 0x56));
+        assert_eq!(kb.aula_debounce_level, Some(2));
         assert_eq!(kb.aula_knob_mode, Some(1));
         assert_eq!(kb.aula_side_bar_mode, Some(3));
         assert_eq!(kb.sleep.rf24_idle_secs, 1200);
@@ -927,61 +1300,121 @@ mod tests {
     }
 
     #[test]
-    fn keymap_entry_roundtrips_and_raw_slots_preserve_opaque_fn_entries() {
-        // Normal key: A (HID 0x04)
+    fn keymap_entry_lossless_roundtrips_all_sinowealth_opcodes() {
+        // 0x00: No-op / disabled
+        assert_eq!(encode_aula_keymap_entry([0, 0, 0, 0]), [0, 0, 0, 0]);
+        assert_eq!(decode_aula_keymap_entry([0, 0, 0, 0]), [0, 0, 0, 0]);
+
+        // 0x00: Normal HID key (A = 0x04)
         let w_a = encode_aula_keymap_entry([0, 0, 0x04, 0]);
         assert_eq!(w_a, [0x00, 0x00, 0x00, 0x04]);
         assert_eq!(decode_aula_keymap_entry(w_a), [0, 0, 0x04, 0]);
 
-        // Pure modifier: LShift (HID 0xE1 -> mod bit 0x02) & RCtrl (0xE4 -> 0x10)
-        let w_lshift = encode_aula_keymap_entry([0, 0, 0xE1, 0]);
-        assert_eq!(w_lshift, [0x00, 0x02, 0x00, 0x00]);
-        assert_eq!(decode_aula_keymap_entry(w_lshift), [0, 0, 0xE1, 0]);
+        // 0x00: Pure modifiers (0xE0..=0xE7)
+        for bit in 0..8u8 {
+            let hid = 0xE0 + bit;
+            let w = encode_aula_keymap_entry([0, 0, hid, 0]);
+            assert_eq!(w, [0x00, 1u8 << bit, 0x00, 0x00]);
+            assert_eq!(decode_aula_keymap_entry(w), [0, 0, hid, 0]);
+        }
 
-        let w_rctrl = encode_aula_keymap_entry([0, 0, 0xE4, 0]);
-        assert_eq!(w_rctrl, [0x00, 0x10, 0x00, 0x00]);
-        assert_eq!(decode_aula_keymap_entry(w_rctrl), [0, 0, 0xE4, 0]);
-
-        // Modifier + key combo: Ctrl+C (mod 0x01, key 0x06)
+        // 0x00: Modifier + key combo — BOTH [00, mod, 00, hid] AND [00, mod, hid, 00]!
         let w_copy = encode_aula_keymap_entry([0, 0x01, 0x06, 0]);
         assert_eq!(w_copy, [0x00, 0x01, 0x00, 0x06]);
         assert_eq!(decode_aula_keymap_entry(w_copy), [0, 0x01, 0x06, 0]);
+        // Alternate HV preset byte order [00, mod, hid, 00] decodes identically & re-encodes canonically
+        assert_eq!(
+            decode_aula_keymap_entry([0x00, 0x01, 0x06, 0x00]),
+            [0, 0x01, 0x06, 0]
+        );
+        assert_eq!(
+            decode_aula_keymap_entry([0x00, 0x04, 0x3D, 0x00]), // Alt+F4 alt form
+            [0, 0x04, 0x3D, 0]
+        );
+        assert_eq!(
+            encode_aula_keymap_entry(decode_aula_keymap_entry([0x00, 0x04, 0x3D, 0x00])),
+            [0x00, 0x04, 0x00, 0x3D]
+        );
 
-        // Consumer / Media: Calc (0x0192 -> GearApp [3, 0, 0x92, 0x01]) & Mute (0x00E2)
+        // 0x01: Mouse buttons — BOTH [01, btn, 01, 00] AND [01, btn, 00, 01]
+        for btn in 1..=5u8 {
+            assert_eq!(decode_aula_keymap_entry([0x01, btn, 0x01, 0x00]), [1, btn, 0, 0]);
+            assert_eq!(decode_aula_keymap_entry([0x01, btn, 0x00, 0x01]), [1, btn, 0, 0]);
+            assert_eq!(
+                encode_aula_keymap_entry([1, btn, 0, 0]),
+                [0x01, btn, 0x01, 0x00]
+            );
+        }
+
+        // 0x02: Consumer / Media — canonical AND HV swapped forms
         let w_calc = encode_aula_keymap_entry([3, 0, 0x92, 0x01]);
         assert_eq!(w_calc, [0x02, 0x00, 0x01, 0x92]);
         assert_eq!(decode_aula_keymap_entry(w_calc), [3, 0, 0x92, 0x01]);
+        // Swapped 2-byte HV form 0x02009201 -> [3, 0, 0x92, 0x01] -> [0x02, 0x00, 0x01, 0x92]
+        assert_eq!(
+            decode_aula_keymap_entry([0x02, 0x00, 0x92, 0x01]),
+            [3, 0, 0x92, 0x01]
+        );
+        // Swapped 1-byte HV forms (Vol+, Vol-, Mute, Play/Pause, Next, Prev, Stop, Bright+/-)
+        for usage in [0x6Fu8, 0x70, 0xB5, 0xB6, 0xB7, 0xCD, 0xE2, 0xE9, 0xEA] {
+            let dec_canon = decode_aula_keymap_entry([0x02, 0x00, 0x00, usage]);
+            let dec_swapped = decode_aula_keymap_entry([0x02, 0x00, usage, 0x00]);
+            assert_eq!(dec_canon, [3, 0, usage, 0]);
+            assert_eq!(dec_swapped, [3, 0, usage, 0]);
+            assert_eq!(
+                encode_aula_keymap_entry(dec_swapped),
+                [0x02, 0x00, 0x00, usage]
+            );
+        }
 
-        let w_mute = encode_aula_keymap_entry([3, 0, 0xE2, 0x00]);
-        assert_eq!(w_mute, [0x02, 0x00, 0x00, 0xE2]);
-        assert_eq!(decode_aula_keymap_entry(w_mute), [3, 0, 0xE2, 0x00]);
+        // 0x03: Macro trigger [03, mode, count, idx] <-> [9, mode, idx, count]
+        let w_macro = encode_aula_keymap_entry([9, 0x01, 0x02, 0x05]);
+        assert_eq!(w_macro, [0x03, 0x01, 0x05, 0x02]);
+        assert_eq!(decode_aula_keymap_entry(w_macro), [9, 0x01, 0x02, 0x05]);
 
-        // Knob slot 84 default Mute restores factory dual-mode knob code 07 00 00 1D
+        // 0x07: System / Built-in Fn [07, b1, b2, b3] <-> [11, b1, b2, b3] (lossless!)
+        for sys in [
+            [0x07, 0x00, 0x00, 0x05], // BT1
+            [0x07, 0x00, 0x00, 0x1D], // Knob dual-mode Mute/Next
+            [0x07, 0x01, 0x02, 0x03],
+        ] {
+            let dec = decode_aula_keymap_entry(sys);
+            assert_eq!(dec, [11, sys[1], sys[2], sys[3]]);
+            assert_eq!(encode_aula_keymap_entry(dec), sys);
+        }
+
+        // 0x08: Onboard Lighting / Built-in Fn [08, b1, b2, b3] <-> [12, b1, b2, b3] (lossless!)
+        for led in [[0x08, 0x00, 0x00, 0x01], [0x08, 0x02, 0x10, 0x04]] {
+            let dec = decode_aula_keymap_entry(led);
+            assert_eq!(dec, [12, led[1], led[2], led[3]]);
+            assert_eq!(encode_aula_keymap_entry(dec), led);
+        }
+
+        // 0x0D: Fn & Fn2 layer shift
+        assert_eq!(encode_aula_keymap_entry([10, 1, 0, 0]), [0x0D, 0x00, 0x00, 0x00]);
+        assert_eq!(decode_aula_keymap_entry([0x0D, 0x00, 0x00, 0x00]), [10, 1, 0, 0]);
+        assert_eq!(encode_aula_keymap_entry([10, 2, 0, 0]), [0x0D, 0x01, 0x00, 0x00]);
+        assert_eq!(decode_aula_keymap_entry([0x0D, 0x01, 0x00, 0x00]), [10, 2, 0, 0]);
+
+        // Knob slot 84 Mute binding still encodes F75 factory dual-mode knob code 07 00 00 1D
         let w_knob_default =
             encode_aula_keymap_entry_for_slot(KNOB_MATRIX_SLOT, [3, 0, 0xE2, 0x00]);
         assert_eq!(w_knob_default, [0x07, 0x00, 0x00, 0x1D]);
-        assert_eq!(decode_aula_keymap_entry(w_knob_default), [3, 0, 0xE2, 0x00]);
-        // Non-knob slot encoding Mute still uses standard Consumer Mute
+        // Non-knob slot encoding Mute uses standard Consumer Mute
         assert_eq!(
             encode_aula_keymap_entry_for_slot(0, [3, 0, 0xE2, 0x00]),
             [0x02, 0x00, 0x00, 0xE2]
         );
 
-        // Fn key
-        let w_fn = encode_aula_keymap_entry([10, 1, 0, 0]);
-        assert_eq!(w_fn, [0x0D, 0x00, 0x00, 0x00]);
-        assert_eq!(decode_aula_keymap_entry(w_fn), [10, 1, 0, 0]);
-
-        // Disabled key
-        assert_eq!(encode_aula_keymap_entry([0, 0, 0, 0]), [0, 0, 0, 0]);
-        assert_eq!(decode_aula_keymap_entry([0, 0, 0, 0]), [0, 0, 0, 0]);
-
-        // Raw RMW preserves opaque special entries (e.g. BT1 = 07 00 00 05 at slot 7)
-        let mut raw_fn = [0u8; KEYMAP_WIRED_LEN];
-        raw_fn[7 * 4..7 * 4 + 4].copy_from_slice(&[0x07, 0x00, 0x00, 0x05]);
-        raw_fn[14 * 4..14 * 4 + 4].copy_from_slice(&encode_aula_keymap_entry([0, 0, 0x52, 0]));
-        assert_eq!(&raw_fn[7 * 4..7 * 4 + 4], &[0x07, 0x00, 0x00, 0x05]);
-        assert_eq!(decode_aula_keymap_layer(&raw_fn)[14], [0, 0, 0x52, 0]);
+        // Raw 512B RMW preserves opaque F87 advanced-key slots (0x20/0x21/0x22) verbatim!
+        let mut raw_layer = [0u8; KEYMAP_WIRED_LEN];
+        raw_layer[9 * 4..9 * 4 + 4].copy_from_slice(&[0x20, 0x00, 0x00, 0x01]); // F87 SOCD slot 0
+        raw_layer[7 * 4..7 * 4 + 4].copy_from_slice(&[0x07, 0x00, 0x00, 0x05]); // BT1
+        raw_layer[14 * 4..14 * 4 + 4].copy_from_slice(&encode_aula_keymap_entry([0, 0, 0x52, 0]));
+        let decoded = decode_aula_keymap_layer(&raw_layer);
+        assert_eq!(decoded[7], [11, 0x00, 0x00, 0x05]);
+        assert_eq!(decoded[14], [0, 0, 0x52, 0]);
+        assert_eq!(&raw_layer[9 * 4..9 * 4 + 4], &[0x20, 0x00, 0x00, 0x01]);
     }
 
     #[test]

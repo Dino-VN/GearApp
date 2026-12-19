@@ -70,7 +70,7 @@ pub const RK_RGB_MODES: &[(u8, &str)] = &[
     (16, "kb.rk_mode_streamer"),
 ];
 
-/// Full RGB effect catalog (+ Off & Per-Key Custom mode 21) for AULA F75 / F75 Pro.
+/// Full RGB effect catalog (+ Off & Per-Key Custom mode 21) for AULA F75 / F87 / F99 / F99 Pro.
 pub const AULA_F75_RGB_MODES: &[(u8, &str)] = &[
     (0, "kb.rgb_mode_off"),
     (1, "kb.rgb_mode_static"),
@@ -94,7 +94,31 @@ pub const AULA_F75_RGB_MODES: &[(u8, &str)] = &[
     (18, "kb.rk_mode_storm"),
 ];
 
-/// Full RGB effect catalog (+ Off & Per-Key Custom mode 21) for MCHOSE G75 Pro.
+/// Full RGB effect catalog (+ Off & Per-Key Custom mode 19) for AULA F68.
+pub const AULA_F68_RGB_MODES: &[(u8, &str)] = &[
+    (0, "kb.rgb_mode_off"),
+    (1, "kb.rgb_mode_static"),
+    (2, "kb.rgb_mode_breathing"),
+    (19, "kb.rk_mode_custom"),
+    (3, "kb.rgb_mode_neon"),
+    (4, "kb.rk_mode_flash_away"),
+    (5, "kb.rgb_mode_raindrop"),
+    (6, "kb.rgb_mode_wave"),
+    (7, "kb.rgb_mode_ripple"),
+    (8, "kb.rk_mode_stars"),
+    (9, "kb.rk_mode_shadow"),
+    (10, "kb.rk_mode_snake"),
+    (11, "kb.rk_mode_neon_stream"),
+    (12, "kb.rgb_mode_reactive"),
+    (13, "kb.rk_mode_sine_wave"),
+    (14, "kb.aula_mode_retinue"),
+    (15, "kb.rk_mode_windmill"),
+    (16, "kb.aula_mode_waterfall"),
+    (17, "kb.aula_mode_blossom"),
+    (18, "kb.rk_mode_storm"),
+];
+
+/// Full RGB effect catalog (+ Off & Per-Key Custom mode 21) for MCHOSE RID-6 models.
 pub const MCHOSE_G75_PRO_RGB_MODES: &[(u8, &str)] = &[
     (0, "kb.rgb_mode_off"),
     (1, "kb.rgb_mode_static"),
@@ -107,9 +131,50 @@ pub const MCHOSE_G75_PRO_RGB_MODES: &[(u8, &str)] = &[
     (8, "kb.rk_mode_stars"),
     (10, "kb.mchose_mode_flowing"),
     (11, "kb.mchose_mode_tidal"),
-    (12, "kb.rgb_mode_reactive"),
+    (12, "kb.mchose_mode_light_shadow"),
     (13, "kb.rk_mode_sine_wave"),
-    (15, "kb.mchose_mode_light_shadow"),
+    (15, "kb.mchose_mode_pinwheel"),
+    (16, "kb.aula_mode_waterfall"),
+    (17, "kb.mchose_mode_flower_dance"),
+];
+
+/// Full RGB effect catalog for MCHOSE G75 V2 (1K, RID-6) which additionally supports Mode 6 (Rainbow Wheel).
+pub const MCHOSE_G75_V2_RGB_MODES: &[(u8, &str)] = &[
+    (0, "kb.rgb_mode_off"),
+    (1, "kb.rgb_mode_static"),
+    (2, "kb.rgb_mode_breathing"),
+    (21, "kb.rk_mode_custom"),
+    (3, "kb.rgb_mode_neon"),
+    (4, "kb.rk_mode_flash_away"),
+    (5, "kb.rgb_mode_raindrop"),
+    (6, "kb.mchose_mode_rainbow_wheel"),
+    (7, "kb.rgb_mode_ripple"),
+    (8, "kb.rk_mode_stars"),
+    (10, "kb.mchose_mode_flowing"),
+    (11, "kb.mchose_mode_tidal"),
+    (12, "kb.mchose_mode_light_shadow"),
+    (13, "kb.rk_mode_sine_wave"),
+    (15, "kb.mchose_mode_pinwheel"),
+    (16, "kb.aula_mode_waterfall"),
+    (17, "kb.mchose_mode_flower_dance"),
+];
+
+/// Full RGB effect catalog for MCHOSE RID-9 models (Sine Wave on Mode 14, Per-Key Custom on Mode 19).
+pub const MCHOSE_RID9_RGB_MODES: &[(u8, &str)] = &[
+    (0, "kb.rgb_mode_off"),
+    (1, "kb.rgb_mode_static"),
+    (2, "kb.rgb_mode_breathing"),
+    (19, "kb.rk_mode_custom"),
+    (3, "kb.rgb_mode_neon"),
+    (4, "kb.rk_mode_flash_away"),
+    (5, "kb.rgb_mode_raindrop"),
+    (7, "kb.rgb_mode_ripple"),
+    (8, "kb.rk_mode_stars"),
+    (10, "kb.mchose_mode_flowing"),
+    (11, "kb.mchose_mode_tidal"),
+    (12, "kb.mchose_mode_light_shadow"),
+    (14, "kb.rk_mode_sine_wave"),
+    (15, "kb.mchose_mode_pinwheel"),
     (16, "kb.aula_mode_waterfall"),
     (17, "kb.mchose_mode_flower_dance"),
 ];
@@ -123,8 +188,19 @@ pub fn rgb_modes_for(kb: &KeyboardState) -> &'static [(u8, &'static str)] {
                 RK_SINGLE_MODES
             }
         }
-        KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 => AULA_F75_RGB_MODES,
-        KeyboardProtocol::MchoseG75Pro => MCHOSE_G75_PRO_RGB_MODES,
+        KeyboardProtocol::AulaF68 => AULA_F68_RGB_MODES,
+        KeyboardProtocol::AulaF75
+        | KeyboardProtocol::AulaF87
+        | KeyboardProtocol::AulaF99
+        | KeyboardProtocol::AulaF99Pro => AULA_F75_RGB_MODES,
+        KeyboardProtocol::MchoseRid9 => MCHOSE_RID9_RGB_MODES,
+        KeyboardProtocol::MchoseG75Pro | KeyboardProtocol::MchoseRid6 => {
+            if kb.supports_mchose_mode6 {
+                MCHOSE_G75_V2_RGB_MODES
+            } else {
+                MCHOSE_G75_PRO_RGB_MODES
+            }
+        }
         KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => KB_RGB_MODES,
     }
 }
@@ -240,11 +316,39 @@ pub fn key_rgb_for(kb: &KeyboardState, x: f32, y: f32, slot: u8) -> Option<(Rgba
             slot,
             0.0,
         ),
-        KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
-            key_rgb_aula_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0)
+        KeyboardProtocol::AulaF75
+        | KeyboardProtocol::AulaF87
+        | KeyboardProtocol::AulaF99
+        | KeyboardProtocol::AulaF99Pro
+        | KeyboardProtocol::AulaF68
+        | KeyboardProtocol::MchoseG75Pro
+        | KeyboardProtocol::MchoseRid6
+        | KeyboardProtocol::MchoseRid9 => {
+            key_rgb_sinowealth_at(kb.proto, &kb.rgb, kb.max_brightness, x, y, slot, 0.0)
         }
         KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => key_rgb(&kb.rgb, x, y, slot),
     }
+}
+
+/// Animated per-key lighting frame for AULA & MCHOSE Sinowealth models at phase `p` in `[0, 1)`.
+pub fn key_rgb_sinowealth_at(
+    proto: KeyboardProtocol,
+    st: &KeyboardRgbState,
+    max_brightness: u8,
+    x: f32,
+    y: f32,
+    slot: u8,
+    p: f32,
+) -> Option<(Rgba, f32)> {
+    let mut adj = *st;
+    if proto.is_mchose_rid9() && adj.mode == 14 {
+        // MCHOSE RID-9 places Sine Wave at mode 14 (instead of 13 on RID-6 / AULA).
+        adj.mode = 13;
+    }
+    if proto.is_mchose() && matches!(adj.mode, 3 | 6 | 15 | 16 | 17) {
+        adj.dazzle = true;
+    }
+    key_rgb_aula_at(&adj, max_brightness, x, y, slot, p)
 }
 
 /// Animated per-key lighting frame for AULA F75 / F75 Pro at phase `p` in `[0, 1)`.
@@ -673,4 +777,59 @@ pub fn key_rgb_at(st: &KeyboardRgbState, x: f32, y: f32, seed: u8, p: f32) -> Op
         _ => (pick(x - p), 0.85),
     };
     Some((col, (int * bri).clamp(0.0, 1.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::KeyboardLayoutKind;
+
+    #[test]
+    fn rgb_modes_match_aula_and_mchose_protocols() {
+        let aula_f68 = KeyboardState::blank(
+            KeyboardLayoutKind::Layout65AulaF68,
+            KeyboardProtocol::AulaF68,
+            0,
+            false,
+            false,
+        );
+        assert!(rgb_modes_for(&aula_f68).iter().any(|&(id, _)| id == 19));
+        assert!(!rgb_modes_for(&aula_f68).iter().any(|&(id, _)| id == 21));
+
+        let mchose_g75 = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75NoKnob82,
+            KeyboardProtocol::MchoseG75Pro,
+            0,
+            false,
+            false,
+        );
+        let g75_modes = rgb_modes_for(&mchose_g75);
+        assert!(g75_modes.contains(&(12, "kb.mchose_mode_light_shadow")));
+        assert!(g75_modes.contains(&(15, "kb.mchose_mode_pinwheel")));
+        assert!(!g75_modes.iter().any(|&(id, _)| id == 6));
+
+        let mut mchose_g75_v2 = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75MchoseG75V2,
+            KeyboardProtocol::MchoseRid6,
+            0,
+            false,
+            false,
+        );
+        mchose_g75_v2.supports_mchose_mode6 = true;
+        assert!(
+            rgb_modes_for(&mchose_g75_v2).contains(&(6, "kb.mchose_mode_rainbow_wheel"))
+        );
+
+        let mchose_rid9 = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75MchoseZ75,
+            KeyboardProtocol::MchoseRid9,
+            0,
+            false,
+            false,
+        );
+        let r9_modes = rgb_modes_for(&mchose_rid9);
+        assert!(r9_modes.contains(&(14, "kb.rk_mode_sine_wave")));
+        assert!(r9_modes.contains(&(19, "kb.rk_mode_custom")));
+        assert!(!r9_modes.iter().any(|&(id, _)| id == 13 || id == 21));
+    }
 }

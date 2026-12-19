@@ -17,9 +17,11 @@ use crate::ui::kit::{
 use crate::ui::state::{StudioTool, TourTarget};
 
 use super::kb_custom_badge;
-use super::layout::{board_metrics, key_width, keymap_entry_label, layout_units};
+use super::layout::{
+    board_metrics, is_builtin_fn_entry, key_width, keymap_entry_label, layout_units,
+};
 use super::rgb_preview::{
-    key_rgb_at, key_rgb_aula_at, key_rgb_for, key_rgb_rk_at, lighten, mix, rgb_period_ms,
+    key_rgb_at, key_rgb_for, key_rgb_rk_at, key_rgb_sinowealth_at, lighten, mix, rgb_period_ms,
 };
 
 impl GearAppView {
@@ -142,19 +144,23 @@ impl GearAppView {
         let rows = layout_rows(kb);
         let (max_u, gap_u) = layout_units(rows);
         let total_rows = rows.len().max(1) as f32;
-        let pad = if max_w > 640.0 { 14.0 } else { 8.0 };
-        let gap = if max_w > 640.0 { 4.0 } else { 2.4 };
-        let fn_gap = if matches!(
-            kb.layout,
-            KeyboardLayoutKind::Layout75
-                | KeyboardLayoutKind::Layout75Knob80
-                | KeyboardLayoutKind::Layout75NoKnob82
-                | KeyboardLayoutKind::Layout96F99
-        ) {
-            6.0
+        let is_wide_board = max_u + gap_u > 17.5;
+        let pad = if is_wide_board {
+            if max_w > 640.0 { 11.0 } else { 7.0 }
+        } else if max_w > 640.0 {
+            14.0
         } else {
-            0.0
+            8.0
         };
+        let gap = if is_wide_board {
+            if max_w > 640.0 { 3.2 } else { 2.0 }
+        } else if max_w > 640.0 {
+            4.0
+        } else {
+            2.4
+        };
+        let has_fn_gap = rows.len() >= 6 && kb.layout != KeyboardLayoutKind::Layout75Compact84;
+        let fn_gap = if has_fn_gap { 6.0 } else { 0.0 };
         let inner_w = (max_w - pad * 2.0).max(200.0);
         let inner_h = (max_h - pad * 2.0 - fn_gap).max(120.0);
         let max_u_by_h = ((inner_h - (total_rows - 1.0) * gap) / (total_rows * 0.94)).max(12.0);
@@ -208,12 +214,6 @@ impl GearAppView {
             let mut row_children: Vec<AnyElement> = Vec::with_capacity(row.len());
             for (c_idx, cap) in row.iter().enumerate() {
                 if cap.gap_before_u > 0.0 {
-                    row_children.push(
-                        div()
-                            .w(px(cap.gap_before_u * m.unit))
-                            .flex_none()
-                            .into_any_element(),
-                    );
                     u_cursor += cap.gap_before_u;
                 }
                 let kw = key_width(cap, &m);
@@ -242,10 +242,21 @@ impl GearAppView {
                                 rgb_phase,
                             ),
                             KeyboardProtocol::AulaF75
+                            | KeyboardProtocol::AulaF87
                             | KeyboardProtocol::AulaF99
-                            | KeyboardProtocol::MchoseG75Pro => {
-                                key_rgb_aula_at(&kb.rgb, kb.max_brightness, nx, ny, slot, rgb_phase)
-                            }
+                            | KeyboardProtocol::AulaF99Pro
+                            | KeyboardProtocol::AulaF68
+                            | KeyboardProtocol::MchoseG75Pro
+                            | KeyboardProtocol::MchoseRid6
+                            | KeyboardProtocol::MchoseRid9 => key_rgb_sinowealth_at(
+                                kb.proto,
+                                &kb.rgb,
+                                kb.max_brightness,
+                                nx,
+                                ny,
+                                slot,
+                                rgb_phase,
+                            ),
                             KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => {
                                 key_rgb_at(&kb.rgb, nx, ny, slot, rgb_phase)
                             }
@@ -273,6 +284,7 @@ impl GearAppView {
                 } else {
                     let mut caption = None;
                     let mut mark = None;
+                    let mut fn_tint: Option<gpui::Rgba> = None;
                     if is_key {
                         if key_h >= 23.0 && m.unit >= 24.0 {
                             caption = Some(format!("{:.1}", mag.actuation_um10 as f32 / 100.0));
@@ -293,7 +305,13 @@ impl GearAppView {
                             let entry = kb.fn_keymap.get(slot as usize).copied().unwrap_or([0; 4]);
                             if entry != [0; 4] {
                                 caption = Some(keymap_entry_label(entry, disabled_short));
-                                mark = Some(p.accent);
+                                if is_builtin_fn_entry(entry) {
+                                    mark = Some(p.charge);
+                                    fn_tint = Some(p.charge);
+                                } else {
+                                    mark = Some(p.accent);
+                                    fn_tint = Some(p.accent);
+                                }
                             }
                         } else {
                             let default = default_entry(cap);
@@ -315,13 +333,17 @@ impl GearAppView {
                             caption,
                             Some(rgb(0xffffff)),
                         )
+                    } else if let Some(tint) = fn_tint {
+                        let face = mix(p.key_face, tint, if p.dark { 0.22 } else { 0.13 });
+                        let skirt = mix(p.key_skirt, tint, 0.34);
+                        (face, skirt, p.key_text, caption, mark)
                     } else {
                         (p.key_face, p.key_skirt, p.key_text, caption, mark)
                     }
                 };
 
-                let font_sz = (m.unit * 0.32).clamp(9.0, 15.0);
-                let sub_sz = (m.unit * 0.26).clamp(7.5, 11.0);
+                let font_sz = (m.unit * 0.32).clamp(8.5, 15.0);
+                let sub_sz = (m.unit * 0.24).clamp(7.0, 10.5);
                 let did = dev_id.clone();
                 let cur_tool = self.studio.tool;
                 let per_key_mode = kb.is_per_key_rgb_active();
@@ -341,6 +363,9 @@ impl GearAppView {
                     div()
                         .id(("v2-kb-key", r_idx * 32 + c_idx))
                         .relative()
+                        .when(cap.gap_before_u > 0.0, |d| {
+                            d.ml(px(cap.gap_before_u * m.unit))
+                        })
                         .w(px(kw))
                         .h(px(key_h))
                         .flex_none()
@@ -465,11 +490,7 @@ impl GearAppView {
                 .items_center()
                 .gap(px(gap))
                 .children(row_children);
-            if matches!(
-                kb.layout,
-                KeyboardLayoutKind::Layout75 | KeyboardLayoutKind::Layout75Knob80
-            ) && r_idx == 0
-            {
+            if kb.layout.has_knob() && r_idx == 0 {
                 let knob_slot = 84u8;
                 let knob_clickable = kb.proto == KeyboardProtocol::AulaF75 && is_map;
                 let knob_selected = knob_clickable && self.kb_selection.contains(&knob_slot);
@@ -530,11 +551,7 @@ impl GearAppView {
                         }));
                 }
                 row_div = row_div.child(div().flex_1()).mb(px(fn_gap)).child(knob_el);
-            } else if matches!(
-                kb.layout,
-                KeyboardLayoutKind::Layout75NoKnob82 | KeyboardLayoutKind::Layout96F99
-            ) && r_idx == 0
-            {
+            } else if has_fn_gap && r_idx == 0 {
                 row_div = row_div.mb(px(fn_gap));
             }
             row_els.push(row_div.into_any_element());

@@ -45,10 +45,17 @@ pub(crate) fn device_live_summary(dev: &DeviceState, lang: &str) -> String {
                 ""
             };
             format!("{ap} mm{rt}  /  {} Hz", fmt_rate_short(kb.polling_rate_hz))
-        } else if kb.is_per_key_rgb_active() {
-            tr_pair(lang, "Đèn từng phím", "Per-key lighting").to_string()
         } else {
-            i18n::tr(lang, rgb_mode_i18n_key_for(kb, kb.rgb.mode))
+            let light_str = if kb.is_per_key_rgb_active() {
+                tr_pair(lang, "Đèn từng phím", "Per-key lighting").to_string()
+            } else {
+                i18n::tr(lang, rgb_mode_i18n_key_for(kb, kb.rgb.mode))
+            };
+            if kb.proto.is_sinowealth_bidir() {
+                format!("{light_str}  /  {} Hz", fmt_rate_short(kb.polling_rate_hz))
+            } else {
+                light_str
+            }
         }
     } else {
         format!(

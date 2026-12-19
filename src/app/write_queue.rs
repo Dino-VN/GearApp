@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::device::keyboard::stale_socd_partners;
 use crate::device::layout::default_slot_entry;
-use crate::device::{ButtonSlot, DeviceCommand, DeviceState, KeyboardProtocol};
+use crate::device::{ButtonSlot, DeviceCommand, DeviceState};
 use crate::providers::akko::apply_yc3121_preset_to_keys;
 use crate::providers::default_keyboard_state;
 
@@ -38,6 +38,7 @@ pub enum WriteKey {
     KbPerKeyRgb(String),
     KbRkSleep(String),
     KbAulaExtras(String),
+    KbAulaDebounce(String),
     KbLowLatency(String),
     KbOptions(String),
     KbKeyBinding(String, u8),
@@ -76,6 +77,7 @@ impl WriteKey {
             | Self::KbPerKeyRgb(id)
             | Self::KbRkSleep(id)
             | Self::KbAulaExtras(id)
+            | Self::KbAulaDebounce(id)
             | Self::KbLowLatency(id)
             | Self::KbOptions(id)
             | Self::KbKeyBinding(id, _)
@@ -172,6 +174,9 @@ pub fn write_key_for(cmd: &DeviceCommand) -> Option<WriteKey> {
         }
         DeviceCommand::KbSetAulaExtras { device_id, .. } => {
             Some(WriteKey::KbAulaExtras(device_id.clone()))
+        }
+        DeviceCommand::KbSetAulaDebounce { device_id, .. } => {
+            Some(WriteKey::KbAulaDebounce(device_id.clone()))
         }
         DeviceCommand::KbSetLowLatency { device_id, .. } => {
             Some(WriteKey::KbLowLatency(device_id.clone()))
@@ -482,12 +487,7 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
                 }
                 kb.rgb.mode = kb.per_key_rgb_mode().unwrap_or(14);
                 if kb.rgb.brightness == 0 {
-                    kb.rgb.brightness = if matches!(
-                        kb.proto,
-                        KeyboardProtocol::AulaF75
-                            | KeyboardProtocol::AulaF99
-                            | KeyboardProtocol::MchoseG75Pro
-                    ) {
+                    kb.rgb.brightness = if kb.proto.is_sinowealth_bidir() {
                         kb.max_brightness
                     } else {
                         kb.max_brightness.clamp(1, 4)
@@ -513,10 +513,19 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
             {
-                if kb.proto == KeyboardProtocol::AulaF75 || kb.aula_knob_mode.is_some() {
+                if kb.layout.has_knob() || kb.aula_knob_mode.is_some() {
                     kb.aula_knob_mode = Some((*knob_mode).min(1));
                 }
-                kb.aula_side_bar_mode = Some((*side_bar_mode).min(3));
+                if kb.aula_side_bar_mode.is_some() {
+                    kb.aula_side_bar_mode = Some((*side_bar_mode).min(3));
+                }
+            }
+        }
+        DeviceCommand::KbSetAulaDebounce { device_id, level } => {
+            if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
+                && let Some(kb) = &mut d.keyboard
+            {
+                kb.aula_debounce_level = Some((*level).min(4));
             }
         }
         DeviceCommand::KbSetLowLatency { device_id, enabled } => {
@@ -537,7 +546,7 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
             {
-                kb.win_key_lock = if kb.proto == KeyboardProtocol::MchoseG75Pro && *mac_mode {
+                kb.win_key_lock = if kb.proto.is_mchose() && *mac_mode {
                     false
                 } else {
                     *win_lock
@@ -710,7 +719,11 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
         DeviceCommand::KbFactoryReset { device_id } => {
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
+                && (d.is_demo || !kb.proto.is_sinowealth_bidir())
             {
+                // For live Sinowealth boards (AULA / MCHOSE), wait for the backend's
+                // post-reset hardware sync instead of overwriting model-specific Fn
+                // bindings with a coarse `(layout, proto)` default.
                 *kb = default_keyboard_state(
                     kb.layout,
                     kb.proto,
@@ -940,14 +953,23 @@ pub fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> 
             .find(|d| &d.id == device_id)
             .and_then(|d| d.keyboard.as_ref())
             .is_some_and(|kb| {
-                let knob_ok = if kb.proto == KeyboardProtocol::AulaF75 || kb.aula_knob_mode.is_some()
-                {
+                let knob_ok = if kb.layout.has_knob() || kb.aula_knob_mode.is_some() {
                     kb.aula_knob_mode == Some((*knob_mode).min(1))
                 } else {
                     true
                 };
-                knob_ok && kb.aula_side_bar_mode == Some((*side_bar_mode).min(3))
+                let bar_ok = if kb.aula_side_bar_mode.is_some() {
+                    kb.aula_side_bar_mode == Some((*side_bar_mode).min(3))
+                } else {
+                    true
+                };
+                knob_ok && bar_ok
             }),
+        DeviceCommand::KbSetAulaDebounce { device_id, level } => devices
+            .iter()
+            .find(|d| &d.id == device_id)
+            .and_then(|d| d.keyboard.as_ref())
+            .is_some_and(|kb| kb.aula_debounce_level == Some((*level).min(4))),
         DeviceCommand::KbSetLowLatency { device_id, enabled } => devices
             .iter()
             .find(|d| &d.id == device_id)
@@ -965,7 +987,7 @@ pub fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> 
             .find(|d| &d.id == device_id)
             .and_then(|d| d.keyboard.as_ref())
             .is_some_and(|kb| {
-                let want_wl = if kb.proto == KeyboardProtocol::MchoseG75Pro && *mac_mode {
+                let want_wl = if kb.proto.is_mchose() && *mac_mode {
                     false
                 } else {
                     *win_lock

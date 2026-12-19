@@ -223,21 +223,18 @@ pub fn default_keyboard_state(
     firmware_device_id: u32,
     is_dongle: bool,
 ) -> KeyboardState {
-    match (layout, proto) {
-        (KeyboardLayoutKind::Layout75Compact84, _) | (_, KeyboardProtocol::RoyalKludge) => {
-            royalkludge::default_rk84_state(firmware_device_id as u16)
-        }
-        (KeyboardLayoutKind::Layout75Knob80, _) | (_, KeyboardProtocol::AulaF75) => {
-            aula::default_aula_f75_state(is_dongle)
-        }
-        (KeyboardLayoutKind::Layout96F99, _) | (_, KeyboardProtocol::AulaF99) => {
-            aula::default_aula_f99_state(is_dongle)
-        }
-        (KeyboardLayoutKind::Layout75NoKnob82, _) | (_, KeyboardProtocol::MchoseG75Pro) => {
-            mchose::default_mchose_g75_pro_state(is_dongle)
-        }
-        _ => akko::default_keyboard_state(layout, proto, firmware_device_id, is_dongle),
+    if proto == KeyboardProtocol::RoyalKludge
+        || layout == KeyboardLayoutKind::Layout75Compact84
+    {
+        return royalkludge::default_rk84_state(firmware_device_id as u16);
     }
+    if proto.is_aula() {
+        return aula::default_aula_state(layout, proto, is_dongle);
+    }
+    if proto.is_mchose() {
+        return mchose::default_mchose_state(layout, proto, is_dongle);
+    }
+    akko::default_keyboard_state(layout, proto, firmware_device_id, is_dongle)
 }
 
 /// Look up provider-specific full-charge battery life endurance estimate for `dev`.

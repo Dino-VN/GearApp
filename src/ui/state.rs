@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{AnyElement, Bounds, Pixels, Point, ScrollHandle, prelude::*};
 
-use crate::device::{DeviceState, KeyboardProtocol};
+use crate::device::DeviceState;
 use crate::switch_lab::SwitchLab;
 
 use super::kit::Appearance;
@@ -46,6 +46,8 @@ impl StudioTool {
         if let Some(kb) = &dev.keyboard {
             if kb.has_hall_effect {
                 Self::Key
+            } else if kb.supports_keymap {
+                Self::Map
             } else {
                 Self::Light
             }
@@ -55,42 +57,17 @@ impl StudioTool {
     }
 
     pub fn valid_for(self, dev: &DeviceState) -> bool {
-        if let Some(kb) = &dev.keyboard {
-            if kb.has_hall_effect {
-                matches!(
-                    self,
-                    Self::Key | Self::Extra | Self::Map | Self::Light | Self::Perf
-                )
-            } else if matches!(
-                kb.proto,
-                KeyboardProtocol::AulaF75
-                    | KeyboardProtocol::AulaF99
-                    | KeyboardProtocol::MchoseG75Pro
-            ) {
-                matches!(self, Self::Light | Self::Map | Self::Perf)
-            } else if kb.supports_keymap {
-                matches!(self, Self::Light | Self::Map)
-            } else {
-                matches!(self, Self::Light)
-            }
-        } else {
-            matches!(self, Self::Dpi | Self::Perf | Self::Map | Self::Test)
-        }
+        Self::tools_for(dev).contains(&self)
     }
 
     pub fn tools_for(dev: &DeviceState) -> &'static [Self] {
         if let Some(kb) = &dev.keyboard {
             if kb.has_hall_effect {
                 &[Self::Key, Self::Extra, Self::Map, Self::Light, Self::Perf]
-            } else if matches!(
-                kb.proto,
-                KeyboardProtocol::AulaF75
-                    | KeyboardProtocol::AulaF99
-                    | KeyboardProtocol::MchoseG75Pro
-            ) {
-                &[Self::Light, Self::Map, Self::Perf]
+            } else if kb.proto.is_sinowealth_bidir() {
+                &[Self::Map, Self::Light, Self::Perf]
             } else if kb.supports_keymap {
-                &[Self::Light, Self::Map]
+                &[Self::Map, Self::Light]
             } else {
                 &[Self::Light]
             }
@@ -352,5 +329,141 @@ impl StudioUiState {
                 .inset_0()
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{
+        ConnectionKind, DeviceCategory, KeyboardLayoutKind, KeyboardProtocol, KeyboardState,
+        MouseSettings, SensorKind,
+    };
+
+    fn make_device(keyboard: Option<KeyboardState>) -> DeviceState {
+        DeviceState {
+            id: "test-dev".into(),
+            name: "Test".into(),
+            product_name: "Test".into(),
+            vendor_id: 0,
+            product_id: 0,
+            protocol: "Test",
+            category: if keyboard.is_some() {
+                DeviceCategory::Keyboard
+            } else {
+                DeviceCategory::Mouse
+            },
+            sensor: SensorKind::Paw3950,
+            cid_mid: None,
+            connection: ConnectionKind::Wired1K,
+            online: true,
+            battery: None,
+            charging: false,
+            voltage_mv: None,
+            firmware: String::new(),
+            dongle_firmware: None,
+            serial: String::new(),
+            has_dpi_led: false,
+            has_long_range: false,
+            is_demo: true,
+            settings: MouseSettings::default(),
+            keyboard,
+            last_synced_label: String::new(),
+        }
+    }
+
+    #[test]
+    fn studio_tool_order_and_defaults_match_device_capabilities() {
+        // Mouse
+        let mouse = make_device(None);
+        assert_eq!(
+            StudioTool::tools_for(&mouse),
+            &[
+                StudioTool::Dpi,
+                StudioTool::Perf,
+                StudioTool::Map,
+                StudioTool::Test
+            ]
+        );
+        assert_eq!(StudioTool::default_for(&mouse), StudioTool::Dpi);
+
+        // Hall Effect keyboard keeps Key, Extra, Map, Light, Perf
+        let mut he = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75,
+            KeyboardProtocol::Ry5088,
+            0,
+            false,
+            false,
+        );
+        he.has_hall_effect = true;
+        let he_dev = make_device(Some(he));
+        assert_eq!(
+            StudioTool::tools_for(&he_dev),
+            &[
+                StudioTool::Key,
+                StudioTool::Extra,
+                StudioTool::Map,
+                StudioTool::Light,
+                StudioTool::Perf
+            ]
+        );
+        assert_eq!(StudioTool::default_for(&he_dev), StudioTool::Key);
+
+        // All Sinowealth bidir AULA & MCHOSE models: Map before Light, then Perf
+        for proto in [
+            KeyboardProtocol::AulaF75,
+            KeyboardProtocol::AulaF87,
+            KeyboardProtocol::AulaF99,
+            KeyboardProtocol::AulaF99Pro,
+            KeyboardProtocol::AulaF68,
+            KeyboardProtocol::MchoseG75Pro,
+            KeyboardProtocol::MchoseRid6,
+            KeyboardProtocol::MchoseRid9,
+        ] {
+            let kb = KeyboardState::blank(
+                KeyboardLayoutKind::Layout75Knob80,
+                proto,
+                0,
+                false,
+                false,
+            );
+            let dev = make_device(Some(kb));
+            assert_eq!(
+                StudioTool::tools_for(&dev),
+                &[StudioTool::Map, StudioTool::Light, StudioTool::Perf]
+            );
+            assert_eq!(StudioTool::default_for(&dev), StudioTool::Map);
+            assert!(StudioTool::Map.valid_for(&dev));
+            assert!(StudioTool::Perf.valid_for(&dev));
+        }
+
+        // RK84 RGB (supports_keymap = true, no Perf): Map before Light
+        let rk_rgb = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75Compact84,
+            KeyboardProtocol::RoyalKludge,
+            0,
+            false,
+            false,
+        );
+        let rk_rgb_dev = make_device(Some(rk_rgb));
+        assert_eq!(
+            StudioTool::tools_for(&rk_rgb_dev),
+            &[StudioTool::Map, StudioTool::Light]
+        );
+        assert_eq!(StudioTool::default_for(&rk_rgb_dev), StudioTool::Map);
+
+        // RK84 Single (supports_keymap = false): Light only
+        let mut rk_single = KeyboardState::blank(
+            KeyboardLayoutKind::Layout75Compact84,
+            KeyboardProtocol::RoyalKludge,
+            0,
+            false,
+            true,
+        );
+        rk_single.supports_keymap = false;
+        let rk_single_dev = make_device(Some(rk_single));
+        assert_eq!(StudioTool::tools_for(&rk_single_dev), &[StudioTool::Light]);
+        assert_eq!(StudioTool::default_for(&rk_single_dev), StudioTool::Light);
+        assert!(!StudioTool::Map.valid_for(&rk_single_dev));
     }
 }

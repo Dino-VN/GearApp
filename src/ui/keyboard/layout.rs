@@ -165,6 +165,11 @@ pub fn hid_usage_label(code: u8) -> &'static str {
     }
 }
 
+/// True when `entry` is a firmware built-in Sinowealth Fn shortcut (`0x07` tag 11 or `0x08` tag 12).
+pub fn is_builtin_fn_entry(entry: [u8; 4]) -> bool {
+    matches!(entry[0], 11 | 12)
+}
+
 pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
     match entry[0] {
         0 => {
@@ -233,7 +238,58 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
             551 => "Refresh".into(),
             _ => "Media".into(),
         },
-        10 => "Fn".into(),
+        10 => {
+            if entry[1] == 2 {
+                "Fn2".into()
+            } else {
+                "Fn".into()
+            }
+        }
+        11 => match entry[3] {
+            0x01 if entry[1] == 0 && entry[2] == 0 => "Win Lock".into(),
+            0x04 if entry[1] == 0 && entry[2] == 0 => "Reset".into(),
+            0x05 if entry[1] == 0 && entry[2] == 0 => "BT 1".into(),
+            0x06 if entry[1] == 0 && entry[2] == 0 => "BT 2".into(),
+            0x07 if entry[1] == 0 && entry[2] == 0 => "BT 3".into(),
+            0x08 if entry[1] == 0 && entry[2] == 0 => "2.4G".into(),
+            0x0B | 0x26 if entry[1] == 0 && entry[2] == 0 => "LED On/Off".into(),
+            0x0C | 0x2E if entry[1] == 0 && entry[2] == 0 => "LED Status".into(),
+            0x0E | 0x18 | 0x20 if entry[1] == 0 && entry[2] == 0 => "Win Mode".into(),
+            0x0F | 0x1A | 0x21 if entry[1] == 0 && entry[2] == 0 => "Mac Mode".into(),
+            0x11 | 0x27 | 0x30 if entry[1] == 0 && entry[2] == 0 => "Battery".into(),
+            0x16 | 0x19 | 0x22 if entry[1] == 0 && entry[2] == 0 => "Android".into(),
+            0x1B | 0x23 if entry[1] == 0 && entry[2] == 0 => "iOS".into(),
+            0x1D if entry[1] == 0 && entry[2] == 0 => "Knob FX".into(),
+            _ => {
+                if entry[1] != 0 || entry[2] != 0 {
+                    format!("Fn {:02X}{:02X}", entry[2], entry[3])
+                } else {
+                    format!("Fn {:02X}", entry[3])
+                }
+            }
+        },
+        12 => {
+            if entry[1] == 0xFF {
+                "Reset".into()
+            } else {
+                let z = match entry[3] {
+                    1 => "Strip ",
+                    2 => "Side ",
+                    _ => "",
+                };
+                match (entry[1], entry[2]) {
+                    (0x00, _) => format!("{z}LED Mode"),
+                    (0x02, _) => format!("{z}LED Color"),
+                    (0x03, 0x01) => format!("{z}LED +"),
+                    (0x03, 0x02) => format!("{z}LED −"),
+                    (0x03, _) => format!("{z}LED Bri"),
+                    (0x04, 0x01) => format!("{z}Spd +"),
+                    (0x04, 0x02) => format!("{z}Spd −"),
+                    (0x04, _) => format!("{z}Spd"),
+                    _ => format!("LED {:02X}", entry[1]),
+                }
+            }
+        }
         9 => match entry[1] {
             1 => format!("Macro {} (Tgl)", entry[2] + 1),
             2 => format!("Macro {} (Hold)", entry[2] + 1),
@@ -319,4 +375,44 @@ pub fn board_metrics(
 
 pub fn key_width(cap: &KeyCapDef, m: &BoardMetrics) -> f32 {
     cap.width_u * m.unit + (cap.width_u - 1.0).max(0.0) * m.gap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_entry_label_decodes_fn_and_sinowealth_builtins() {
+        assert_eq!(keymap_entry_label([10, 1, 0, 0], "Off"), "Fn");
+        assert_eq!(keymap_entry_label([10, 2, 0, 0], "Off"), "Fn2");
+        assert!(!is_builtin_fn_entry([10, 1, 0, 0]));
+
+        assert!(is_builtin_fn_entry([11, 0, 0, 0x01]));
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x01], "Off"), "Win Lock");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x04], "Off"), "Reset");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x05], "Off"), "BT 1");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x08], "Off"), "2.4G");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x26], "Off"), "LED On/Off");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x2E], "Off"), "LED Status");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x20], "Off"), "Win Mode");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x21], "Off"), "Mac Mode");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x30], "Off"), "Battery");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x22], "Off"), "Android");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x23], "Off"), "iOS");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x1D], "Off"), "Knob FX");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x0A], "Off"), "Fn 0A");
+        assert_eq!(keymap_entry_label([11, 0, 0x12, 0x34], "Off"), "Fn 1234");
+
+        assert!(is_builtin_fn_entry([12, 0xFF, 0, 0]));
+        assert_eq!(keymap_entry_label([12, 0xFF, 0, 0], "Off"), "Reset");
+        assert_eq!(keymap_entry_label([12, 0x00, 0, 0], "Off"), "LED Mode");
+        assert_eq!(keymap_entry_label([12, 0x02, 0, 1], "Off"), "Strip LED Color");
+        assert_eq!(keymap_entry_label([12, 0x03, 0x01, 0], "Off"), "LED +");
+        assert_eq!(keymap_entry_label([12, 0x03, 0x02, 1], "Off"), "Strip LED −");
+        assert_eq!(keymap_entry_label([12, 0x03, 0x00, 2], "Off"), "Side LED Bri");
+        assert_eq!(keymap_entry_label([12, 0x04, 0x01, 0], "Off"), "Spd +");
+        assert_eq!(keymap_entry_label([12, 0x04, 0x02, 2], "Off"), "Side Spd −");
+        assert_eq!(keymap_entry_label([12, 0x04, 0x00, 1], "Off"), "Strip Spd");
+        assert_eq!(keymap_entry_label([12, 0x09, 0x00, 0], "Off"), "LED 09");
+    }
 }

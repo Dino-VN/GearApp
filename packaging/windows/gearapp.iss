@@ -3,7 +3,7 @@
 ; can safely replace gearapp.exe without requiring UAC elevation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.1"
+  #define MyAppVersion "0.4.3"
 #endif
 
 [Setup]

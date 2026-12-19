@@ -1,9 +1,12 @@
-//! MCHOSE G75 Pro hardware provider (Layer 1).
+//! MCHOSE Sinowealth (`KEYBOARDTYPE.BY`) hardware provider (Layer 1).
 //!
-//! Exposes a compact provider seam ([`PROVIDER`], [`discover`], [`demo_devices`],
-//! [`default_mchose_g75_pro_state`]) backed by pure protocol codecs ([`protocol`]),
-//! dual wired/2.4G HID transport (`transport`), and [`driver::MchoseKeyboardDriver`].
+//! Supports all 18 verified MCHOSE Sinowealth models (12 Report-ID-6 + 6 Report-ID-9)
+//! via a compact provider seam ([`PROVIDER`], [`discover`], [`demo_devices`],
+//! [`default_mchose_state`], [`default_mchose_g75_pro_state`]) backed by the 18-model table
+//! ([`catalog`]), pure protocol codecs ([`protocol`]), dual wired/2.4G HID transport (`transport`),
+//! and [`driver::MchoseKeyboardDriver`].
 
+pub mod catalog;
 pub mod driver;
 pub mod protocol;
 mod transport;
@@ -16,47 +19,62 @@ use crate::device::{
 };
 use crate::providers::{DiscoveryResult, ProviderSpec};
 
+use catalog::{MchoseModelSpec, g75_pro_spec, lookup_mchose_by_layout_proto};
+
 pub const PROVIDER: ProviderSpec = ProviderSpec {
     id: "mchose",
     vids: &[
-        protocol::MCHOSE_WIRED_VID,
-        protocol::MCHOSE_DONGLE_VID,
-        protocol::MCHOSE_LEGACY_DONGLE_VID,
+        protocol::VID_SINOWEALTH,
+        protocol::VID_MCHOSE_41E4,
+        protocol::VID_TELINK_3554,
+        protocol::VID_MCHOSE_3837,
+        protocol::VID_APPLE_SPOOF,
     ],
     discover,
     demo_devices,
 };
 
-/// Discover connected MCHOSE G75 Pro keyboards over USB-C (`258A:010C`) and 2.4G
-/// (`41E4:2001` primary / `3554:FA09` legacy), strictly gated by exact 6-byte PSD
-/// `03 00 00 00 01 15`.
+/// Discover connected MCHOSE Sinowealth keyboards (all 18 verified RID-6 & RID-9 models)
+/// across USB-C and 2.4G dongles, strictly gated by exact 6-byte hardware PSD.
 pub fn discover(api: &HidApi) -> DiscoveryResult {
     driver::discover(api)
 }
 
-/// Build default 82-key (75%, no knob) state for MCHOSE G75 Pro (Wired USB-C or 2.4G Dongle).
-pub fn default_mchose_g75_pro_state(is_dongle: bool) -> KeyboardState {
-    let mut kb = KeyboardState::blank(
-        KeyboardLayoutKind::Layout75NoKnob82,
-        KeyboardProtocol::MchoseG75Pro,
-        0,
-        is_dongle,
-        false,
-    );
+/// Build default state for an exact catalog [`MchoseModelSpec`], seeding authentic built-in
+/// Fn-layer (`sub = 1`) shortcuts from the official MCHOSE Web Hub catalog.
+pub fn default_mchose_state_for_spec(
+    spec: &'static MchoseModelSpec,
+    is_dongle: bool,
+) -> KeyboardState {
+    let is_rid9 = spec.is_rid9();
+    let mut kb = KeyboardState::blank(spec.layout, spec.proto, 0, is_dongle, false);
 
-    // Every physical key in MCHOSE_G75_PRO_ROWS starts lit in crisp cyan-blue.
+    // Seed per-key RGB on all physical key slots in crisp cyan-blue.
     for (slot, entry) in kb.keymap.iter().enumerate() {
         if *entry != [0, 0, 0, 0] {
             kb.per_key_rgb[slot] = (0x38, 0xC8, 0xFF);
         }
     }
 
+    // Seed authentic factory default Fn-layer (`sub = 1`) shortcuts (Fn+Esc Reset, Fn+1/2/3 BT,
+    // Fn+~ 2.4G, Fn+B Battery, Fn+Arrows LED Bri/Spd, Fn+\ Mode, etc.).
+    for &(slot_u8, wire) in spec.default_fn_entries {
+        let slot = slot_u8 as usize;
+        if slot < kb.fn_keymap.len() {
+            kb.fn_keymap[slot] = protocol::decode_mchose_keymap_entry(wire);
+        }
+    }
+
     kb.polling_rate_hz = 1000;
-    kb.supported_polling_rates = vec![250, 500, 1000];
+    kb.supported_polling_rates = if is_rid9 {
+        vec![1000]
+    } else {
+        vec![250, 500, 1000]
+    };
     kb.rgb = KeyboardRgbState {
         mode: 11, // Tidal Rhythm (factory default)
-        brightness: 9,
-        speed: 3,
+        brightness: spec.max_brightness,
+        speed: if is_rid9 { 1 } else { 3 },
         color: (0x38, 0xC8, 0xFF),
         dazzle: true,
         option: 0,
@@ -70,11 +88,27 @@ pub fn default_mchose_g75_pro_state(is_dongle: bool) -> KeyboardState {
     kb.supports_sleep_time = true;
     kb.supports_fn_layer = true;
     kb.supports_per_key_rgb = true;
-    kb.max_brightness = 9;
-    kb.min_speed = 1;
-    kb.max_speed = 4;
+    kb.max_brightness = spec.max_brightness;
+    kb.min_speed = spec.min_speed();
+    kb.max_speed = spec.max_speed();
     kb.mchose_low_latency = Some(false);
+    kb.supports_mchose_mode6 = spec.has_mode6;
     kb
+}
+
+/// Build default state for any MCHOSE Sinowealth model (RID-6 or RID-9).
+pub fn default_mchose_state(
+    layout: KeyboardLayoutKind,
+    proto: KeyboardProtocol,
+    is_dongle: bool,
+) -> KeyboardState {
+    let spec = lookup_mchose_by_layout_proto(layout, proto);
+    default_mchose_state_for_spec(spec, is_dongle)
+}
+
+/// Build default 82-key (75%, no knob) state for MCHOSE G75 Pro (Wired USB-C or 2.4G Dongle).
+pub fn default_mchose_g75_pro_state(is_dongle: bool) -> KeyboardState {
+    default_mchose_state_for_spec(g75_pro_spec(), is_dongle)
 }
 
 /// Demo preview device for MCHOSE G75 Pro (shown only when the user explicitly enters Demo mode).
@@ -112,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_mchose_g75_pro_state_seeds_82_keys_and_defaults() {
+    fn default_mchose_g75_pro_state_seeds_82_keys_fn_shortcuts_and_defaults() {
         let kb = default_mchose_g75_pro_state(true);
         assert_eq!(kb.layout, KeyboardLayoutKind::Layout75NoKnob82);
         assert_eq!(kb.proto, KeyboardProtocol::MchoseG75Pro);
@@ -131,5 +165,18 @@ mod tests {
             kb.per_key_rgb.iter().filter(|&&c| c != (0, 0, 0)).count(),
             82
         );
+        assert!(
+            kb.fn_keymap.iter().filter(|&&e| e != [0, 0, 0, 0]).count() >= 30
+        );
+    }
+
+    #[test]
+    fn provider_vids_include_all_five_mchose_sinowealth_vids() {
+        for vid in [0x258A, 0x41E4, 0x3554, 0x3837, 0x05AC] {
+            assert!(
+                PROVIDER.vids.contains(&vid),
+                "PROVIDER.vids missing 0x{vid:04X}"
+            );
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod keyboard;
 pub mod layout;
+pub mod layout_sinowealth;
 pub mod mouse;
 
 pub use keyboard::{
@@ -20,6 +21,12 @@ pub use layout::{
     MOD007_YC_ROWS, RK84_RGB_ROWS, RK84_SINGLE_ROWS, cap_for_slot, default_entry,
     default_keymap_for_rows, default_slot_entry, is_modifier, layout_rows, layout_slots,
     slot_for_hid, slots_for_hid,
+};
+#[allow(unused_imports)]
+pub use layout_sinowealth::{
+    AULA_F68_ROWS, AULA_F87_ROWS, AULA_F99_PRO_ROWS, MCHOSE_G75_V2_ROWS, MCHOSE_G87_ROWS,
+    MCHOSE_G87_V2_ROWS, MCHOSE_G98_PRO_ROWS, MCHOSE_G98_ROWS, MCHOSE_G98_V2_ROWS, MCHOSE_GX87_ROWS,
+    MCHOSE_K87_ROWS, MCHOSE_KX75_ROWS, MCHOSE_X75_ROWS, MCHOSE_X75_V2_ROWS, MCHOSE_Z75_ROWS,
 };
 pub use mouse::{
     BatteryLifeEstimate, ButtonBinding, ButtonSlot, DpiStage, LodMode, MouseSettings,
@@ -278,6 +285,10 @@ pub enum DeviceCommand {
         knob_mode: u8,
         side_bar_mode: u8,
     },
+    KbSetAulaDebounce {
+        device_id: String,
+        level: u8,
+    },
     KbSetLowLatency {
         device_id: String,
         enabled: bool,
@@ -394,6 +405,7 @@ impl DeviceCommand {
             | Self::KbSetPerKeyRgb { device_id, .. }
             | Self::KbSetRkSleep { device_id, .. }
             | Self::KbSetAulaExtras { device_id, .. }
+            | Self::KbSetAulaDebounce { device_id, .. }
             | Self::KbSetLowLatency { device_id, .. }
             | Self::KbSetOptions { device_id, .. }
             | Self::KbSetKeyBinding { device_id, .. }

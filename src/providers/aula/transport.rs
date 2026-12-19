@@ -1,10 +1,10 @@
-//! Private dual-link HID transport for **AULA F75 / F75 Pro** keyboards.
+//! Private dual-link HID transport for **AULA `BytechMechanical`** keyboards
+//! (`F75` / `F75 Pro`, `F87` / `F87 Pro`, `F99`, `F99 Pro`, `F68`).
 //!
 //! Abstracts both verified links behind one coherent transport surface:
 //! - **Wired USB-C** (`0x06`, 520-byte Feature Report)
 //! - **2.4GHz Wireless Dongle** (`0x13`, 20-byte Output/Input Report with ACK/NAK + event capture)
 
-use std::collections::BTreeMap;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,9 @@ use super::protocol::{
     DONGLE_REPORT_ID, DongleEvent, KEYMAP_DONGLE_LEN, KEYMAP_WIRED_LEN, LED_BLOCK_LEN,
     PER_KEY_PLANES_LEN, PER_KEY_WIRED_LEN, RGB_TAB_DONGLE_LEN, RGB_TAB_WIRED_LEN,
     WCMD_FACTORY_RESET, WCMD_KEYMAP, WCMD_LED_BLOCK, WCMD_PER_KEY, WCMD_READ_BATTERY,
-    WCMD_READ_PSD, WCMD_RGB_TAB, WIRED_MAX_CHUNK, WIRED_PACKET_LEN, WIRED_REPORT_ID, build_dongle_packet, build_wired_packet,
-    chunk_dongle_payload, is_dongle_nak, is_valid_led_block, parse_dongle_battery_bytes,
-    parse_dongle_event,
+    WCMD_READ_PSD, WCMD_RGB_TAB, WIRED_MAX_CHUNK, WIRED_PACKET_LEN, WIRED_REPORT_ID,
+    build_dongle_packet, build_wired_packet, chunk_dongle_payload, is_dongle_nak,
+    is_valid_led_block, parse_dongle_battery_bytes, parse_dongle_event, reassemble_dongle_chunks,
 };
 
 pub(super) enum AulaTransport {
@@ -108,24 +108,26 @@ impl AulaTransport {
                 buf[0] = WIRED_REPORT_ID;
                 match dev.get_feature_report(&mut buf) {
                     Ok(n) if n >= 8 + chunk_len as usize && buf[0] == WIRED_REPORT_ID => {
-                        if buf[1] == read_cmd && buf[5] == idx as u8 {
+                        let sub_ok = read_cmd != (WCMD_KEYMAP | 0x80) || buf[2] == sub;
+                        if buf[1] == read_cmd && buf[5] == idx as u8 && sub_ok {
                             got = Some(buf[8..8 + chunk_len as usize].to_vec());
                             break;
                         }
                         last_err = format!(
-                            "AULA wired stale header for 0x{read_cmd:02X} idx {idx}: got cmd=0x{:02X} idx={}",
-                            buf[1], buf[5]
+                            "AULA wired stale header for 0x{read_cmd:02X} sub={sub} idx {idx}: got cmd=0x{:02X} sub={} idx={}",
+                            buf[1], buf[2], buf[5]
                         );
                     }
                     Ok(n) if n >= 7 + chunk_len as usize && buf[0] != WIRED_REPORT_ID => {
                         // Some HID backends omit the report ID byte on get_feature_report.
-                        if buf[0] == read_cmd && buf[4] == idx as u8 {
+                        let sub_ok = read_cmd != (WCMD_KEYMAP | 0x80) || buf[1] == sub;
+                        if buf[0] == read_cmd && buf[4] == idx as u8 && sub_ok {
                             got = Some(buf[7..7 + chunk_len as usize].to_vec());
                             break;
                         }
                         last_err = format!(
-                            "AULA wired stale header (no RID) for 0x{read_cmd:02X} idx {idx}: got cmd=0x{:02X} idx={}",
-                            buf[0], buf[4]
+                            "AULA wired stale header (no RID) for 0x{read_cmd:02X} sub={sub} idx {idx}: got cmd=0x{:02X} sub={} idx={}",
+                            buf[0], buf[1], buf[4]
                         );
                     }
                     Ok(n) => {
@@ -143,6 +145,27 @@ impl AulaTransport {
             remaining = remaining.saturating_sub(chunk_len as usize);
         }
         Ok(out)
+    }
+
+    fn wired_write_with_header_len(
+        dev: &HidDevice,
+        write_cmd: u8,
+        sub: u8,
+        header_len: u16,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let pkt = build_wired_packet(write_cmd, sub, 1, 0, header_len, data);
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            thread::sleep(Duration::from_millis(if attempt == 0 { 20 } else { 70 }));
+            match dev.send_feature_report(&pkt) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = format!("AULA wired write failed (0x{write_cmd:02X}): {e}");
+                }
+            }
+        }
+        Err(last_err)
     }
 
     fn wired_write(dev: &HidDevice, write_cmd: u8, sub: u8, data: &[u8]) -> Result<(), String> {
@@ -212,9 +235,9 @@ impl AulaTransport {
             let mut acked = false;
             let mut last_err = String::new();
 
-            for attempt in 0..5 {
+            for attempt in 0..3 {
                 if attempt > 0 {
-                    thread::sleep(Duration::from_millis(20));
+                    thread::sleep(Duration::from_millis(25));
                 }
                 if let Err(e) = dev.write(pkt) {
                     last_err = format!("AULA 2.4G write failed (0x{cmd:02X} pkt {idx}): {e}");
@@ -226,7 +249,7 @@ impl AulaTransport {
                     break;
                 }
 
-                let deadline = Instant::now() + Duration::from_millis(260);
+                let deadline = Instant::now() + Duration::from_millis(1500);
                 let mut buf = [0u8; 64];
                 while Instant::now() < deadline {
                     let rem = deadline
@@ -241,7 +264,7 @@ impl AulaTransport {
                                 Self::record_dongle_event(r, last_battery, last_link);
                                 continue;
                             }
-                            if r[1] == cmd && r[3] == idx as u8 {
+                            if r[1] == cmd && (r[3] & 0x7F) == idx as u8 {
                                 if is_dongle_nak(r) {
                                     last_err = format!(
                                         "AULA 2.4G NAK on cmd 0x{cmd:02X} pkt {idx} (attempt {})",
@@ -298,11 +321,11 @@ impl AulaTransport {
                 continue;
             }
 
-            let mut chunks: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
-            let mut expected_total: Option<u8> = None;
+            let mut slots: Vec<Option<[u8; DONGLE_MAX_CHUNK]>> = Vec::new();
+            let mut expected_total: Option<usize> = None;
             let mut nak = false;
-            let overall_deadline = Instant::now() + Duration::from_millis(1200);
-            let mut idle_deadline = Instant::now() + Duration::from_millis(320);
+            let overall_deadline = Instant::now() + Duration::from_millis(2500);
+            let mut idle_deadline = Instant::now() + Duration::from_millis(450);
             let mut buf = [0u8; 64];
 
             while Instant::now() < overall_deadline && Instant::now() < idle_deadline {
@@ -326,18 +349,27 @@ impl AulaTransport {
                             last_err = format!("AULA 2.4G read NAK on 0x{read_cmd:02X}");
                             break;
                         }
-                        let total = r[2] & 0x7F;
-                        let idx = r[3];
-                        let chunk_len = ((r[4] & 0x0F) as usize).min(DONGLE_MAX_CHUNK);
-                        chunks.insert(idx, r[5..5 + chunk_len].to_vec());
+                        let total = (r[2] & 0x7F) as usize;
+                        let idx = (r[3] & 0x7F) as usize;
                         if total > 0 {
                             expected_total = Some(total);
+                            if slots.len() < total {
+                                slots.resize(total, None);
+                            }
                         }
-                        idle_deadline = Instant::now() + Duration::from_millis(240);
+                        if idx >= slots.len() {
+                            slots.resize(idx + 1, None);
+                        }
+                        // Always copy all 14 payload bytes r[5..19] — never trim mid-stream by
+                        // r[4] & 0x0F, which shifts offsets when chunks contain trailing zeros.
+                        let mut chunk = [0u8; DONGLE_MAX_CHUNK];
+                        chunk.copy_from_slice(&r[5..5 + DONGLE_MAX_CHUNK]);
+                        slots[idx] = Some(chunk);
+                        idle_deadline = Instant::now() + Duration::from_millis(350);
 
                         if let Some(tot) = expected_total
-                            && chunks.len() >= tot as usize
-                            && (0..tot).all(|i| chunks.contains_key(&i))
+                            && slots.len() >= tot
+                            && slots[..tot].iter().all(Option::is_some)
                         {
                             break;
                         }
@@ -354,14 +386,8 @@ impl AulaTransport {
                 continue;
             }
             if let Some(tot) = expected_total
-                && (0..tot).all(|i| chunks.contains_key(&i))
+                && let Some(out) = reassemble_dongle_chunks(&slots, tot)
             {
-                let mut out = Vec::with_capacity(tot as usize * DONGLE_MAX_CHUNK);
-                for i in 0..tot {
-                    if let Some(c) = chunks.get(&i) {
-                        out.extend_from_slice(c);
-                    }
-                }
                 if out.len() >= min_len {
                     return Ok(out);
                 }
@@ -370,10 +396,9 @@ impl AulaTransport {
                     out.len()
                 );
             } else if last_err.is_empty() {
+                let received = slots.iter().filter(|s| s.is_some()).count();
                 last_err = format!(
-                    "AULA 2.4G incomplete reply for 0x{read_cmd:02X}: received {} / {:?} packets",
-                    chunks.len(),
-                    expected_total
+                    "AULA 2.4G incomplete reply for 0x{read_cmd:02X}: received {received} / {expected_total:?} packets",
                 );
             }
         }
@@ -673,7 +698,8 @@ impl AulaTransport {
         self.settle_before_dongle_read();
         let data = match self {
             Self::Wired(dev) => {
-                Self::wired_read(dev, WCMD_KEYMAP | 0x80, layer, KEYMAP_WIRED_LEN)?
+                // Request 504 bytes (0x01F8 = [0xF8, 0x01]) matching `h3t` in SPEC.md §4.1.
+                Self::wired_read(dev, WCMD_KEYMAP | 0x80, layer, KEYMAP_DONGLE_LEN)?
             }
             Self::Dongle {
                 dev,
@@ -709,7 +735,15 @@ impl AulaTransport {
                 let mut wired_buf = *raw;
                 wired_buf[510] = 0x5A;
                 wired_buf[511] = 0xA5;
-                Self::wired_write(dev, WCMD_KEYMAP, layer, &wired_buf)
+                // AULA `0x83` keymap protocol requires header length 504 (0x01F8) while
+                // sending the full 512-byte buffer carrying the `5A A5` trailer at [510..512].
+                Self::wired_write_with_header_len(
+                    dev,
+                    WCMD_KEYMAP,
+                    layer,
+                    KEYMAP_DONGLE_LEN as u16,
+                    &wired_buf,
+                )
             }
             Self::Dongle {
                 dev,

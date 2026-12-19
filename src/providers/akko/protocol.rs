@@ -142,7 +142,7 @@ pub(crate) fn encode_polling_rate(proto: KeyboardProtocol, hz: u32) -> u8 {
             125 => 6,
             _ => 3,
         },
-        KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+        _ => {
             match hz {
                 8000 => 0,
                 4000 => 1,
@@ -168,7 +168,7 @@ pub(crate) fn decode_polling_rate(proto: KeyboardProtocol, code: u8) -> u32 {
             6 => 125,
             _ => 1000,
         },
-        KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+        _ => {
             match code {
                 0 => 8000,
                 1 => 4000,
@@ -355,7 +355,7 @@ pub(crate) fn encode_sleep_time_packet(
     let mut payload = [0u8; PAYLOAD_LEN];
     payload[0] = match proto {
         KeyboardProtocol::Ry5088 => CMD_RY_SET_SLEEPTIME,
-        KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+        _ => {
             CMD_YC_SET_SLEEPTIME
         }
     };
@@ -373,7 +373,7 @@ pub(crate) fn decode_sleep_time_response(
 ) -> Option<KeyboardSleepConfig> {
     let expected = match proto {
         KeyboardProtocol::Ry5088 => CMD_RY_GET_SLEEPTIME,
-        KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+        _ => {
             CMD_YC_GET_SLEEPTIME
         }
     };
@@ -382,7 +382,7 @@ pub(crate) fn decode_sleep_time_response(
     }
     let off = match proto {
         KeyboardProtocol::Ry5088 => 8,
-        KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 1,
+        _ => 1,
     };
     let bt_idle = u16::from_le_bytes([resp[off], resp[off + 1]]);
     let rf24_idle = u16::from_le_bytes([resp[off + 2], resp[off + 3]]);

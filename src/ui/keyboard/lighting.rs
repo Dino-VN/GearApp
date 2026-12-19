@@ -28,11 +28,8 @@ impl GearAppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_rk = kb.proto == KeyboardProtocol::RoyalKludge;
-        let is_aula = matches!(
-            kb.proto,
-            KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99
-        );
-        let is_mchose = kb.proto == KeyboardProtocol::MchoseG75Pro;
+        let is_aula = kb.proto.is_aula();
+        let is_mchose = kb.proto.is_mchose();
         let mono = !kb.supports_rgb_color;
         let per_key_mode_id = kb.per_key_rgb_mode();
         let is_pk = kb.is_per_key_rgb_active();
@@ -125,11 +122,12 @@ impl GearAppView {
                 p,
             ));
         } else if is_aula {
+            let pk_id = per_key_mode_id.unwrap_or(21);
             let quick: [(u8, &str); 4] = [
                 (0, tr_pair(lang, "Tắt", "Off")),
                 (1, tr_pair(lang, "Tĩnh", "Static")),
                 (6, tr_pair(lang, "Sóng", "Wave")),
-                (21, tr_pair(lang, "Từng phím", "Custom")),
+                (pk_id, tr_pair(lang, "Từng phím", "Custom")),
             ];
             sections.push(kb_section(
                 s_label(tr_pair(lang, "Chỉnh nhanh", "Quick controls"), 13.5, p.ink)
@@ -161,11 +159,12 @@ impl GearAppView {
                 p,
             ));
         } else if is_mchose {
+            let pk_id = per_key_mode_id.unwrap_or(21);
             let quick: [(u8, &str); 4] = [
                 (0, tr_pair(lang, "Tắt", "Off")),
                 (1, tr_pair(lang, "Tĩnh", "Static")),
                 (11, tr_pair(lang, "Thủy triều", "Tidal")),
-                (21, tr_pair(lang, "Từng phím", "Custom")),
+                (pk_id, tr_pair(lang, "Từng phím", "Custom")),
             ];
             sections.push(kb_section(
                 s_label(tr_pair(lang, "Chỉnh nhanh", "Quick controls"), 13.5, p.ink)
@@ -204,10 +203,21 @@ impl GearAppView {
         }
 
         // 2. Brightness, Speed, Color Swatches & Rainbow/Dazzle
+        // Match MCHOSE firmware capability matrix (SPEC §5.3):
+        // - Brightness disabled on Pinwheel (15), Flower Dance (17), Custom
+        // - Speed disabled on Static (1), Pinwheel (15), Flower Dance (17), Custom
+        // - Color & Rainbow disabled on Dream Rainbow (3), Rainbow Wheel (6),
+        //   Pinwheel (15), Waterfall (16), Flower Dance (17)
+        let hide_bri = is_mchose && (matches!(kb.rgb.mode, 15 | 17) || is_pk);
+        let hide_spd = is_mchose && (matches!(kb.rgb.mode, 1 | 15 | 17) || is_pk);
+        let hide_color = is_mchose && matches!(kb.rgb.mode, 3 | 6 | 15 | 16 | 17);
+        let hide_rainbow = is_pk || hide_color;
+
         let max_b = kb.max_brightness.max(1);
         let bri_pct = ((kb.rgb.brightness as f32 / max_b as f32) * 100.0).round() as u32;
-        let mut light_items: Vec<AnyElement> = vec![
-            self.v2_kb_slider_row(
+        let mut light_items: Vec<AnyElement> = Vec::new();
+        if !hide_bri {
+            light_items.push(self.v2_kb_slider_row(
                 "v2-sl-bri",
                 tr_pair(lang, "Độ sáng", "Brightness"),
                 format!("{}%", bri_pct),
@@ -220,8 +230,10 @@ impl GearAppView {
                 },
                 p,
                 cx,
-            ),
-            self.v2_kb_slider_row(
+            ));
+        }
+        if !hide_spd {
+            light_items.push(self.v2_kb_slider_row(
                 "v2-sl-spd",
                 tr_pair(lang, "Tốc độ", "Speed"),
                 format!("{}/{}", kb.rgb.speed, kb.max_speed),
@@ -234,10 +246,10 @@ impl GearAppView {
                 },
                 p,
                 cx,
-            ),
-        ];
+            ));
+        }
 
-        if !mono {
+        if !mono && !hide_color {
             light_items.push(
                 div()
                     .w_full()
@@ -263,7 +275,7 @@ impl GearAppView {
                     }))
                     .into_any_element(),
             );
-            if !is_pk {
+            if !hide_rainbow {
                 light_items.push(
                     toggle_row(
                         if is_rk || is_aula || is_mchose {
@@ -283,6 +295,20 @@ impl GearAppView {
                     .into_any_element(),
                 );
             }
+        }
+        if light_items.is_empty() {
+            light_items.push(
+                s_label(
+                    tr_pair(
+                        lang,
+                        "Hiệu ứng này sử dụng thông số màu và tốc độ cố định từ firmware.",
+                        "This effect uses fixed firmware color, brightness, and speed.",
+                    ),
+                    12.0,
+                    p.sub,
+                )
+                .into_any_element(),
+            );
         }
 
         sections.push(kb_section(

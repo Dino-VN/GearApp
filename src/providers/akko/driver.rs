@@ -156,7 +156,7 @@ impl RongYuanKeyboardDriver {
                 kb.travel_step_um10 = if scale >= 100 { 1 } else { 10 };
                 kb.supports_top_deadzone = ver_eff >= 0x0400 || scale >= 100;
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 if !self.transport.is_dongle && self.kb().supported_polling_rates.contains(&8000) {
                     if let Ok(r) = self
                         .transport
@@ -325,7 +325,7 @@ impl RongYuanKeyboardDriver {
             // firmware stores two bytes per slot and needs four pages.
             KeyboardProtocol::Yc3121 if yc3121_uses_legacy_magnetism(scale) => 2,
             KeyboardProtocol::Yc3121 => 4,
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 2,
+            _ => 2,
         };
         let actual_actuation = match self.read_magnetism_pages(MAG_ACTUATION, pages) {
             Err(e) if e.contains("echoed request packet") => {
@@ -382,7 +382,7 @@ impl RongYuanKeyboardDriver {
                     )
                 }
             }
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 if idx >= actual_actuation.len() || idx >= actual_release.len() {
                     return Err(format!("Keyboard readback is missing key {}", idx + 1));
                 }
@@ -406,7 +406,7 @@ impl RongYuanKeyboardDriver {
                         yc3121_legacy_um10(actual_a as u8) as f32 / 100.0
                     }
                     KeyboardProtocol::Yc3121 => yc3121_raw_to_um10(actual_a, scale) as f32 / 100.0,
-                    KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+                    _ => {
                         yc3121_raw_to_um10(actual_a, 10) as f32 / 100.0
                     }
                 },
@@ -416,7 +416,7 @@ impl RongYuanKeyboardDriver {
                         yc3121_legacy_um10(actual_r as u8) as f32 / 100.0
                     }
                     KeyboardProtocol::Yc3121 => yc3121_raw_to_um10(actual_r, scale) as f32 / 100.0,
-                    KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+                    _ => {
                         yc3121_raw_to_um10(actual_r, 10) as f32 / 100.0
                     }
                 },
@@ -446,7 +446,7 @@ impl RongYuanKeyboardDriver {
                 payload[6] = son;
                 payload[8..12].copy_from_slice(&entry);
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 payload[0] = CMD_YC_SET_SINGLE_KEY;
                 payload[1] = profile.saturating_mul(4) + son;
                 payload[2] = idx as u8;
@@ -454,10 +454,7 @@ impl RongYuanKeyboardDriver {
             }
         }
         self.transport.send_cmd(&payload, ChecksumMode::Bit7)?;
-        if matches!(
-            proto,
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro
-        ) {
+        if proto != KeyboardProtocol::Ry5088 {
             // Verified on live Akko MOD 007B V3 HE (YC3121 RF v2.00): each 0x13 single-key
             // write erases/programs NOR flash (~150-300 ms). Waiting <150 ms drops subsequent
             // writes and leaves the keymap/magnetism queue jammed.
@@ -472,10 +469,7 @@ impl RongYuanKeyboardDriver {
     }
 
     fn settle_yc3121_commit(&self) {
-        if matches!(
-            self.kb().proto,
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro
-        ) {
+        if self.kb().proto != KeyboardProtocol::Ry5088 {
             thread::sleep(Duration::from_millis(150));
         }
     }
@@ -507,9 +501,7 @@ impl RongYuanKeyboardDriver {
                 KeyboardProtocol::Ry5088 => self
                     .transport
                     .query_cmd(&[CMD_GET_FN, sys, 0, 0xFF, page], ChecksumMode::Bit7),
-                KeyboardProtocol::Yc3121
-                | KeyboardProtocol::RoyalKludge
-                | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => self
+                _ => self
                     .transport
                     .query_cmd(&[CMD_GET_FN, 0, page], ChecksumMode::Bit7),
             };
@@ -589,9 +581,7 @@ impl RongYuanKeyboardDriver {
                     &[CMD_RY_GET_KEYMAP, profile, 0xFF, page, 0],
                     ChecksumMode::Bit7,
                 ),
-                KeyboardProtocol::Yc3121
-                | KeyboardProtocol::RoyalKludge
-                | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => self.transport.query_cmd(
+                _ => self.transport.query_cmd(
                     &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4), page],
                     ChecksumMode::Bit7,
                 ),
@@ -633,9 +623,7 @@ impl RongYuanKeyboardDriver {
                         &[CMD_RY_GET_KEYMAP, profile, 0xFF, page, son],
                         ChecksumMode::Bit7,
                     ),
-                    KeyboardProtocol::Yc3121
-                    | KeyboardProtocol::RoyalKludge
-                    | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => self.transport.query_cmd(
+                    _ => self.transport.query_cmd(
                         &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4) + son, page],
                         ChecksumMode::Bit7,
                     ),
@@ -678,7 +666,7 @@ impl RongYuanKeyboardDriver {
             KeyboardProtocol::Ry5088 => 4,
             KeyboardProtocol::Yc3121 if yc3121_uses_legacy_magnetism(scale) => 2,
             KeyboardProtocol::Yc3121 => 4,
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 2,
+            _ => 2,
         };
         let ap_res = self.read_magnetism_pages(MAG_ACTUATION, travel_pages);
         if let Ok(ap_bytes) = ap_res {
@@ -904,7 +892,7 @@ impl RongYuanKeyboardDriver {
                     kb.keys[i].top_deadzone_um10 = match proto {
                         KeyboardProtocol::Ry5088 => ry5088_raw_to_um10(top_dz[i] as u16, scale),
                         KeyboardProtocol::Yc3121 => yc3121_raw_to_um10(top_dz[i] as u16, scale),
-                        KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 0,
+                        _ => 0,
                     }
                     .min(100);
                 }
@@ -944,7 +932,7 @@ impl RongYuanKeyboardDriver {
                     self.kb_mut().profile_index = r[1].min(3);
                 }
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 if let Ok(r) = self
                     .transport
                     .query_cmd(&[CMD_YC_GET_PROFILE], ChecksumMode::Bit7)
@@ -964,7 +952,7 @@ impl RongYuanKeyboardDriver {
                     self.kb_mut().polling_rate_hz = decode_polling_rate(proto, r[2]);
                 }
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 if self.kb().supported_polling_rates.contains(&8000)
                     && let Ok(r) = self
                         .transport
@@ -1006,7 +994,7 @@ impl RongYuanKeyboardDriver {
         // Wireless sleep timers (0x91 RY5088 / 0x92 YC3121)
         let sleep_cmd = match proto {
             KeyboardProtocol::Ry5088 => CMD_RY_GET_SLEEPTIME,
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 CMD_YC_GET_SLEEPTIME
             }
         };
@@ -1030,7 +1018,7 @@ impl RongYuanKeyboardDriver {
                     kb.wasd_arrow_swap = r[5] == 1;
                 }
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 let p = self.kb().profile_index.saturating_mul(4);
                 if let Ok(r) = self
                     .transport
@@ -1062,7 +1050,7 @@ impl RongYuanKeyboardDriver {
                 self.transport
                     .send_cmd(&[CMD_RY_SET_POLLING, 0, code], ChecksumMode::Bit7)?;
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 if !self.kb().supported_polling_rates.contains(&8000) {
                     return Ok(CommandOutcome::dirty_with_notice(format!(
                         "Polling rate set to {hz} Hz"
@@ -1086,7 +1074,7 @@ impl RongYuanKeyboardDriver {
                 self.transport
                     .send_cmd(&[CMD_RY_SET_PROFILE, p], ChecksumMode::Bit7)?;
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 self.transport
                     .send_cmd(&[CMD_YC_SET_PROFILE, p * 4], ChecksumMode::Bit7)?;
             }
@@ -1113,7 +1101,7 @@ impl RongYuanKeyboardDriver {
             KeyboardProtocol::Ry5088 => 256,
             KeyboardProtocol::Yc3121 if yc3121_uses_legacy_magnetism(scale) => 128,
             KeyboardProtocol::Yc3121 => 256,
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 128,
+            _ => 128,
         };
         let mut buf = Vec::with_capacity(cap);
         let mut release_buf = Vec::with_capacity(cap);
@@ -1146,7 +1134,7 @@ impl RongYuanKeyboardDriver {
                             .extend_from_slice(&um10_to_yc3121_raw(release, scale).to_le_bytes());
                     }
                 }
-                KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+                _ => {
                     buf.push(um10_to_yc3121_raw(clamped, 10).min(255) as u8);
                     release_buf.push(um10_to_yc3121_raw(release, 10).min(255) as u8);
                 }
@@ -1207,7 +1195,7 @@ impl RongYuanKeyboardDriver {
             KeyboardProtocol::Ry5088 => 256,
             KeyboardProtocol::Yc3121 if yc3121_uses_legacy_magnetism(scale) => 128,
             KeyboardProtocol::Yc3121 => 256,
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 128,
+            _ => 128,
         };
         let mut p_buf = Vec::with_capacity(cap);
         let mut r_buf = Vec::with_capacity(cap);
@@ -1228,7 +1216,7 @@ impl RongYuanKeyboardDriver {
                             .extend_from_slice(&um10_to_yc3121_raw(release_c, scale).to_le_bytes());
                     }
                 }
-                KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+                _ => {
                     p_buf.push(um10_to_yc3121_raw(press_c, 10).min(255) as u8);
                     r_buf.push(um10_to_yc3121_raw(release_c, 10).min(255) as u8);
                 }
@@ -1277,7 +1265,7 @@ impl RongYuanKeyboardDriver {
                         b_buf.extend_from_slice(&um10_to_yc3121_dz_raw(bot, scale).to_le_bytes());
                     }
                 }
-                KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+                _ => {
                     b_buf.push(um10_to_yc3121_dz_raw(bot, 10).min(255) as u8);
                 }
             }
@@ -1292,7 +1280,7 @@ impl RongYuanKeyboardDriver {
             let t_raw = match proto {
                 KeyboardProtocol::Ry5088 => um10_to_ry5088_raw(top, scale),
                 KeyboardProtocol::Yc3121 => um10_to_yc3121_raw(top, scale),
-                KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => 0,
+                _ => 0,
             }
             .min(255) as u8;
             let t_buf = vec![t_raw; 128];
@@ -1411,7 +1399,7 @@ impl RongYuanKeyboardDriver {
                 }
                 self.write_magnetism_single(MAG_MODE_AND_RT, idx as u8, &[mode_byte], true)?;
             }
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 let ap = [um10_to_yc3121_raw(cfg.actuation_um10, 10).min(255) as u8];
                 let rel = [um10_to_yc3121_raw(cfg.release_um10, 10).min(255) as u8];
                 let rtp = [um10_to_yc3121_raw(cfg.rt_press_um10, 10).min(255) as u8];
@@ -1510,7 +1498,7 @@ impl RongYuanKeyboardDriver {
                     ChecksumMode::Bit7,
                 )?;
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 let p = self.kb().profile_index.saturating_mul(4);
                 let mut flags = 0u8;
                 if win_lock {
@@ -1578,7 +1566,7 @@ impl RongYuanKeyboardDriver {
                 payload[3] = idx as u8;
                 payload[8..12].copy_from_slice(&entry);
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 payload[0] = CMD_YC_SET_FN_SIMPLE;
                 payload[1] = 0; // fn layer 0
                 payload[2] = idx as u8;
@@ -1656,7 +1644,7 @@ impl RongYuanKeyboardDriver {
                     self.write_magnetism_single(MAG_DKS_TRAVEL, idx as u8, &raw, false)?;
                 }
             }
-            KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 let raw = ((travel + 5) / 10).saturating_sub(2).min(38) as u8;
                 self.write_magnetism_single(MAG_DKS_TRAVEL, idx as u8, &[raw], false)?;
             }
@@ -1713,7 +1701,7 @@ impl RongYuanKeyboardDriver {
             KeyboardProtocol::Ry5088 => {
                 self.write_magnetism_single(MAG_MT_TIME, idx as u8, &units.to_le_bytes(), true)?;
             }
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 self.write_magnetism_single(MAG_MT_TIME, idx as u8, &[units as u8], true)?;
             }
         }
@@ -1814,7 +1802,7 @@ impl RongYuanKeyboardDriver {
         let proto = self.kb().proto;
         let cmd = match proto {
             KeyboardProtocol::Ry5088 => CMD_RY_SET_MACRO,
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 CMD_YC_SET_MACRO
             }
         };
@@ -1853,7 +1841,7 @@ impl RongYuanKeyboardDriver {
         let proto = self.kb().proto;
         let (cmd, wait_ms) = match proto {
             KeyboardProtocol::Ry5088 => (CMD_RY_SET_RESET, 2000),
-            KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro => {
+            _ => {
                 (CMD_YC_SET_RESET, 3000)
             }
         };
@@ -2282,10 +2270,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             (KeyboardProtocol::Ry5088, 8000) => vec![125, 250, 500, 1000, 2000, 4000, 8000],
             (KeyboardProtocol::Ry5088, _) => vec![125, 250, 500, 1000],
             (KeyboardProtocol::Yc3121, 8000) => vec![125, 500, 1000, 2000, 4000, 8000],
-            (
-                KeyboardProtocol::Yc3121 | KeyboardProtocol::RoyalKludge | KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::MchoseG75Pro,
-                _,
-            ) => vec![1000],
+            (_, _) => vec![1000],
         };
         kb.polling_rate_hz = max_hz;
 
@@ -2318,10 +2303,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             protocol: match spec.proto {
                 KeyboardProtocol::Ry5088 => "RongYuan RY5088 HID",
                 KeyboardProtocol::Yc3121 => "RongYuan YC3121 HID",
-                KeyboardProtocol::RoyalKludge => "Royal Kludge HID",
-                KeyboardProtocol::AulaF75 => "AULA F75 HID",
-                KeyboardProtocol::AulaF99 => "AULA F99 HID",
-                KeyboardProtocol::MchoseG75Pro => "MCHOSE G75 Pro HID",
+                other => other.label(),
             },
             category: DeviceCategory::Keyboard,
             sensor: SensorKind::Paw3950,

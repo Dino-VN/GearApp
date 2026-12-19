@@ -156,6 +156,7 @@ enum CoalesceKey {
     KbPerKeyRgb(String),
     KbRkSleep(String),
     KbAulaExtras(String),
+    KbAulaDebounce(String),
     KbLowLatency(String),
     KbOptions(String),
     KbKeyBinding(String, u8),
@@ -246,6 +247,9 @@ fn coalesce_key(cmd: &DeviceCommand) -> Option<CoalesceKey> {
         }
         DeviceCommand::KbSetAulaExtras { device_id, .. } => {
             Some(CoalesceKey::KbAulaExtras(device_id.clone()))
+        }
+        DeviceCommand::KbSetAulaDebounce { device_id, .. } => {
+            Some(CoalesceKey::KbAulaDebounce(device_id.clone()))
         }
         DeviceCommand::KbSetLowLatency { device_id, .. } => {
             Some(CoalesceKey::KbLowLatency(device_id.clone()))

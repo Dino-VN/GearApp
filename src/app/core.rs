@@ -1263,6 +1263,7 @@ impl GearCore {
                 | DeviceCommand::KbSetPerKeyRgb { .. }
                 | DeviceCommand::KbSetRkSleep { .. }
                 | DeviceCommand::KbSetAulaExtras { .. }
+                | DeviceCommand::KbSetAulaDebounce { .. }
                 | DeviceCommand::KbSetLowLatency { .. }
                 | DeviceCommand::KbSetOptions { .. }
                 | DeviceCommand::KbSetKeyBinding { .. }

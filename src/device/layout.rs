@@ -5,6 +5,11 @@
 //! so protocol code never imports UI modules.
 
 use super::keyboard::{KeyboardLayoutKind, KeyboardProtocol, KeyboardState};
+use super::layout_sinowealth::{
+    AULA_F68_ROWS, AULA_F87_ROWS, AULA_F99_PRO_ROWS, MCHOSE_G75_V2_ROWS, MCHOSE_G87_ROWS,
+    MCHOSE_G87_V2_ROWS, MCHOSE_G98_PRO_ROWS, MCHOSE_G98_ROWS, MCHOSE_G98_V2_ROWS, MCHOSE_GX87_ROWS,
+    MCHOSE_K87_ROWS, MCHOSE_KX75_ROWS, MCHOSE_X75_ROWS, MCHOSE_X75_V2_ROWS, MCHOSE_Z75_ROWS,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyCapDef {
@@ -18,7 +23,7 @@ pub struct KeyCapDef {
     pub slot: u8,
 }
 
-const fn k(legend: &'static str, hid_code: u8, width_u: f32, slot: u8) -> KeyCapDef {
+pub(super) const fn k(legend: &'static str, hid_code: u8, width_u: f32, slot: u8) -> KeyCapDef {
     KeyCapDef {
         legend,
         hid_code,
@@ -28,7 +33,7 @@ const fn k(legend: &'static str, hid_code: u8, width_u: f32, slot: u8) -> KeyCap
     }
 }
 
-const fn kg(
+pub(super) const fn kg(
     legend: &'static str,
     hid_code: u8,
     width_u: f32,
@@ -770,16 +775,31 @@ pub const AULA_F99_ROWS: &[&[KeyCapDef]] = &[
 
 /// Return the physical keycap row table for a keyboard state.
 pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
-    match (kb.layout, kb.proto) {
-        (KeyboardLayoutKind::Layout60, _) => FUN60_ROWS,
-        (KeyboardLayoutKind::Layout75Knob80, _) | (_, KeyboardProtocol::AulaF75) => AULA_F75_ROWS,
-        (KeyboardLayoutKind::Layout96F99, _) | (_, KeyboardProtocol::AulaF99) => AULA_F99_ROWS,
-        (KeyboardLayoutKind::Layout75NoKnob82, _) | (_, KeyboardProtocol::MchoseG75Pro) => {
-            MCHOSE_G75_PRO_ROWS
-        }
-        (KeyboardLayoutKind::Layout75, KeyboardProtocol::Ry5088) => MOD007_RY_ROWS,
-        (KeyboardLayoutKind::Layout75, KeyboardProtocol::Yc3121) => MOD007_YC_ROWS,
-        (KeyboardLayoutKind::Layout75Compact84, _) | (_, KeyboardProtocol::RoyalKludge) => {
+    match kb.layout {
+        KeyboardLayoutKind::Layout60 => FUN60_ROWS,
+        KeyboardLayoutKind::Layout75Knob80 => AULA_F75_ROWS,
+        KeyboardLayoutKind::LayoutTklAulaF87 => AULA_F87_ROWS,
+        KeyboardLayoutKind::Layout96F99 => AULA_F99_ROWS,
+        KeyboardLayoutKind::Layout96AulaF99Pro => AULA_F99_PRO_ROWS,
+        KeyboardLayoutKind::Layout65AulaF68 => AULA_F68_ROWS,
+        KeyboardLayoutKind::Layout75NoKnob82 => MCHOSE_G75_PRO_ROWS,
+        KeyboardLayoutKind::Layout75MchoseG75V2 => MCHOSE_G75_V2_ROWS,
+        KeyboardLayoutKind::LayoutTklMchoseG87 => MCHOSE_G87_ROWS,
+        KeyboardLayoutKind::LayoutTklMchoseG87V2 => MCHOSE_G87_V2_ROWS,
+        KeyboardLayoutKind::Layout98MchoseG98 => MCHOSE_G98_ROWS,
+        KeyboardLayoutKind::Layout98MchoseG98Pro => MCHOSE_G98_PRO_ROWS,
+        KeyboardLayoutKind::Layout98MchoseG98V2 => MCHOSE_G98_V2_ROWS,
+        KeyboardLayoutKind::LayoutTklMchoseGX87 => MCHOSE_GX87_ROWS,
+        KeyboardLayoutKind::LayoutTklMchoseK87 => MCHOSE_K87_ROWS,
+        KeyboardLayoutKind::Layout75MchoseKX75 => MCHOSE_KX75_ROWS,
+        KeyboardLayoutKind::Layout75MchoseX75 => MCHOSE_X75_ROWS,
+        KeyboardLayoutKind::Layout75MchoseX75V2 => MCHOSE_X75_V2_ROWS,
+        KeyboardLayoutKind::Layout75MchoseZ75 => MCHOSE_Z75_ROWS,
+        KeyboardLayoutKind::Layout75 => match kb.proto {
+            KeyboardProtocol::Ry5088 => MOD007_RY_ROWS,
+            _ => MOD007_YC_ROWS,
+        },
+        KeyboardLayoutKind::Layout75Compact84 => {
             if kb.rk_single_matrix {
                 RK84_SINGLE_ROWS
             } else {
@@ -821,10 +841,19 @@ pub fn default_keymap_for_rows(rows: &[&[KeyCapDef]]) -> Vec<[u8; 4]> {
 }
 
 /// Canonical factory Layer-0 keymap entry for a matrix `slot` on `kb`,
-/// including non-row controls such as the AULA F75 rotary knob press (slot 84 = Mute).
+/// including non-row controls such as the AULA F75 rotary knob press (slot 84 = Mute)
+/// and MCHOSE special volume/calc/shortcut slots.
 pub fn default_slot_entry(kb: &KeyboardState, slot: u8) -> [u8; 4] {
     if kb.proto == KeyboardProtocol::AulaF75 && slot == 84 {
         return [3, 0, 226, 0];
+    }
+    match (kb.layout, slot) {
+        (KeyboardLayoutKind::LayoutTklMchoseG87, 99)
+        | (KeyboardLayoutKind::LayoutTklMchoseG87V2, 102)
+        | (KeyboardLayoutKind::Layout98MchoseG98V2, 87) => return [3, 0, 226, 0],
+        (KeyboardLayoutKind::Layout98MchoseG98V2, 85) => return [3, 0, 146, 1],
+        (KeyboardLayoutKind::LayoutTklMchoseGX87, 84) => return [0, 8, 7, 0],
+        _ => {}
     }
     cap_for_slot(kb, slot)
         .map(|c| default_entry(&c))
@@ -902,8 +931,23 @@ mod tests {
         assert_eq!(count_unique_slots(RK84_RGB_ROWS), 84);
         assert_eq!(count_unique_slots(RK84_SINGLE_ROWS), 84);
         assert_eq!(count_unique_slots(AULA_F75_ROWS), 80);
+        assert_eq!(count_unique_slots(AULA_F87_ROWS), 87);
         assert_eq!(count_unique_slots(AULA_F99_ROWS), 99);
+        assert_eq!(count_unique_slots(AULA_F99_PRO_ROWS), 100);
+        assert_eq!(count_unique_slots(AULA_F68_ROWS), 67);
         assert_eq!(count_unique_slots(MCHOSE_G75_PRO_ROWS), 82);
+        assert_eq!(count_unique_slots(MCHOSE_G75_V2_ROWS), 81);
+        assert_eq!(count_unique_slots(MCHOSE_G87_ROWS), 88);
+        assert_eq!(count_unique_slots(MCHOSE_G87_V2_ROWS), 88);
+        assert_eq!(count_unique_slots(MCHOSE_G98_ROWS), 99);
+        assert_eq!(count_unique_slots(MCHOSE_G98_PRO_ROWS), 99);
+        assert_eq!(count_unique_slots(MCHOSE_G98_V2_ROWS), 101);
+        assert_eq!(count_unique_slots(MCHOSE_GX87_ROWS), 88);
+        assert_eq!(count_unique_slots(MCHOSE_K87_ROWS), 87);
+        assert_eq!(count_unique_slots(MCHOSE_KX75_ROWS), 81);
+        assert_eq!(count_unique_slots(MCHOSE_X75_ROWS), 82);
+        assert_eq!(count_unique_slots(MCHOSE_X75_V2_ROWS), 83);
+        assert_eq!(count_unique_slots(MCHOSE_Z75_ROWS), 80);
 
         // Spot-check AULA F99 nav, arrows & numpad matrix slots
         let f99 = KeyboardState::blank(
@@ -927,6 +971,26 @@ mod tests {
         assert_eq!(slot_for_hid(&f99, 79), Some(95)); // Right
         assert_eq!(default_slot_entry(&f99, 59), [10, 1, 0, 0]); // Fn
         assert_eq!(layout_slots(&f99).len(), 99);
+
+        // Spot-check AULA F99 Pro: slot 78 = Del (76), slot 84 = Ins (73), no duplicate Del
+        let f99_pro = KeyboardState::blank(
+            KeyboardLayoutKind::Layout96AulaF99Pro,
+            KeyboardProtocol::AulaF99Pro,
+            0,
+            true,
+            false,
+        );
+        assert_eq!(slot_for_hid(&f99_pro, 76), Some(78)); // Del
+        assert_eq!(slot_for_hid(&f99_pro, 73), Some(84)); // Ins
+        assert_eq!(
+            AULA_F99_PRO_ROWS
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|c| c.hid_code == 76)
+                .count(),
+            1
+        );
+        assert_eq!(layout_slots(&f99_pro).len(), 100);
 
         // Spot-check MCHOSE G75 Pro right-nav & bottom-row matrix slots
         let mchose = KeyboardState::blank(

@@ -29,16 +29,20 @@ fn device_rail_thumb(
     if let Some(kb) = &dev.keyboard {
         let is_rk = kb.proto == KeyboardProtocol::RoyalKludge;
         let is_rk_rgb = is_rk && kb.supports_rgb_color;
-        let is_aula = kb.proto == KeyboardProtocol::AulaF75;
-        let is_aula_f99 = kb.proto == KeyboardProtocol::AulaF99;
-        let is_mchose = kb.proto == KeyboardProtocol::MchoseG75Pro;
+        let is_aula = kb.proto.is_aula();
+        let is_aula_wide = matches!(
+            kb.proto,
+            KeyboardProtocol::AulaF99 | KeyboardProtocol::AulaF99Pro
+        );
+        let has_aula_knob = is_aula && kb.layout.has_knob();
+        let is_mchose = kb.proto.is_mchose();
         let is_fun60 = kb.layout == KeyboardLayoutKind::Layout60;
         let case_col = if is_fun60 {
             rgb(0x393f45)
+        } else if is_aula_wide {
+            rgb(0x3a495c)
         } else if is_aula {
             rgb(0x4b5c6e)
-        } else if is_aula_f99 {
-            rgb(0x3a495c)
         } else if is_mchose {
             rgb(0x2f343c)
         } else if is_rk {
@@ -50,7 +54,7 @@ fn device_rail_thumb(
         } else {
             rgb(0x8e9f9b)
         };
-        let is_akko = !is_fun60 && !is_rk && !is_aula && !is_aula_f99 && !is_mchose;
+        let is_akko = !is_fun60 && !is_rk && !is_aula && !is_mchose;
 
         // Exact -9 deg rotated vector keyboard matching GPT's `thumb()` SVG (viewBox 0 0 60 50)
         div()
@@ -110,7 +114,7 @@ fn device_rail_thumb(
                             let row_i = k / 12;
                             let kx = 5.0 + col_i as f32 * 4.2;
                             let ky = 15.0 + row_i as f32 * 4.1;
-                            if is_aula && row_i == 0 && col_i == 11 {
+                            if has_aula_knob && row_i == 0 && col_i == 11 {
                                 // Top-right rotary knob badge
                                 push_rect(kx + 0.1, ky - 0.1, 3.2, 3.2, rgb(0xd9e4ee));
                                 push_rect(kx + 0.8, ky + 0.6, 1.8, 1.8, rgb(0x52a8e8));
@@ -118,6 +122,16 @@ fn device_rail_thumb(
                             }
                             let cap_col = if is_rk_rgb {
                                 hsv(((k / 5) as f32) / 14.4, 0.354, 0.936)
+                            } else if is_aula_wide {
+                                if row_i == 0 && col_i == 0 {
+                                    rgb(0xf08c69)
+                                } else if col_i == 11 || (row_i == 4 && col_i >= 9) {
+                                    rgb(0x52a8e8)
+                                } else if col_i == 0 || col_i >= 9 || row_i == 0 || row_i == 4 {
+                                    rgb(0x9cb9d3)
+                                } else {
+                                    rgb(0xf2f5f8)
+                                }
                             } else if is_aula {
                                 if row_i == 0 && col_i == 0 {
                                     rgb(0xf08c69)
@@ -127,16 +141,6 @@ fn device_rail_thumb(
                                     rgb(0x52a8e8)
                                 } else if col_i == 0 || col_i == 11 || row_i == 0 || row_i == 4 {
                                     rgb(0xa8c7df)
-                                } else {
-                                    rgb(0xf2f5f8)
-                                }
-                            } else if is_aula_f99 {
-                                if row_i == 0 && col_i == 0 {
-                                    rgb(0xf08c69)
-                                } else if col_i == 11 || (row_i == 4 && col_i >= 9) {
-                                    rgb(0x52a8e8)
-                                } else if col_i == 0 || col_i >= 9 || row_i == 0 || row_i == 4 {
-                                    rgb(0x9cb9d3)
                                 } else {
                                     rgb(0xf2f5f8)
                                 }

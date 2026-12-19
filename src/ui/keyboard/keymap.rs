@@ -13,7 +13,7 @@ use crate::ui::kit::{
 };
 use crate::ui::state::{HelpTopic, StudioDialog};
 
-use super::layout::{keymap_entry_label, remap_options};
+use super::layout::{is_builtin_fn_entry, keymap_entry_label, remap_options};
 use super::{kb_heading_with_help, kb_slot_label};
 
 impl GearAppView {
@@ -179,7 +179,7 @@ impl GearAppView {
         ];
 
         let cat_defs: Vec<(usize, &str)> =
-            if kb.has_hall_effect || kb.proto == KeyboardProtocol::MchoseG75Pro {
+            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() {
             vec![
                 (0, tr_pair(lang, "Chữ & Số", "Alnum")),
                 (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
@@ -203,16 +203,39 @@ impl GearAppView {
         let opts = remap_options(active_cat);
         let cols = if active_cat == 0 { 6 } else { 2 };
 
-        let assign_sec = kb_section(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(s_label(sel_title, 13.5, p.ink).font_weight(FontWeight::SEMIBOLD))
-                .child(scope_pill(cur_lbl, p))
-                .into_any_element(),
-            vec![
+        let is_builtin_fn = active_layer == 1 && is_builtin_fn_entry(cur_entry);
+        let mut assign_items: Vec<AnyElement> = Vec::new();
+        if is_builtin_fn {
+            let note = if lang.eq_ignore_ascii_case("en") {
+                format!("Built-in firmware Fn shortcut ({cur_lbl}) — keep as-is or remap below.")
+            } else {
+                format!("Phím tắt Fn tích hợp firmware ({cur_lbl}) — có thể giữ nguyên hoặc gán lại bên dưới.")
+            };
+            assign_items.push(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(p.soft)
+                    .border_1()
+                    .border_color(p.edge)
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(p.charge),
+                    )
+                    .child(s_label(note, 11.5, p.sub))
+                    .into_any_element(),
+            );
+        }
+        assign_items.extend([
                 s_btn_danger(
                     "v2-km-disable",
                     if active_layer == 1 {
@@ -318,7 +341,18 @@ impl GearAppView {
                             }))
                     }))
                     .into_any_element(),
-            ],
+        ]);
+
+        let assign_sec = kb_section(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(s_label(sel_title, 13.5, p.ink).font_weight(FontWeight::SEMIBOLD))
+                .child(scope_pill(cur_lbl, p))
+                .into_any_element(),
+            assign_items,
             p,
         );
 

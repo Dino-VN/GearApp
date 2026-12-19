@@ -1,14 +1,15 @@
-//! Native bidirectional HID driver adapter for **AULA F75 / F75 Pro** keyboards.
+//! Native bidirectional HID driver adapter for **AULA `BytechMechanical`** keyboards
+//! (`F75` / `F75 Pro`, `F87`, `F87 Pro`, `F99`, `F99 Pro`, `F68`).
 //!
 //! ### Hardware Safety Guarantees
-//! - Both VID/PIDs (`258A:010C` wired, `3554:FA09` 2.4G dongle) are shared across unrelated
-//!   keyboards (AULA F87 Pro, F99, Kreo Swarm, LEOBOG Hi75C Pro, Redragon K686). Every device
-//!   MUST pass the 6-byte PSD query (`03 00 00 00 xx xx`) before any write is allowed.
+//! - Shared VID/PIDs (`258A:010C` wired, `3554:FA09` 2.4G dongle) are used by unrelated
+//!   keyboards (MCHOSE, Kreo Swarm, LEOBOG Hi75C Pro, etc.). Every shared-VID/PID device
+//!   MUST match a verified AULA PSD allowlist entry before any write is allowed.
+//! - AULA F68 uses dedicated VID/PIDs (`258A:019D` wired, `258A:0150` 2.4G, PSD `06 00 00 00 00 B6`).
 //! - The 128-byte LED & settings block (`0x04`) is ALWAYS read-modify-written after validating
-//!   the trailing `0x5A 0xA5` magic at bytes `[126..128]`; unknown/revision-sensitive bytes
-//!   (`0`, `1`, `3`, etc.) are preserved verbatim.
-//! - Base and Fn keymap layers keep their raw 512B/504B hardware buffers so editing one key
-//!   never corrupts opaque factory Fn combos (BT1/2/3, 2.4G, Win/Mac, Knob default, lighting).
+//!   the trailing `0x5A 0xA5` magic at bytes `[126..128]`; unknown/unused bytes are preserved.
+//! - Base (`sub=0`) and Fn (`sub=1`) keymap layers keep their raw 512B hardware buffers so
+//!   editing one key never corrupts opaque slots (`0x20/0x21/0x22` on F87 or built-in Fn codes).
 
 use std::collections::HashSet;
 use std::thread;
@@ -25,17 +26,18 @@ use crate::providers::{
     BlockedDevice, CommandOutcome, DeviceDriver, DiscoveryResult, HardwareEvent,
 };
 
-use super::{default_aula_f75_state, default_aula_f99_state};
+use super::default_aula_model_state;
 use super::protocol::{
-    AULA_DONGLE_PID, AULA_DONGLE_USAGE, AULA_DONGLE_USAGE_PAGE, AULA_DONGLE_VID, AULA_WIRED_PID,
+    AULA_DONGLE_PID, AULA_DONGLE_USAGE, AULA_DONGLE_USAGE_PAGE, AULA_DONGLE_VID,
+    AULA_F68_DONGLE_PID, AULA_F68_DONGLE_VID, AULA_F68_WIRED_PID, AULA_WIRED_PID,
     AULA_WIRED_USAGE, AULA_WIRED_USAGE_PAGE, AULA_WIRED_VID, AulaModel, KEYMAP_WIRED_LEN,
-    KNOB_MATRIX_SLOT, LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_OEM,
-    OFF_ACTIVE_MODE, OFF_CUSTOM_GROUP, OFF_F99_CUSTOM_BRIGHT, OFF_SELF_DEFINE,
-    apply_led_block_to_state_for, decode_aula_keymap_layer, decode_per_key_planes_for,
-    detect_aula_model, encode_aula_extras_into_led_block_for, encode_aula_keymap_entry,
+    KNOB_MATRIX_SLOT, LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_F68,
+    MODE_PER_KEY_OEM, apply_led_block_to_state_for, decode_aula_keymap_layer,
+    decode_per_key_planes_for, detect_aula_model, encode_aula_debounce_into_led_block,
+    encode_aula_extras_into_led_block_for, encode_aula_keymap_entry,
     encode_aula_keymap_entry_for_slot_model, encode_options_into_led_block,
     encode_per_key_planes_for, encode_rgb_into_led_block_for, encode_sleep_into_led_block,
-    is_valid_led_block, led_effect_slot_offset, rgb_tab_color, set_rgb_tab_slot0,
+    is_aula_f68_vid_pid, is_valid_led_block, rgb_tab_color, set_rgb_tab_slot0,
 };
 use super::transport::AulaTransport;
 
@@ -71,14 +73,23 @@ impl AulaKeyboardDriver {
 
     fn ensure_write_ready(&mut self) -> Result<(), String> {
         if !self.psd_verified {
-            let psd = self.transport.probe_psd()?;
-            if detect_aula_model(&psd) != Some(self.model) {
-                return Err(format!(
-                    "Refusing write: device PSD does not match {:?}",
-                    self.model
-                ));
+            let is_dedicated_f68 = self.model == AulaModel::F68
+                && is_aula_f68_vid_pid(self.state.vendor_id, self.state.product_id);
+            match self.transport.probe_psd() {
+                Ok(psd) => {
+                    if detect_aula_model(&psd) != Some(self.model) && !is_dedicated_f68 {
+                        return Err(format!(
+                            "Refusing write: device PSD does not match {:?}",
+                            self.model
+                        ));
+                    }
+                    self.psd_verified = true;
+                }
+                Err(_) if is_dedicated_f68 => {
+                    self.psd_verified = true;
+                }
+                Err(e) => return Err(e),
             }
-            self.psd_verified = true;
         }
         if !self.led_block_valid {
             let block = self.transport.read_led_block()?;
@@ -120,11 +131,20 @@ impl AulaKeyboardDriver {
         }
 
         if !self.psd_verified {
-            let psd = self.transport.probe_psd()?;
-            if detect_aula_model(&psd) != Some(self.model) {
-                return Err(format!("Unexpected PSD {:02X?}", psd));
+            let is_dedicated_f68 = self.model == AulaModel::F68
+                && is_aula_f68_vid_pid(self.state.vendor_id, self.state.product_id);
+            match self.transport.probe_psd() {
+                Ok(psd) => {
+                    if detect_aula_model(&psd) != Some(self.model) && !is_dedicated_f68 {
+                        return Err(format!("Unexpected PSD {:02X?}", psd));
+                    }
+                    self.psd_verified = true;
+                }
+                Err(_) if is_dedicated_f68 => {
+                    self.psd_verified = true;
+                }
+                Err(e) => return Err(e),
             }
-            self.psd_verified = true;
         }
 
         // 1. Read RgbTab (best-effort; needed to reconstruct custom effect colors).
@@ -217,8 +237,13 @@ impl AulaKeyboardDriver {
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
 
-        if rgb.mode == MODE_PER_KEY_OEM || rgb.mode == MODE_PER_KEY_ALT {
-            rgb.mode = MODE_PER_KEY_OEM;
+        let custom_mode = model.custom_rgb_mode();
+        let is_custom = rgb.mode == custom_mode
+            || rgb.mode == MODE_PER_KEY_OEM
+            || rgb.mode == MODE_PER_KEY_F68
+            || rgb.mode == MODE_PER_KEY_ALT;
+        if is_custom {
+            rgb.mode = custom_mode;
             let planes = encode_per_key_planes_for(model, &self.kb().per_key_rgb, wired);
             thread::sleep(Duration::from_millis(20));
             self.transport.write_per_key_rgb(&planes)?;
@@ -232,6 +257,8 @@ impl AulaKeyboardDriver {
         self.ensure_write_ready()?;
         let wired = self.transport.is_wired();
         let model = self.model;
+        let custom_mode = model.custom_rgb_mode();
+        let max_b = self.kb().max_brightness.clamp(1, 9);
 
         let mut next_per_key = self.kb().per_key_rgb.clone();
         if next_per_key.len() < 128 {
@@ -245,23 +272,18 @@ impl AulaKeyboardDriver {
         }
 
         let target_brightness = if self.kb().rgb.brightness == 0 {
-            self.kb().max_brightness
+            max_b
         } else {
-            self.kb().rgb.brightness.min(self.kb().max_brightness)
+            self.kb().rgb.brightness.min(max_b)
         };
 
+        let mut next_rgb = self.kb().rgb;
+        next_rgb.mode = custom_mode;
+        next_rgb.brightness = target_brightness;
+        next_rgb.dazzle = false;
+
         let mut next_block = self.raw_led_block;
-        next_block[OFF_SELF_DEFINE] = 1;
-        next_block[OFF_ACTIVE_MODE] = MODE_PER_KEY_OEM;
-        next_block[OFF_CUSTOM_GROUP] = 0x20;
-        match model {
-            AulaModel::F99 => next_block[OFF_F99_CUSTOM_BRIGHT] = target_brightness,
-            AulaModel::F75 => {
-                if let Some(off) = led_effect_slot_offset(MODE_PER_KEY_OEM) {
-                    next_block[off] = target_brightness;
-                }
-            }
-        }
+        encode_rgb_into_led_block_for(model, &mut next_block, next_rgb, max_b);
 
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
@@ -272,8 +294,7 @@ impl AulaKeyboardDriver {
 
         let kb = self.kb_mut();
         kb.per_key_rgb = next_per_key;
-        kb.rgb.mode = MODE_PER_KEY_OEM;
-        kb.rgb.brightness = target_brightness;
+        kb.rgb = next_rgb;
         Ok(())
     }
 
@@ -316,11 +337,19 @@ impl AulaKeyboardDriver {
         self.raw_led_block = next_block;
 
         let kb = self.kb_mut();
-        kb.aula_knob_mode = match model {
-            AulaModel::F75 => Some(knob),
-            AulaModel::F99 => None,
-        };
-        kb.aula_side_bar_mode = Some(side);
+        kb.aula_knob_mode = model.has_knob().then_some(knob);
+        kb.aula_side_bar_mode = model.has_side_bar().then_some(side);
+        Ok(())
+    }
+
+    fn kb_set_aula_debounce(&mut self, level: u8) -> Result<(), String> {
+        self.ensure_write_ready()?;
+        let mut next_block = self.raw_led_block;
+        let applied = encode_aula_debounce_into_led_block(&mut next_block, level);
+        self.transport.write_led_block(&next_block)?;
+        self.raw_led_block = next_block;
+
+        self.kb_mut().aula_debounce_level = Some(applied);
         Ok(())
     }
 
@@ -381,10 +410,21 @@ impl AulaKeyboardDriver {
     }
 }
 
-fn guess_sleeping_aula_model(name: &str) -> Option<AulaModel> {
+fn guess_sleeping_aula_model(name: &str, vid: u16, pid: u16) -> Option<AulaModel> {
+    if is_aula_f68_vid_pid(vid, pid) {
+        return Some(AulaModel::F68);
+    }
     let lower = name.to_ascii_lowercase();
-    if lower.contains("f99") && !lower.contains("f99 pro") {
+    if lower.contains("f99 pro") || lower.contains("f99pro") {
+        Some(AulaModel::F99Pro)
+    } else if lower.contains("f99") {
         Some(AulaModel::F99)
+    } else if lower.contains("f87 pro") || lower.contains("f87pro") {
+        Some(AulaModel::F87Pro)
+    } else if lower.contains("f87") {
+        Some(AulaModel::F87)
+    } else if lower.contains("f68") {
+        Some(AulaModel::F68)
     } else if lower.contains("f75") || lower.contains("aula") {
         Some(AulaModel::F75)
     } else {
@@ -392,7 +432,8 @@ fn guess_sleeping_aula_model(name: &str) -> Option<AulaModel> {
     }
 }
 
-/// Discover connected AULA F75 / F75 Pro / F99 keyboards over USB-C (`258A:010C`) and 2.4G (`3554:FA09`).
+/// Discover connected AULA `BytechMechanical` keyboards over USB-C (`258A:010C`, `258A:019D`)
+/// and 2.4G (`3554:FA09`, `258A:0150`).
 ///
 /// Wired interfaces are probed first; if both USB-C and 2.4G dongle belong to the same AULA model,
 /// they are merged into a single active entry with `kb.dual_link_merged = true`.
@@ -409,17 +450,18 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
         let up = info.usage_page();
         let u = info.usage();
 
-        if vid == AULA_WIRED_VID
-            && pid == AULA_WIRED_PID
+        let is_wired_candidate = vid == AULA_WIRED_VID
+            && (pid == AULA_WIRED_PID || pid == AULA_F68_WIRED_PID)
             && up == AULA_WIRED_USAGE_PAGE
-            && u == AULA_WIRED_USAGE
-        {
-            candidates.push((true, info));
-        } else if vid == AULA_DONGLE_VID
-            && pid == AULA_DONGLE_PID
+            && u == AULA_WIRED_USAGE;
+        let is_dongle_candidate = ((vid == AULA_DONGLE_VID && pid == AULA_DONGLE_PID)
+            || (vid == AULA_F68_DONGLE_VID && pid == AULA_F68_DONGLE_PID))
             && up == AULA_DONGLE_USAGE_PAGE
-            && u == AULA_DONGLE_USAGE
-        {
+            && u == AULA_DONGLE_USAGE;
+
+        if is_wired_candidate {
+            candidates.push((true, info));
+        } else if is_dongle_candidate {
             candidates.push((false, info));
         }
     }
@@ -470,6 +512,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
         };
 
         // ── CRITICAL PSD Identification Guard ──
+        let is_dedicated_f68 = is_aula_f68_vid_pid(vid, pid);
         let mut psd_verified = false;
         let mut online = true;
         let mut psd_hex = String::new();
@@ -483,8 +526,17 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                         psd_verified = true;
                         psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
                     }
+                    None if is_dedicated_f68 => {
+                        model = AulaModel::F68;
+                        psd_verified = true;
+                        psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
+                    }
                     None => continue,
                 },
+                Err(_) if is_dedicated_f68 => {
+                    model = AulaModel::F68;
+                    psd_verified = true;
+                }
                 Err(_) => continue,
             }
         } else {
@@ -499,21 +551,31 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                         psd_verified = true;
                         psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
                     }
+                    None if is_dedicated_f68 => {
+                        model = AulaModel::F68;
+                        psd_verified = true;
+                        psd_hex = format!("{:02X}{:02X}", psd[4], psd[5]);
+                    }
                     None => {
-                        // Dongle explicitly reported an unsupported sibling PSD: strictly reject!
+                        // Dongle explicitly reported an unsupported/MCHOSE sibling PSD: reject!
                         continue;
                     }
                 },
                 Err(_) => {
-                    // Only allow an offline/sleeping dongle fallback if OS product string names AULA F75/F99.
-                    // Writes remain gated on `psd_verified` until keyboard wakes and answers PSD!
-                    if online {
-                        continue;
+                    if is_dedicated_f68 {
+                        model = AulaModel::F68;
+                        psd_verified = online;
+                    } else {
+                        // Only allow an offline/sleeping dongle fallback if OS product string names AULA.
+                        // Writes remain gated on `psd_verified` until keyboard wakes and answers PSD!
+                        if online {
+                            continue;
+                        }
+                        let Some(m) = guess_sleeping_aula_model(&raw_product, vid, pid) else {
+                            continue;
+                        };
+                        model = m;
                     }
-                    let Some(m) = guess_sleeping_aula_model(&raw_product) else {
-                        continue;
-                    };
-                    model = m;
                 }
             }
         }
@@ -528,7 +590,8 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             continue;
         }
 
-        let (display_name, proto_label, serial_prefix, id_prefix, kb) = match model {
+        let kb = default_aula_model_state(model, !is_wired);
+        let (display_name, proto_label, serial_prefix, id_prefix) = match model {
             AulaModel::F75 => (
                 if raw_product.to_ascii_lowercase().contains("f75 pro") {
                     "AULA F75 Pro".to_string()
@@ -538,15 +601,22 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                 "AULA F75 HID",
                 "AULA-F75",
                 "aula",
-                default_aula_f75_state(!is_wired),
             ),
-            AulaModel::F99 => (
-                "AULA F99".to_string(),
-                "AULA F99 HID",
-                "AULA-F99",
-                "aula-f99",
-                default_aula_f99_state(!is_wired),
+            AulaModel::F87 => ("AULA F87".to_string(), "AULA F87 HID", "AULA-F87", "aula-f87"),
+            AulaModel::F87Pro => (
+                "AULA F87 Pro".to_string(),
+                "AULA F87 HID",
+                "AULA-F87P",
+                "aula-f87pro",
             ),
+            AulaModel::F99 => ("AULA F99".to_string(), "AULA F99 HID", "AULA-F99", "aula-f99"),
+            AulaModel::F99Pro => (
+                "AULA F99 Pro".to_string(),
+                "AULA F99 Pro HID",
+                "AULA-F99P",
+                "aula-f99pro",
+            ),
+            AulaModel::F68 => ("AULA F68".to_string(), "AULA F68 HID", "AULA-F68", "aula-f68"),
         };
 
         let serial = info
@@ -735,6 +805,10 @@ impl DeviceDriver for AulaKeyboardDriver {
                 ..
             } => {
                 self.kb_set_aula_extras(knob_mode, side_bar_mode)?;
+                Ok(CommandOutcome::dirty())
+            }
+            DeviceCommand::KbSetAulaDebounce { level, .. } => {
+                self.kb_set_aula_debounce(level)?;
                 Ok(CommandOutcome::dirty())
             }
             DeviceCommand::KbSetKeyBinding {

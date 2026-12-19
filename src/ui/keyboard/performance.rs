@@ -5,7 +5,7 @@
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use crate::app::GearAppView;
-use crate::device::{DeviceCommand, DeviceState, KeyboardProtocol, KeyboardState};
+use crate::device::{DeviceCommand, DeviceState, KeyboardState};
 use crate::ui::kit::{
     StudioPalette, compact_segment, compact_track, fmt_num, kb_section, s_btn, s_btn_danger,
     s_label, s_seg_item, s_seg_track, s_toggle, scope_pill, toggle_row, tr_pair,
@@ -28,7 +28,7 @@ impl GearAppView {
         let mut sections: Vec<AnyElement> = Vec::new();
         let did = dev.id.clone();
 
-        // 1. Polling rate (only when multiple rates are selectable)
+        // 1. Polling rate (interactive when multiple rates are selectable, read-only badge on fixed 1000 Hz boards)
         if kb.supported_polling_rates.len() > 1 {
             sections.push(kb_section(
                 kb_heading_with_help(
@@ -44,6 +44,100 @@ impl GearAppView {
                     cx,
                 ),
                 vec![self.polling_segments(dev, p, cx)],
+                p,
+            ));
+        } else if kb.proto.is_aula() || kb.proto.is_mchose_rid9() {
+            sections.push(kb_section(
+                kb_heading_with_help(
+                    "v2-help-kb-hz",
+                    tr_pair(lang, "Tần số quét", "Polling rate"),
+                    HelpTopic::Hz,
+                    Some(
+                        scope_pill(format!("{} Hz", fmt_num(kb.polling_rate_hz)), p)
+                            .into_any_element(),
+                    ),
+                    p,
+                    cx,
+                ),
+                vec![
+                    s_label(
+                        tr_pair(
+                            lang,
+                            "Cố định 1,000 Hz (firmware)",
+                            "Fixed 1,000 Hz (firmware)",
+                        ),
+                        12.0,
+                        p.sub,
+                    )
+                    .into_any_element(),
+                ],
+                p,
+            ));
+        }
+
+        // 1b. AULA Key Debounce (`block[3]`, levels 0..=4, ~1–5 ms)
+        if let Some(level) = kb.aula_debounce_level {
+            let level = level.min(4);
+            let badge = if lang.eq_ignore_ascii_case("en") {
+                format!("Lv {} · ~{} ms", level, level + 1)
+            } else {
+                format!("Mức {} · ~{} ms", level, level + 1)
+            };
+            let choices: [(u8, &str); 5] = [
+                (0, "1ms"),
+                (1, "2ms"),
+                (2, "3ms"),
+                (3, "4ms"),
+                (4, "5ms"),
+            ];
+            sections.push(kb_section(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        s_label(
+                            tr_pair(lang, "Chống dội phím", "Key debounce"),
+                            13.5,
+                            p.ink,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(scope_pill(badge, p))
+                    .into_any_element(),
+                vec![
+                    compact_track(
+                        p,
+                        choices
+                            .into_iter()
+                            .map(|(lv, lbl)| {
+                                let did_db = did.clone();
+                                compact_segment(("v2-aula-deb", lv as usize), lbl, level == lv, p)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.send(
+                                            DeviceCommand::KbSetAulaDebounce {
+                                                device_id: did_db.clone(),
+                                                level: lv,
+                                            },
+                                            cx,
+                                        );
+                                    }))
+                            })
+                            .collect(),
+                    )
+                    .into_any_element(),
+                    s_label(
+                        tr_pair(
+                            lang,
+                            "Mức thấp phản hồi nhanh hơn; tăng mức nếu gặp lỗi nhấp đúp (~1–5 ms).",
+                            "Lower levels feel snappier; raise if you notice chatter (~1–5 ms).",
+                        ),
+                        11.5,
+                        p.sub,
+                    )
+                    .into_any_element(),
+                ],
                 p,
             ));
         }
@@ -100,7 +194,7 @@ impl GearAppView {
                 tr_pair(lang, "Chế độ macOS", "macOS mode"),
                 kb.mac_mode,
                 make_opts_cmd(
-                    if kb.proto == KeyboardProtocol::MchoseG75Pro && !kb.mac_mode {
+                    if kb.proto.is_mchose() && !kb.mac_mode {
                         false
                     } else {
                         kb.win_key_lock
@@ -281,17 +375,10 @@ impl GearAppView {
         }
 
         // 3. Wireless sleep timers (when supported)
-        if kb.supports_sleep_time
-            && matches!(
-                kb.proto,
-                KeyboardProtocol::AulaF75
-                    | KeyboardProtocol::AulaF99
-                    | KeyboardProtocol::MchoseG75Pro
-            )
-        {
+        if kb.supports_sleep_time && kb.proto.is_sinowealth_bidir() {
             let sleep = kb.sleep;
             let cur = sleep.rf24_idle_secs;
-            let choices: Vec<(u16, &str)> = if kb.proto == KeyboardProtocol::MchoseG75Pro {
+            let choices: Vec<(u16, &str)> = if kb.proto.is_mchose() {
                 vec![
                     (0, tr_pair(lang, "Tắt", "Off")),
                     (60, "1m"),

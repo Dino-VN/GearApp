@@ -8,7 +8,7 @@ use crate::device::{
     DeviceCommand, DeviceState, KeyboardLayoutKind, KeyboardProtocol, KeyboardState,
 };
 use crate::ui::keyboard::layout as kui;
-use crate::ui::kit::{StudioPalette, s_btn, s_btn_danger, s_btn_primary, s_label, tr_pair};
+use crate::ui::kit::{StudioPalette, fmt_num, s_btn, s_btn_danger, s_btn_primary, s_label, tr_pair};
 use crate::ui::state::StudioDialog;
 
 impl GearAppView {
@@ -26,8 +26,6 @@ impl GearAppView {
         ));
         if let Some(kb) = &dev.keyboard {
             let proto = match kb.proto {
-                KeyboardProtocol::Yc3121 => "YC3121 HE",
-                KeyboardProtocol::Ry5088 => "RY5088 HE",
                 KeyboardProtocol::RoyalKludge => {
                     if kb.supports_rgb_color {
                         "Royal Kludge RGB"
@@ -35,9 +33,7 @@ impl GearAppView {
                         "Royal Kludge Single"
                     }
                 }
-                KeyboardProtocol::AulaF75 => "AULA F75 HID",
-                KeyboardProtocol::AulaF99 => "AULA F99 HID",
-                KeyboardProtocol::MchoseG75Pro => "MCHOSE G75 Pro HID",
+                other => other.label(),
             };
             rows.push((tr_pair(lang, "Giao thức", "Protocol").into(), proto.into()));
             let layout_s = match kb.layout {
@@ -51,14 +47,61 @@ impl GearAppView {
                 KeyboardLayoutKind::Layout75Knob80 => {
                     tr_pair(lang, "75% · 80 phím + núm xoay", "75% · 80 keys + knob")
                 }
-                KeyboardLayoutKind::Layout75NoKnob82 => {
-                    tr_pair(lang, "75% · 82 phím", "75% · 82 keys")
+                KeyboardLayoutKind::LayoutTklAulaF87 => {
+                    tr_pair(lang, "TKL · 87 phím", "TKL · 87 keys")
                 }
                 KeyboardLayoutKind::Layout96F99 => {
                     tr_pair(lang, "96% · 99 phím", "96% · 99 keys")
                 }
+                KeyboardLayoutKind::Layout96AulaF99Pro => {
+                    tr_pair(lang, "96% · 100 phím + núm xoay", "96% · 100 keys + knob")
+                }
+                KeyboardLayoutKind::Layout65AulaF68 => {
+                    tr_pair(lang, "65% · 67 phím", "65% · 67 keys")
+                }
+                KeyboardLayoutKind::Layout75NoKnob82 => {
+                    tr_pair(lang, "75% · 82 phím", "75% · 82 keys")
+                }
+                KeyboardLayoutKind::Layout75MchoseG75V2 => {
+                    tr_pair(lang, "75% · 81 phím", "75% · 81 keys")
+                }
+                KeyboardLayoutKind::LayoutTklMchoseG87
+                | KeyboardLayoutKind::LayoutTklMchoseG87V2 => {
+                    tr_pair(lang, "TKL · 88 phím + con lăn", "TKL · 88 keys + roller")
+                }
+                KeyboardLayoutKind::Layout98MchoseG98
+                | KeyboardLayoutKind::Layout98MchoseG98Pro => {
+                    tr_pair(lang, "98% · 99 phím", "98% · 99 keys")
+                }
+                KeyboardLayoutKind::Layout98MchoseG98V2 => {
+                    tr_pair(lang, "98% · 101 phím + con lăn", "98% · 101 keys + roller")
+                }
+                KeyboardLayoutKind::LayoutTklMchoseGX87 => {
+                    tr_pair(lang, "TKL Nhôm · 88 phím", "TKL Aluminum · 88 keys")
+                }
+                KeyboardLayoutKind::LayoutTklMchoseK87 => {
+                    tr_pair(lang, "TKL · 87 phím", "TKL · 87 keys")
+                }
+                KeyboardLayoutKind::Layout75MchoseKX75 => {
+                    tr_pair(lang, "75% · 81 phím", "75% · 81 keys")
+                }
+                KeyboardLayoutKind::Layout75MchoseX75 => {
+                    tr_pair(lang, "75% · 82 phím", "75% · 82 keys")
+                }
+                KeyboardLayoutKind::Layout75MchoseX75V2 => {
+                    tr_pair(lang, "75% · 83 phím", "75% · 83 keys")
+                }
+                KeyboardLayoutKind::Layout75MchoseZ75 => {
+                    tr_pair(lang, "75% · 80 phím", "75% · 80 keys")
+                }
             };
             rows.push((tr_pair(lang, "Bố cục", "Layout").into(), layout_s.into()));
+            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() {
+                rows.push((
+                    tr_pair(lang, "Tần số quét", "Polling rate").into(),
+                    format!("{} Hz", fmt_num(kb.polling_rate_hz)),
+                ));
+            }
             if kb.has_hall_effect {
                 rows.push((
                     tr_pair(lang, "Hành trình", "Travel").into(),
