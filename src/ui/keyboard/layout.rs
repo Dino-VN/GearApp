@@ -290,6 +290,17 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
                 }
             }
         }
+        // Akko/RongYuan uses tag 0x0E for the firmware-owned keyboard
+        // controls exposed on the Fn layer. These entries are valid bindings,
+        // but older GearApp builds fell through to the generic `0x0E` text.
+        // Keep the raw selector visible when a newer firmware adds a control.
+        // The 0x0E sub-selector is firmware/model-specific, so do not invent a
+        // name for an unknown byte combination.
+        0x0E if entry[1..].iter().all(|byte| *byte == 0) => "Keyboard Fn".into(),
+        0x0E => format!(
+            "Keyboard Fn {:02X}{:02X}{:02X}",
+            entry[1], entry[2], entry[3]
+        ),
         9 => match entry[1] {
             1 => format!("Macro {} (Tgl)", entry[2] + 1),
             2 => format!("Macro {} (Hold)", entry[2] + 1),
@@ -414,5 +425,10 @@ mod tests {
         assert_eq!(keymap_entry_label([12, 0x04, 0x02, 2], "Off"), "Side Spd −");
         assert_eq!(keymap_entry_label([12, 0x04, 0x00, 1], "Off"), "Strip Spd");
         assert_eq!(keymap_entry_label([12, 0x09, 0x00, 0], "Off"), "LED 09");
+        assert_eq!(keymap_entry_label([0x0E, 0, 0, 0], "Off"), "Keyboard Fn");
+        assert_eq!(
+            keymap_entry_label([0x0E, 0x01, 0, 0], "Off"),
+            "Keyboard Fn 010000"
+        );
     }
 }

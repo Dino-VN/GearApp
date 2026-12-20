@@ -139,8 +139,11 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
 
 fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
+        // Use ureq's bundled Mozilla roots instead of relying solely on the
+        // Windows certificate store. Older Windows images can report GitHub's
+        // valid chain as an untrusted root until their root store is updated.
         .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .root_certs(ureq::tls::RootCerts::WebPki)
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
