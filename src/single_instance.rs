@@ -77,7 +77,7 @@ impl Drop for SingleInstanceGuard {
 /// Acquire the per-user GearApp single-instance lock.
 ///
 /// - `show_existing`: when an instance is already running, ask it to open/focus its window.
-/// - `wait_for_previous`: wait up to 4 seconds for an exiting instance (used during `--relaunch`
+/// - `wait_for_previous`: wait up to 30 seconds for an exiting instance (used during `--relaunch`
 ///   after an in-app update).
 pub fn acquire(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
     #[cfg(unix)]
@@ -130,7 +130,7 @@ fn acquire_unix(show_existing: bool, wait_for_previous: bool) -> AcquireResult {
     let sock_path = app_runtime_dir().join("instance.sock");
     let deadline = Instant::now()
         + if wait_for_previous {
-            Duration::from_secs(4)
+            Duration::from_secs(30)
         } else {
             Duration::from_millis(0)
         };
@@ -233,7 +233,7 @@ fn acquire_windows(show_existing: bool, wait_for_previous: bool) -> AcquireResul
     let port_file = app_runtime_dir().join("instance.port");
     let deadline = Instant::now()
         + if wait_for_previous {
-            Duration::from_secs(4)
+            Duration::from_secs(30)
         } else {
             Duration::from_millis(0)
         };

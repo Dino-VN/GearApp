@@ -530,8 +530,7 @@ fn run_worker(
                 DeviceCommand::SyncDeviceOnOpen { device_id } => {
                     // Only re-enumerate OS HID devices when hotplug is not event-driven or
                     // an OS hotplug event actually fired.
-                    if (!hotplug.is_event_driven() || hotplug_woke)
-                        && api.refresh_devices().is_ok()
+                    if (!hotplug.is_event_driven() || hotplug_woke) && api.refresh_devices().is_ok()
                     {
                         let sig = supported_hid_topology_signature(&api);
                         if sig != last_topology {

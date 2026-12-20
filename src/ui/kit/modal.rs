@@ -115,9 +115,10 @@ pub fn confirm_dialog_body(
                 .items_center()
                 .justify_end()
                 .gap(px(8.0))
-                .child(s_btn(cancel_id, cancel_label, p).on_click(move |ev, window, cx| {
-                    cancel_rc(ev, window, cx)
-                }))
+                .child(
+                    s_btn(cancel_id, cancel_label, p)
+                        .on_click(move |ev, window, cx| cancel_rc(ev, window, cx)),
+                )
                 .child(confirm_btn.on_click(on_confirm)),
         )
         .into_any_element()

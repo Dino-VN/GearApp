@@ -490,7 +490,8 @@ impl GearAppView {
             }
             body.push(choices.into_any_element());
 
-            if self.studio.changing_adv_kind && (single_slot.is_some() || active_socd_pair.is_some())
+            if self.studio.changing_adv_kind
+                && (single_slot.is_some() || active_socd_pair.is_some())
             {
                 body.push(
                     s_btn("v2-adv-cancel-chg", tr_pair(lang, "Hủy", "Cancel"), p)

@@ -1,11 +1,14 @@
-//! AULA `BytechMechanical` (Sinowealth) hardware provider (Layer 1).
+//! AULA hardware provider (Layer 1).
 //!
-//! Supports all 6 `BytechMechanical` models (`F75` / `F75 Pro`, `F87`, `F87 Pro`, `F99`,
-//! `F99 Pro`, `F68`) over USB-C and 2.4G wireless via pure protocol codecs ([`protocol`]),
-//! dual-link HID transport (`transport`), and [`driver::AulaKeyboardDriver`].
+//! Supports:
+//! - All 6 `BytechMechanical` (Sinowealth) models (`F75` / `F75 Pro`, `F87`, `F87 Pro`, `F99`,
+//!   `F99 Pro`, `F68`) over USB-C and 2.4G wireless ([`protocol`], `transport`, [`driver`]).
+//! - **AULA S75 Pro** (`aula04` / Sonix protocol) over USB-C (`0C45:800A`) and 2.4G wireless
+//!   (`05AC:024F`) ([`s75pro`]).
 
 pub mod driver;
 pub mod protocol;
+pub mod s75pro;
 mod transport;
 
 use hidapi::HidApi;
@@ -18,15 +21,24 @@ use crate::providers::{DiscoveryResult, ProviderSpec};
 
 pub const PROVIDER: ProviderSpec = ProviderSpec {
     id: "aula",
-    vids: &[protocol::AULA_WIRED_VID, protocol::AULA_DONGLE_VID],
+    vids: &[
+        protocol::AULA_WIRED_VID,
+        protocol::AULA_DONGLE_VID,
+        s75pro::S75PRO_USB_VID,
+        s75pro::S75PRO_DONGLE_VID,
+    ],
     discover,
     demo_devices,
 };
 
-/// Discover connected AULA `BytechMechanical` keyboards over USB-C (`258A:010C`, `258A:019D`)
-/// and 2.4G (`3554:FA09`, `258A:0150`).
+/// Discover connected AULA keyboards across both `BytechMechanical` (`258A:010C`, `258A:019D`,
+/// `3554:FA09`, `258A:0150`) and **AULA S75 Pro** (`0C45:800A`, `05AC:024F`).
 pub fn discover(api: &HidApi) -> DiscoveryResult {
-    driver::discover(api)
+    let mut res = driver::discover(api);
+    let s75 = s75pro::discover(api);
+    res.drivers.extend(s75.drivers);
+    res.blocked.extend(s75.blocked);
+    res
 }
 
 /// Build default state for any AULA `BytechMechanical` model.
@@ -38,6 +50,7 @@ pub fn default_aula_state(
     match proto {
         KeyboardProtocol::AulaF75 => default_aula_f75_state(is_dongle),
         KeyboardProtocol::AulaF99 => default_aula_f99_state(is_dongle),
+        KeyboardProtocol::AulaS75Pro => s75pro::default_aula_s75_pro_state(is_dongle),
         _ => {
             let mut kb = KeyboardState::blank(layout, proto, 0, is_dongle, false);
             for (slot, entry) in kb.keymap.iter().enumerate() {
@@ -48,10 +61,12 @@ pub fn default_aula_state(
             let has_knob = proto == KeyboardProtocol::AulaF99Pro || layout.has_knob();
             let has_side_bar = matches!(
                 proto,
-                KeyboardProtocol::AulaF75 | KeyboardProtocol::AulaF99 | KeyboardProtocol::AulaF99Pro
+                KeyboardProtocol::AulaF75
+                    | KeyboardProtocol::AulaF99
+                    | KeyboardProtocol::AulaF99Pro
             );
             kb.rgb = KeyboardRgbState {
-                mode: 6,
+                mode: 11, // Neon Stream / Drifting (supported on all BytechMechanical firmware)
                 brightness: 4,
                 speed: 2,
                 color: (0x38, 0x98, 0xFF),
@@ -105,7 +120,7 @@ pub fn default_aula_f75_state(is_dongle: bool) -> KeyboardState {
     kb.sub_keymaps[0][protocol::KNOB_MATRIX_SLOT] = [3, 0, 226, 0];
 
     kb.rgb = KeyboardRgbState {
-        mode: 6, // Rainbow Wheel / Wave
+        mode: 11, // Neon Stream / Drifting
         brightness: 9,
         speed: 2,
         color: (0x38, 0x98, 0xFF),
@@ -148,7 +163,7 @@ pub fn default_aula_f99_state(is_dongle: bool) -> KeyboardState {
     }
 
     kb.rgb = KeyboardRgbState {
-        mode: 6, // Rainbow Wheel / Wave
+        mode: 11, // Neon Stream / Drifting
         brightness: 4,
         speed: 2,
         color: (0x38, 0x98, 0xFF),
@@ -173,10 +188,11 @@ pub fn default_aula_f99_state(is_dongle: bool) -> KeyboardState {
     kb
 }
 
-/// Demo preview devices for AULA F75 and AULA F99 (shown only when the user explicitly enters Demo mode).
+/// Demo preview devices for AULA F75, F99, and S75 Pro (shown only when the user explicitly enters Demo mode).
 pub fn demo_devices() -> Vec<DeviceState> {
     let kb_f75 = default_aula_f75_state(true);
     let kb_f99 = default_aula_f99_state(true);
+    let kb_s75 = s75pro::default_aula_s75_pro_state(true);
     vec![
         DeviceState {
             id: "demo-aula-f75".into(),
@@ -228,6 +244,31 @@ pub fn demo_devices() -> Vec<DeviceState> {
             keyboard: Some(kb_f99),
             last_synced_label: "Demo mode".into(),
         },
+        DeviceState {
+            id: "demo-aula-s75pro".into(),
+            name: "AULA S75 Pro (Demo)".into(),
+            product_name: "AULA S75 Pro 75% Mechanical".into(),
+            vendor_id: s75pro::S75PRO_USB_VID,
+            product_id: s75pro::S75PRO_USB_PID,
+            protocol: "Demo",
+            category: DeviceCategory::Keyboard,
+            sensor: SensorKind::Paw3950,
+            cid_mid: None,
+            connection: ConnectionKind::Wireless1K,
+            online: true,
+            battery: Some(88),
+            charging: false,
+            voltage_mv: None,
+            firmware: "USB-C / 2.4G".into(),
+            dongle_firmware: None,
+            serial: "DEMO-AULA-S75PRO".into(),
+            has_dpi_led: false,
+            has_long_range: false,
+            is_demo: true,
+            settings: MouseSettings::default(),
+            keyboard: Some(kb_s75),
+            last_synced_label: "Demo mode".into(),
+        },
     ]
 }
 
@@ -243,7 +284,7 @@ mod tests {
         assert!(kb.is_dongle);
         assert_eq!(kb.polling_rate_hz, 1000);
         assert_eq!(kb.supported_polling_rates, vec![1000]);
-        assert_eq!(kb.rgb.mode, 6);
+        assert_eq!(kb.rgb.mode, 11);
         assert_eq!(kb.rgb.brightness, 9);
         assert_eq!(kb.max_brightness, 9);
         assert_eq!(kb.aula_debounce_level, Some(2));
@@ -270,7 +311,7 @@ mod tests {
         assert!(kb.is_dongle);
         assert_eq!(kb.polling_rate_hz, 1000);
         assert_eq!(kb.supported_polling_rates, vec![1000]);
-        assert_eq!(kb.rgb.mode, 6);
+        assert_eq!(kb.rgb.mode, 11);
         assert_eq!(kb.rgb.brightness, 4);
         assert_eq!(kb.max_brightness, 4);
         assert_eq!(kb.aula_debounce_level, Some(2));
@@ -304,5 +345,20 @@ mod tests {
             assert_eq!(kb.supported_polling_rates, vec![1000]);
             assert_eq!(kb.per_key_rgb_mode(), exp_custom);
         }
+
+        let s75 = default_aula_state(
+            KeyboardLayoutKind::Layout75AulaS75Pro,
+            KeyboardProtocol::AulaS75Pro,
+            true,
+        );
+        assert_eq!(s75.layout, KeyboardLayoutKind::Layout75AulaS75Pro);
+        assert_eq!(s75.proto, KeyboardProtocol::AulaS75Pro);
+        assert_eq!(s75.max_brightness, 5);
+        assert_eq!(s75.max_speed, 5);
+        assert_eq!(s75.per_key_rgb_mode(), Some(0x80));
+        assert_eq!(
+            s75.per_key_rgb.iter().filter(|&&c| c != (0, 0, 0)).count(),
+            80
+        );
     }
 }

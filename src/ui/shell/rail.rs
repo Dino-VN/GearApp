@@ -36,6 +36,7 @@ fn device_rail_thumb(
         );
         let has_aula_knob = is_aula && kb.layout.has_knob();
         let is_mchose = kb.proto.is_mchose();
+        let is_zuoya = kb.proto.is_zuoya();
         let is_fun60 = kb.layout == KeyboardLayoutKind::Layout60;
         let case_col = if is_fun60 {
             rgb(0x393f45)
@@ -45,6 +46,8 @@ fn device_rail_thumb(
             rgb(0x4b5c6e)
         } else if is_mchose {
             rgb(0x2f343c)
+        } else if is_zuoya {
+            rgb(0x333840)
         } else if is_rk {
             if is_rk_rgb {
                 rgb(0x4d505b)
@@ -54,7 +57,7 @@ fn device_rail_thumb(
         } else {
             rgb(0x8e9f9b)
         };
-        let is_akko = !is_fun60 && !is_rk && !is_aula && !is_mchose;
+        let is_akko = !is_fun60 && !is_rk && !is_aula && !is_mchose && !is_zuoya;
 
         // Exact -9 deg rotated vector keyboard matching GPT's `thumb()` SVG (viewBox 0 0 60 50)
         div()
@@ -135,8 +138,7 @@ fn device_rail_thumb(
                             } else if is_aula {
                                 if row_i == 0 && col_i == 0 {
                                     rgb(0xf08c69)
-                                } else if (row_i == 2 && col_i == 10)
-                                    || (row_i == 4 && col_i >= 9)
+                                } else if (row_i == 2 && col_i == 10) || (row_i == 4 && col_i >= 9)
                                 {
                                     rgb(0x52a8e8)
                                 } else if col_i == 0 || col_i == 11 || row_i == 0 || row_i == 4 {
@@ -154,6 +156,20 @@ fn device_rail_thumb(
                                     rgb(0x637081)
                                 } else {
                                     rgb(0xebeef2)
+                                }
+                            } else if is_zuoya {
+                                if row_i == 0 && col_i == 11 {
+                                    rgb(0xd9e4ee)
+                                } else if row_i == 2 && col_i == 10 {
+                                    rgb(0x3898ff)
+                                } else if (row_i == 0 && col_i == 0)
+                                    || (row_i == 4 && col_i >= 9)
+                                {
+                                    rgb(0x4db6ac)
+                                } else if col_i == 0 || col_i == 11 || row_i == 0 || row_i == 4 {
+                                    rgb(0x5d6774)
+                                } else {
+                                    rgb(0xe8edf2)
                                 }
                             } else if is_fun60 {
                                 if k % 11 == 0 {

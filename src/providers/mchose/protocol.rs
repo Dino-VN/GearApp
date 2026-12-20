@@ -177,12 +177,13 @@ pub fn classify_mchose_hid_candidate(
         }
 
         // ── Wired RID-9 ──
-        (VID_MCHOSE_3837, 0x201A, USAGE_PAGE_FF02)
-        | (VID_MCHOSE_41E4, 0x2203, USAGE_PAGE_FF00) => Some(MchoseCandidateKind::Wired {
-            wire_rid: WIRED_REPORT_ID_9,
-            z75_retry: false,
-            apple_vid_guarded: false,
-        }),
+        (VID_MCHOSE_3837, 0x201A, USAGE_PAGE_FF02) | (VID_MCHOSE_41E4, 0x2203, USAGE_PAGE_FF00) => {
+            Some(MchoseCandidateKind::Wired {
+                wire_rid: WIRED_REPORT_ID_9,
+                z75_retry: false,
+                apple_vid_guarded: false,
+            })
+        }
         // Z75 / Z75S / G98_Pro Wired RID-9: prioritize feature report 0x09 + 4s retry window.
         (VID_SINOWEALTH, 0x01B9, USAGE_PAGE_FF00) => Some(MchoseCandidateKind::Wired {
             wire_rid: WIRED_REPORT_ID_9,
@@ -1074,9 +1075,15 @@ mod tests {
     fn apple_vid_safety_guard_blocks_real_apple_keyboards() {
         assert!(!is_safe_apple_vid_mchose_candidate(""));
         assert!(!is_safe_apple_vid_mchose_candidate("   "));
-        assert!(!is_safe_apple_vid_mchose_candidate("Unknown USB HID Device"));
-        assert!(!is_safe_apple_vid_mchose_candidate("Apple Internal Keyboard / Trackpad"));
-        assert!(!is_safe_apple_vid_mchose_candidate("Magic Keyboard with Touch ID"));
+        assert!(!is_safe_apple_vid_mchose_candidate(
+            "Unknown USB HID Device"
+        ));
+        assert!(!is_safe_apple_vid_mchose_candidate(
+            "Apple Internal Keyboard / Trackpad"
+        ));
+        assert!(!is_safe_apple_vid_mchose_candidate(
+            "Magic Keyboard with Touch ID"
+        ));
         assert!(is_safe_apple_vid_mchose_candidate("MCHOSE K87"));
         assert!(is_safe_apple_vid_mchose_candidate("K99 Wireless Keyboard"));
         assert!(is_safe_apple_vid_mchose_candidate("Gaming Keyboard"));
@@ -1086,9 +1093,7 @@ mod tests {
             classify_mchose_hid_candidate(0x05AC, 0x024F, 0xFF00, "Apple Internal Keyboard")
                 .is_none()
         );
-        assert!(
-            classify_mchose_hid_candidate(0x05AC, 0x024F, 0x0001, "MCHOSE K87").is_none()
-        );
+        assert!(classify_mchose_hid_candidate(0x05AC, 0x024F, 0x0001, "MCHOSE K87").is_none());
         assert_eq!(
             classify_mchose_hid_candidate(0x05AC, 0x024F, 0xFF00, "MCHOSE K87"),
             Some(MchoseCandidateKind::Wired {
@@ -1127,7 +1132,10 @@ mod tests {
         assert_eq!(tab6.len(), 490);
         assert_eq!(&tab6[483..490], &[0x03, 0x00, 0x00, 0x00, 0x01, 0x15, 0x01]);
         let wbuf6 = build_dongle_rgb_tab_write_buf_for(g75, &tab6);
-        assert_eq!(&wbuf6[483..490], &[0x03, 0x00, 0x00, 0x00, 0x01, 0x15, 0x01]);
+        assert_eq!(
+            &wbuf6[483..490],
+            &[0x03, 0x00, 0x00, 0x00, 0x01, 0x15, 0x01]
+        );
         assert_eq!(&wbuf6[506..508], &[0x5A, 0xA5]);
         let pkts6 = chunk_dongle_payload_mode(
             DCMD_RGB_TAB,
@@ -1171,12 +1179,8 @@ mod tests {
         assert_eq!(km_pkts[36][4], 30);
 
         // Perf 0x04 (128B -> ChunkLen: 0..8 yy=14, 9 yy=2)
-        let perf_pkts = chunk_dongle_payload_mode(
-            DCMD_LED_BLOCK,
-            0,
-            &[0u8; 128],
-            DongleYyMode::ChunkLen,
-        );
+        let perf_pkts =
+            chunk_dongle_payload_mode(DCMD_LED_BLOCK, 0, &[0u8; 128], DongleYyMode::ChunkLen);
         assert_eq!(perf_pkts.len(), 10);
         assert_eq!(perf_pkts[0][4], 14);
         assert_eq!(perf_pkts[9][4], 2);
@@ -1192,12 +1196,7 @@ mod tests {
         assert_eq!(rst[0][4], 0);
 
         // Per-key 0x02 (378B -> AlwaysFull: all 27 pkts yy=14)
-        let pk = chunk_dongle_payload_mode(
-            DCMD_PER_KEY,
-            0,
-            &[0u8; 378],
-            DongleYyMode::AlwaysFull,
-        );
+        let pk = chunk_dongle_payload_mode(DCMD_PER_KEY, 0, &[0u8; 378], DongleYyMode::AlwaysFull);
         assert_eq!(pk.len(), 27);
         assert_eq!(pk[26][4], 14);
     }
@@ -1480,14 +1479,8 @@ mod tests {
         );
 
         // 0x03 Macro
-        assert_eq!(
-            decode_mchose_keymap_entry([0x03, 4, 3, 2]),
-            [9, 4, 2, 3]
-        );
-        assert_eq!(
-            encode_mchose_keymap_entry([9, 4, 2, 3]),
-            [0x03, 4, 3, 2]
-        );
+        assert_eq!(decode_mchose_keymap_entry([0x03, 4, 3, 2]), [9, 4, 2, 3]);
+        assert_eq!(encode_mchose_keymap_entry([9, 4, 2, 3]), [0x03, 4, 3, 2]);
 
         // 0x07 System / BT / OS / Battery / Reset -> tag 11
         for wire in [

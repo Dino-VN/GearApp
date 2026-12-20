@@ -64,7 +64,7 @@ impl StudioTool {
         if let Some(kb) = &dev.keyboard {
             if kb.has_hall_effect {
                 &[Self::Key, Self::Extra, Self::Map, Self::Light, Self::Perf]
-            } else if kb.proto.is_sinowealth_bidir() {
+            } else if kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {
                 &[Self::Map, Self::Light, Self::Perf]
             } else if kb.supports_keymap {
                 &[Self::Map, Self::Light]
@@ -416,17 +416,13 @@ mod tests {
             KeyboardProtocol::AulaF99,
             KeyboardProtocol::AulaF99Pro,
             KeyboardProtocol::AulaF68,
+            KeyboardProtocol::AulaS75Pro,
             KeyboardProtocol::MchoseG75Pro,
             KeyboardProtocol::MchoseRid6,
             KeyboardProtocol::MchoseRid9,
         ] {
-            let kb = KeyboardState::blank(
-                KeyboardLayoutKind::Layout75Knob80,
-                proto,
-                0,
-                false,
-                false,
-            );
+            let kb =
+                KeyboardState::blank(KeyboardLayoutKind::Layout75Knob80, proto, 0, false, false);
             let dev = make_device(Some(kb));
             assert_eq!(
                 StudioTool::tools_for(&dev),
@@ -436,6 +432,22 @@ mod tests {
             assert!(StudioTool::Map.valid_for(&dev));
             assert!(StudioTool::Perf.valid_for(&dev));
         }
+
+        // Zuoya GMK87: Map before Light, then Perf
+        let gmk87 = KeyboardState::blank(
+            KeyboardLayoutKind::LayoutTklGmk87,
+            KeyboardProtocol::Zuoya,
+            0,
+            false,
+            false,
+        );
+        let gmk87_dev = make_device(Some(gmk87));
+        assert_eq!(
+            StudioTool::tools_for(&gmk87_dev),
+            &[StudioTool::Map, StudioTool::Light, StudioTool::Perf]
+        );
+        assert_eq!(StudioTool::default_for(&gmk87_dev), StudioTool::Map);
+        assert!(StudioTool::Perf.valid_for(&gmk87_dev));
 
         // RK84 RGB (supports_keymap = true, no Perf): Map before Light
         let rk_rgb = KeyboardState::blank(

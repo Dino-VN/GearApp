@@ -147,10 +147,7 @@ mod tests {
 
     #[test]
     fn write_file_atomic_creates_and_replaces_without_tmp_leftover() {
-        let root = std::env::temp_dir().join(format!(
-            "gearapp-fetch-test-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gearapp-fetch-test-{}", std::process::id()));
         let target = root.join("nested").join("asset.bin");
         let tmp = root.join("nested").join("asset.bin.tmp");
 

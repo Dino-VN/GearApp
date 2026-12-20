@@ -6,21 +6,26 @@
 
 pub mod keyboard;
 pub mod layout;
+pub mod layout_gmk87;
 pub mod layout_sinowealth;
 pub mod mouse;
 
+#[allow(unused_imports)]
+pub use keyboard::stale_socd_partners;
 pub use keyboard::{
     DksConfig, KeyboardLayoutKind, KeyboardMacro, KeyboardMacroEvent, KeyboardProtocol,
     KeyboardRgbState, KeyboardSleepConfig, KeyboardState, MagneticKeyConfig, ModTapConfig,
 };
-#[allow(unused_imports)]
-pub use keyboard::stale_socd_partners;
 #[allow(unused_imports)]
 pub use layout::{
     AULA_F75_ROWS, AULA_F99_ROWS, FUN60_ROWS, KeyCapDef, MCHOSE_G75_PRO_ROWS, MOD007_RY_ROWS,
     MOD007_YC_ROWS, RK84_RGB_ROWS, RK84_SINGLE_ROWS, cap_for_slot, default_entry,
     default_keymap_for_rows, default_slot_entry, is_modifier, layout_rows, layout_slots,
     slot_for_hid, slots_for_hid,
+};
+#[allow(unused_imports)]
+pub use layout_gmk87::{
+    GMK87_ROWS, GMK87_SLOT_KNOB_CCW, GMK87_SLOT_KNOB_CW, GMK87_SLOT_KNOB_PRESS,
 };
 #[allow(unused_imports)]
 pub use layout_sinowealth::{

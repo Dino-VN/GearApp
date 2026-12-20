@@ -294,14 +294,12 @@ impl GearAppView {
             .gap(px(5.0))
             .child(s_label(output_title, 12.0, p.ink).font_weight(FontWeight::SEMIBOLD))
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(5.0))
-                    .children(output_steps.into_iter().enumerate().map(|(i, (label, on))| {
-                        s_chip(("v2-switch-output", i), label, on, p)
-                    })),
+                div().w_full().flex().flex_wrap().gap(px(5.0)).children(
+                    output_steps
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, on))| s_chip(("v2-switch-output", i), label, on, p)),
+                ),
             )
             .child(s_label(output_hint, 11.0, p.mut_text));
 

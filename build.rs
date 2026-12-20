@@ -67,7 +67,10 @@ fn generate_model_vault() {
     let dest = out_dir.join("model_vault.rs");
 
     let mut code = String::new();
-    code.push_str(&format!("pub(crate) const VERIFY_PUB: [u8; 32] = {:?};\n", pubkey));
+    code.push_str(&format!(
+        "pub(crate) const VERIFY_PUB: [u8; 32] = {:?};\n",
+        pubkey
+    ));
 
     if let Some(master) = resolve_hex_32("GEARAPP_MODEL_KEY") {
         // Seed per-build obfuscation shares so no static 32-byte key appears in .rodata.

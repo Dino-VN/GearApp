@@ -25,6 +25,8 @@ pub enum KeyboardLayoutKind {
     Layout96AulaF99Pro,
     /// 65% ANSI 67-key layout — AULA F68.
     Layout65AulaF68,
+    /// 75% ANSI 80-key layout + rotary knob + 135x240 TFT screen — AULA S75 Pro.
+    Layout75AulaS75Pro,
     /// 75% ANSI 82-key layout without knob (Ins/Del top-right, no RAlt) — MCHOSE G75 Pro.
     Layout75NoKnob82,
     /// 75% ANSI 81-key layout — MCHOSE G75 V2 (1K).
@@ -51,6 +53,8 @@ pub enum KeyboardLayoutKind {
     Layout75MchoseX75V2,
     /// 75% ANSI 80-key layout — MCHOSE Z75 / Z75S (RID-9).
     Layout75MchoseZ75,
+    /// TKL 87-key ANSI layout + rotary knob & TFT LCD — Zuoya GMK87 (85 keys + 3 encoder slots).
+    LayoutTklGmk87,
 }
 
 impl KeyboardLayoutKind {
@@ -64,6 +68,7 @@ impl KeyboardLayoutKind {
             Self::Layout96F99 => "96% Mechanical (99)",
             Self::Layout96AulaF99Pro => "96% Mechanical · Knob",
             Self::Layout65AulaF68 => "65% Mechanical (67)",
+            Self::Layout75AulaS75Pro => "75% Mechanical · Knob & TFT",
             Self::Layout75NoKnob82 => "75% Mechanical (82)",
             Self::Layout75MchoseG75V2 => "75% Mechanical (81)",
             Self::LayoutTklMchoseG87 | Self::LayoutTklMchoseG87V2 => "TKL Mechanical (88)",
@@ -75,13 +80,17 @@ impl KeyboardLayoutKind {
             Self::Layout75MchoseX75 => "75% Mechanical (82)",
             Self::Layout75MchoseX75V2 => "75% Mechanical (83)",
             Self::Layout75MchoseZ75 => "75% Mechanical (80)",
+            Self::LayoutTklGmk87 => "TKL Mechanical · Knob & LCD",
         }
     }
 
     pub fn has_knob(self) -> bool {
         matches!(
             self,
-            Self::Layout75 | Self::Layout75Knob80 | Self::Layout96AulaF99Pro
+            Self::Layout75
+                | Self::Layout75Knob80
+                | Self::Layout96AulaF99Pro
+                | Self::Layout75AulaS75Pro
         )
     }
 }
@@ -107,12 +116,16 @@ pub enum KeyboardProtocol {
     AulaF99Pro,
     /// AULA F68 bidirectional HID (Wired `258A:019D` 520B `0x06` + 2.4G `258A:0150` 20B `0x13`, custom mode `0x113`).
     AulaF68,
+    /// AULA S75 Pro (`aula04` Sonix HID: Wired `0C45:800A` 64B Feature + 2.4G `05AC:024F` 32B Output/Input, custom mode `0x80`).
+    AulaS75Pro,
     /// MCHOSE G75 Pro bidirectional HID (RID-6, brightness `0..9`, 250/500/1000 Hz).
     MchoseG75Pro,
     /// MCHOSE Sinowealth RID-6 family (`G75 V2`, `G87`, `G98`, `GX87`, `GX87 V2`, `K87`, `K99`, `K99 V2`, `KX75`, `X75`, `X75 V2`).
     MchoseRid6,
     /// MCHOSE Sinowealth RID-9 family (`G87 V2 (1K)`, `G98 Pro`, `G98 V2`, `UT98`, `Z75`, `Z75S`, custom mode `19`, fixed 1000 Hz).
     MchoseRid9,
+    /// Zuoya dual-interface HID: VIA Raw HID (`0xFF60`/`0x61`, v2/v3) + Vendor Config (`0xFF1C`, 48B/64B RMW).
+    Zuoya,
 }
 
 impl KeyboardProtocol {
@@ -126,17 +139,28 @@ impl KeyboardProtocol {
             Self::AulaF99 => "AULA F99 HID",
             Self::AulaF99Pro => "AULA F99 Pro HID",
             Self::AulaF68 => "AULA F68 HID",
+            Self::AulaS75Pro => "AULA S75 Pro HID",
             Self::MchoseG75Pro => "MCHOSE G75 Pro HID",
             Self::MchoseRid6 => "MCHOSE Sinowealth HID",
             Self::MchoseRid9 => "MCHOSE Sinowealth R9 HID",
+            Self::Zuoya => "Zuoya VIA HID",
         }
     }
 
     pub fn is_aula(self) -> bool {
         matches!(
             self,
-            Self::AulaF75 | Self::AulaF87 | Self::AulaF99 | Self::AulaF99Pro | Self::AulaF68
+            Self::AulaF75
+                | Self::AulaF87
+                | Self::AulaF99
+                | Self::AulaF99Pro
+                | Self::AulaF68
+                | Self::AulaS75Pro
         )
+    }
+
+    pub fn is_aula_s75_pro(self) -> bool {
+        self == Self::AulaS75Pro
     }
 
     pub fn is_mchose(self) -> bool {
@@ -152,6 +176,10 @@ impl KeyboardProtocol {
 
     pub fn is_sinowealth_bidir(self) -> bool {
         self.is_aula() || self.is_mchose()
+    }
+
+    pub fn is_zuoya(self) -> bool {
+        self == Self::Zuoya
     }
 }
 
@@ -477,6 +505,7 @@ impl KeyboardState {
         match self.proto {
             KeyboardProtocol::RoyalKludge => Some(14),
             KeyboardProtocol::AulaF68 | KeyboardProtocol::MchoseRid9 => Some(19),
+            KeyboardProtocol::AulaS75Pro => Some(0x80),
             p if p.is_sinowealth_bidir() => Some(21),
             _ => None,
         }
@@ -486,6 +515,7 @@ impl KeyboardState {
     pub fn static_rgb_mode(&self) -> u8 {
         match self.proto {
             KeyboardProtocol::RoyalKludge => 17,
+            KeyboardProtocol::Zuoya => 6,
             _ => 1,
         }
     }
@@ -497,7 +527,10 @@ impl KeyboardState {
 
     /// True when hardware multi-profile switching (P1..P4) is supported.
     pub fn supports_profiles(&self) -> bool {
-        matches!(self.proto, KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121)
+        matches!(
+            self.proto,
+            KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121
+        )
     }
 
     /// Representative global actuation point (from `W` key slot 14, falling back to first active key).

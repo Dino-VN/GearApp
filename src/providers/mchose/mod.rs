@@ -165,9 +165,7 @@ mod tests {
             kb.per_key_rgb.iter().filter(|&&c| c != (0, 0, 0)).count(),
             82
         );
-        assert!(
-            kb.fn_keymap.iter().filter(|&&e| e != [0, 0, 0, 0]).count() >= 30
-        );
+        assert!(kb.fn_keymap.iter().filter(|&&e| e != [0, 0, 0, 0]).count() >= 30);
     }
 
     #[test]

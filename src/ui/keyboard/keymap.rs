@@ -179,7 +179,7 @@ impl GearAppView {
         ];
 
         let cat_defs: Vec<(usize, &str)> =
-            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() {
+            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {
             vec![
                 (0, tr_pair(lang, "Chữ & Số", "Alnum")),
                 (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
@@ -209,7 +209,9 @@ impl GearAppView {
             let note = if lang.eq_ignore_ascii_case("en") {
                 format!("Built-in firmware Fn shortcut ({cur_lbl}) — keep as-is or remap below.")
             } else {
-                format!("Phím tắt Fn tích hợp firmware ({cur_lbl}) — có thể giữ nguyên hoặc gán lại bên dưới.")
+                format!(
+                    "Phím tắt Fn tích hợp firmware ({cur_lbl}) — có thể giữ nguyên hoặc gán lại bên dưới."
+                )
             };
             assign_items.push(
                 div()
@@ -236,111 +238,111 @@ impl GearAppView {
             );
         }
         assign_items.extend([
-                s_btn_danger(
-                    "v2-km-disable",
-                    if active_layer == 1 {
-                        tr_pair(lang, "Xóa gán lớp Fn", "Clear Fn binding")
+            s_btn_danger(
+                "v2-km-disable",
+                if active_layer == 1 {
+                    tr_pair(lang, "Xóa gán lớp Fn", "Clear Fn binding")
+                } else {
+                    tr_pair(lang, "Vô hiệu hóa phím", "Disable key")
+                },
+                p,
+            )
+            .w_full()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                for &s in &slots_disable {
+                    let cmd = if active_layer == 1 {
+                        DeviceCommand::KbSetFnKeyBinding {
+                            device_id: did.clone(),
+                            matrix_index: s,
+                            entry: [0; 4],
+                        }
                     } else {
-                        tr_pair(lang, "Vô hiệu hóa phím", "Disable key")
+                        DeviceCommand::KbSetKeyBinding {
+                            device_id: did.clone(),
+                            matrix_index: s,
+                            entry: [0; 4],
+                        }
+                    };
+                    this.send(cmd, cx);
+                }
+                this.studio_toast(
+                    if active_layer == 1 {
+                        "Đã xóa gán lớp Fn"
+                    } else {
+                        "Đã vô hiệu hóa phím"
                     },
-                    p,
-                )
+                    cx,
+                );
+            }))
+            .into_any_element(),
+            s_label(tr_pair(lang, "Tổ hợp phím", "Modifier combo"), 12.5, p.ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .into_any_element(),
+            div()
                 .w_full()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    for &s in &slots_disable {
-                        let cmd = if active_layer == 1 {
-                            DeviceCommand::KbSetFnKeyBinding {
-                                device_id: did.clone(),
-                                matrix_index: s,
-                                entry: [0; 4],
-                            }
-                        } else {
-                            DeviceCommand::KbSetKeyBinding {
-                                device_id: did.clone(),
-                                matrix_index: s,
-                                entry: [0; 4],
-                            }
-                        };
-                        this.send(cmd, cx);
-                    }
-                    this.studio_toast(
-                        if active_layer == 1 {
-                            "Đã xóa gán lớp Fn"
-                        } else {
-                            "Đã vô hiệu hóa phím"
-                        },
-                        cx,
-                    );
+                .flex()
+                .gap(px(5.0))
+                .children(mod_defs.into_iter().map(|(bit, lbl)| {
+                    let on = (self.kb_combo_mods & bit) != 0;
+                    s_option(("v2-km-mod", bit as usize), lbl, on, p)
+                        .flex_1()
+                        .h(px(28.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.kb_combo_mods ^= bit;
+                            cx.notify();
+                        }))
                 }))
                 .into_any_element(),
-                s_label(tr_pair(lang, "Tổ hợp phím", "Modifier combo"), 12.5, p.ink)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element(),
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(5.0))
-                    .children(mod_defs.into_iter().map(|(bit, lbl)| {
-                        let on = (self.kb_combo_mods & bit) != 0;
-                        s_option(("v2-km-mod", bit as usize), lbl, on, p)
-                            .flex_1()
-                            .h(px(28.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.kb_combo_mods ^= bit;
-                                cx.notify();
-                            }))
-                    }))
-                    .into_any_element(),
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(5.0))
-                    .children(cat_defs.into_iter().map(|(cid, lbl)| {
-                        s_chip(("v2-km-cat", cid), lbl, active_cat == cid, p).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.kb_remap_category = cid;
-                                cx.notify();
-                            },
-                        ))
-                    }))
-                    .into_any_element(),
-                div()
-                    .w_full()
-                    .grid()
-                    .grid_cols(cols)
-                    .gap(px(5.0))
-                    .children(opts.into_iter().enumerate().map(|(i, (lbl, base_entry))| {
-                        let mut entry = base_entry;
-                        if entry[0] == 0 && entry[1] == 0 && self.kb_combo_mods != 0 {
-                            entry[1] = self.kb_combo_mods;
-                        }
-                        let is_cur = cur_entry == entry;
-                        let did_o = dev.id.clone();
-                        let slots = self.kb_selection.clone();
-                        s_option(("v2-km-opt", active_cat * 128 + i), lbl, is_cur, p)
-                            .h(px(30.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                for &s in &slots {
-                                    let cmd = if active_layer == 1 {
-                                        DeviceCommand::KbSetFnKeyBinding {
-                                            device_id: did_o.clone(),
-                                            matrix_index: s,
-                                            entry,
-                                        }
-                                    } else {
-                                        DeviceCommand::KbSetKeyBinding {
-                                            device_id: did_o.clone(),
-                                            matrix_index: s,
-                                            entry,
-                                        }
-                                    };
-                                    this.send(cmd, cx);
-                                }
-                                this.studio_toast("Đã cập nhật phím", cx);
-                            }))
-                    }))
-                    .into_any_element(),
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.0))
+                .children(cat_defs.into_iter().map(|(cid, lbl)| {
+                    s_chip(("v2-km-cat", cid), lbl, active_cat == cid, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.kb_remap_category = cid;
+                            cx.notify();
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            div()
+                .w_full()
+                .grid()
+                .grid_cols(cols)
+                .gap(px(5.0))
+                .children(opts.into_iter().enumerate().map(|(i, (lbl, base_entry))| {
+                    let mut entry = base_entry;
+                    if entry[0] == 0 && entry[1] == 0 && self.kb_combo_mods != 0 {
+                        entry[1] = self.kb_combo_mods;
+                    }
+                    let is_cur = cur_entry == entry;
+                    let did_o = dev.id.clone();
+                    let slots = self.kb_selection.clone();
+                    s_option(("v2-km-opt", active_cat * 128 + i), lbl, is_cur, p)
+                        .h(px(30.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            for &s in &slots {
+                                let cmd = if active_layer == 1 {
+                                    DeviceCommand::KbSetFnKeyBinding {
+                                        device_id: did_o.clone(),
+                                        matrix_index: s,
+                                        entry,
+                                    }
+                                } else {
+                                    DeviceCommand::KbSetKeyBinding {
+                                        device_id: did_o.clone(),
+                                        matrix_index: s,
+                                        entry,
+                                    }
+                                };
+                                this.send(cmd, cx);
+                            }
+                            this.studio_toast("Đã cập nhật phím", cx);
+                        }))
+                }))
+                .into_any_element(),
         ]);
 
         let assign_sec = kb_section(

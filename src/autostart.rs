@@ -62,8 +62,8 @@ fn xml_escape(input: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn enable_autostart(start_minimized: bool) -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate GearApp executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Failed to locate GearApp executable: {e}"))?;
     let exe_str = exe.to_string_lossy();
     let Some(plist_path) = macos_plist_path() else {
         return Err("Could not locate ~/Library/LaunchAgents".into());
@@ -123,8 +123,8 @@ fn enable_autostart(start_minimized: bool) -> Result<(), String> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate GearApp executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Failed to locate GearApp executable: {e}"))?;
     let cmd = if start_minimized {
         format!("\"{}\" --background", exe.display())
     } else {

@@ -29,15 +29,15 @@ use crate::providers::{
 use super::default_aula_model_state;
 use super::protocol::{
     AULA_DONGLE_PID, AULA_DONGLE_USAGE, AULA_DONGLE_USAGE_PAGE, AULA_DONGLE_VID,
-    AULA_F68_DONGLE_PID, AULA_F68_DONGLE_VID, AULA_F68_WIRED_PID, AULA_WIRED_PID,
-    AULA_WIRED_USAGE, AULA_WIRED_USAGE_PAGE, AULA_WIRED_VID, AulaModel, KEYMAP_WIRED_LEN,
-    KNOB_MATRIX_SLOT, LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_F68,
-    MODE_PER_KEY_OEM, apply_led_block_to_state_for, decode_aula_keymap_layer,
-    decode_per_key_planes_for, detect_aula_model, encode_aula_debounce_into_led_block,
-    encode_aula_extras_into_led_block_for, encode_aula_keymap_entry,
-    encode_aula_keymap_entry_for_slot_model, encode_options_into_led_block,
-    encode_per_key_planes_for, encode_rgb_into_led_block_for, encode_sleep_into_led_block,
-    is_aula_f68_vid_pid, is_valid_led_block, rgb_tab_color, set_rgb_tab_slot0,
+    AULA_F68_DONGLE_PID, AULA_F68_DONGLE_VID, AULA_F68_WIRED_PID, AULA_WIRED_PID, AULA_WIRED_USAGE,
+    AULA_WIRED_USAGE_PAGE, AULA_WIRED_VID, AulaModel, KEYMAP_WIRED_LEN, KNOB_MATRIX_SLOT,
+    LED_BLOCK_LEN, LED_COUNT, MODE_PER_KEY_ALT, MODE_PER_KEY_F68, MODE_PER_KEY_OEM,
+    apply_led_block_to_state_for, decode_aula_keymap_layer, decode_per_key_planes_for,
+    detect_aula_model, encode_aula_debounce_into_led_block, encode_aula_extras_into_led_block_for,
+    encode_aula_keymap_entry, encode_aula_keymap_entry_for_slot_model,
+    encode_options_into_led_block, encode_per_key_planes_for, encode_rgb_into_led_block_for,
+    encode_sleep_into_led_block, is_aula_f68_vid_pid, is_valid_led_block,
+    normalize_bytech_rgb_mode, rgb_tab_color, set_rgb_tab_slot0,
 };
 use super::transport::AulaTransport;
 
@@ -216,9 +216,17 @@ impl AulaKeyboardDriver {
         rgb.brightness = rgb.brightness.min(max_b);
         rgb.speed = rgb.speed.min(4);
 
-        let is_builtin = (1..=18).contains(&rgb.mode);
-        let wired = self.transport.is_wired();
         let model = self.model;
+        let custom_mode = model.custom_rgb_mode();
+        let is_custom = rgb.mode == custom_mode
+            || rgb.mode == MODE_PER_KEY_OEM
+            || rgb.mode == MODE_PER_KEY_F68
+            || rgb.mode == MODE_PER_KEY_ALT;
+        if !is_custom && rgb.mode != 0 {
+            rgb.mode = normalize_bytech_rgb_mode(rgb.mode);
+        }
+        let is_builtin = (1..=17).contains(&rgb.mode);
+        let wired = self.transport.is_wired();
 
         if is_builtin && !rgb.dazzle {
             if !self.rgb_tab_valid {
@@ -237,11 +245,6 @@ impl AulaKeyboardDriver {
         self.transport.write_led_block(&next_block)?;
         self.raw_led_block = next_block;
 
-        let custom_mode = model.custom_rgb_mode();
-        let is_custom = rgb.mode == custom_mode
-            || rgb.mode == MODE_PER_KEY_OEM
-            || rgb.mode == MODE_PER_KEY_F68
-            || rgb.mode == MODE_PER_KEY_ALT;
         if is_custom {
             rgb.mode = custom_mode;
             let planes = encode_per_key_planes_for(model, &self.kb().per_key_rgb, wired);
@@ -602,21 +605,36 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                 "AULA-F75",
                 "aula",
             ),
-            AulaModel::F87 => ("AULA F87".to_string(), "AULA F87 HID", "AULA-F87", "aula-f87"),
+            AulaModel::F87 => (
+                "AULA F87".to_string(),
+                "AULA F87 HID",
+                "AULA-F87",
+                "aula-f87",
+            ),
             AulaModel::F87Pro => (
                 "AULA F87 Pro".to_string(),
                 "AULA F87 HID",
                 "AULA-F87P",
                 "aula-f87pro",
             ),
-            AulaModel::F99 => ("AULA F99".to_string(), "AULA F99 HID", "AULA-F99", "aula-f99"),
+            AulaModel::F99 => (
+                "AULA F99".to_string(),
+                "AULA F99 HID",
+                "AULA-F99",
+                "aula-f99",
+            ),
             AulaModel::F99Pro => (
                 "AULA F99 Pro".to_string(),
                 "AULA F99 Pro HID",
                 "AULA-F99P",
                 "aula-f99pro",
             ),
-            AulaModel::F68 => ("AULA F68".to_string(), "AULA F68 HID", "AULA-F68", "aula-f68"),
+            AulaModel::F68 => (
+                "AULA F68".to_string(),
+                "AULA F68 HID",
+                "AULA-F68",
+                "aula-f68",
+            ),
         };
 
         let serial = info
@@ -831,18 +849,14 @@ impl DeviceDriver for AulaKeyboardDriver {
                 self.kb_factory_reset()?;
                 Ok(CommandOutcome::dirty_with_notice("Factory reset complete"))
             }
-            DeviceCommand::SetPollingRate { .. } => {
-                Err(format!(
-                    "Polling rate adjustment is not supported over HID on {}",
-                    self.state.name
-                ))
-            }
-            DeviceCommand::SetProfile { .. } => {
-                Err(format!(
-                    "Multi-profile switching is not supported on {}",
-                    self.state.name
-                ))
-            }
+            DeviceCommand::SetPollingRate { .. } => Err(format!(
+                "Polling rate adjustment is not supported over HID on {}",
+                self.state.name
+            )),
+            DeviceCommand::SetProfile { .. } => Err(format!(
+                "Multi-profile switching is not supported on {}",
+                self.state.name
+            )),
             _ => Err(format!("Not supported on {} keyboard", self.state.name)),
         }
     }

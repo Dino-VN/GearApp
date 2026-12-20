@@ -17,6 +17,7 @@ pub mod hotplug;
 pub mod mchose;
 pub mod royalkludge;
 pub mod worker;
+pub mod zuoya;
 
 pub use hid::request_hid_permission_macos;
 
@@ -161,6 +162,7 @@ pub const REGISTERED_PROVIDERS: &[ProviderSpec] = &[
     royalkludge::PROVIDER,
     aula::PROVIDER,
     mchose::PROVIDER,
+    zuoya::PROVIDER,
 ];
 
 /// Return `true` if `vid` is claimed by at least one registered hardware provider.
@@ -223,9 +225,7 @@ pub fn default_keyboard_state(
     firmware_device_id: u32,
     is_dongle: bool,
 ) -> KeyboardState {
-    if proto == KeyboardProtocol::RoyalKludge
-        || layout == KeyboardLayoutKind::Layout75Compact84
-    {
+    if proto == KeyboardProtocol::RoyalKludge || layout == KeyboardLayoutKind::Layout75Compact84 {
         return royalkludge::default_rk84_state(firmware_device_id as u16);
     }
     if proto.is_aula() {
@@ -233,6 +233,9 @@ pub fn default_keyboard_state(
     }
     if proto.is_mchose() {
         return mchose::default_mchose_state(layout, proto, is_dongle);
+    }
+    if proto.is_zuoya() {
+        return zuoya::default_zuoya_state(layout, is_dongle);
     }
     akko::default_keyboard_state(layout, proto, firmware_device_id, is_dongle)
 }
@@ -334,7 +337,12 @@ mod tests {
         }
     }
 
-    fn make_mouse(id: &str, cid_mid: (u8, u8), connection: ConnectionKind, online: bool) -> Box<dyn DeviceDriver> {
+    fn make_mouse(
+        id: &str,
+        cid_mid: (u8, u8),
+        connection: ConnectionKind,
+        online: bool,
+    ) -> Box<dyn DeviceDriver> {
         Box::new(StubDriver {
             state: DeviceState {
                 id: id.into(),

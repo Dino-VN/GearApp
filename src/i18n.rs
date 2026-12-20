@@ -249,11 +249,7 @@ fn parse_locale_json(raw: &str, fallback_code: Option<&str>) -> Result<LocaleEnt
         .filter(|s| !s.is_empty());
 
     let code = code_from_json
-        .or_else(|| {
-            fallback_code
-                .map(normalize_code)
-                .filter(|s| !s.is_empty())
-        })
+        .or_else(|| fallback_code.map(normalize_code).filter(|s| !s.is_empty()))
         .ok_or_else(|| "Locale JSON is missing `_code`".to_string())?;
 
     let explicit_name = obj
@@ -388,10 +384,7 @@ mod tests {
         assert_eq!(safe, "{b} ok");
 
         // Public API smoke test
-        assert_eq!(
-            tr_fmt("vi", "overview.profile_n", &[("n", "3")]),
-            "Hồ sơ 3"
-        );
+        assert_eq!(tr_fmt("vi", "overview.profile_n", &[("n", "3")]), "Hồ sơ 3");
     }
 
     #[test]

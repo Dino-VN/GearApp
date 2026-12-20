@@ -31,7 +31,10 @@ enum UpdaterMsg {
         result: Result<Option<ReleaseInfo>, String>,
         manual: bool,
     },
-    InstallFinished(Result<String, String>),
+    InstallFinished {
+        result: Result<String, String>,
+        relaunch_in_background: bool,
+    },
 }
 
 pub struct CoreGlobal(pub Entity<GearCore>);
@@ -160,7 +163,10 @@ pub struct GearCore {
 }
 
 impl GearCore {
-    pub fn new(instance_guard: single_instance::SingleInstanceGuard, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        instance_guard: single_instance::SingleInstanceGuard,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut settings = AppSettings::load();
         settings.launch_at_login = autostart::is_autostart_enabled();
 
@@ -318,7 +324,14 @@ impl GearCore {
         let targets: Vec<(String, String, String, bool)> = self
             .active_devices()
             .iter()
-            .map(|d| (d.id.clone(), display_name(d), d.name.clone(), d.is_keyboard()))
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    display_name(d),
+                    d.name.clone(),
+                    d.is_keyboard(),
+                )
+            })
             .collect();
         for (id, disp, raw, is_kb) in targets {
             self.ensure_device_visuals(&id, &disp, &raw, is_kb);
@@ -448,7 +461,12 @@ impl GearCore {
                     for dev in &devices {
                         let disp = display_name(dev);
                         if window_open {
-                            self.ensure_device_visuals(&dev.id, &disp, &dev.name, dev.is_keyboard());
+                            self.ensure_device_visuals(
+                                &dev.id,
+                                &disp,
+                                &dev.name,
+                                dev.is_keyboard(),
+                            );
                         }
                         let cur = (dev.settings.active_dpi_index, dev.settings.active_dpi());
                         if let Some(&prev) = self.last_known_dpi.get(&dev.id) {
@@ -682,7 +700,10 @@ impl GearCore {
                         self.update_status = UpdateStatus::Idle;
                     }
                 }
-                UpdaterMsg::InstallFinished(Ok(version)) => {
+                UpdaterMsg::InstallFinished {
+                    result: Ok(version),
+                    relaunch_in_background,
+                } => {
                     let lang = self.settings.language.clone();
                     self.update_status = UpdateStatus::InstalledRestarting {
                         version: version.clone(),
@@ -696,9 +717,14 @@ impl GearCore {
                         false,
                     );
                     self.shutdown();
+                    if let Err(err) = updater::relaunch_installed(relaunch_in_background) {
+                        self.set_status_banner(err, true);
+                    }
                     cx.quit();
                 }
-                UpdaterMsg::InstallFinished(Err(err)) => {
+                UpdaterMsg::InstallFinished {
+                    result: Err(err), ..
+                } => {
                     self.set_status_banner(err.clone(), true);
                     self.update_status = UpdateStatus::Error(err);
                 }
@@ -720,7 +746,9 @@ impl GearCore {
         }
 
         if !cx.windows().is_empty() {
-            if self.image_cache.has_due_retry() || (self.settings.show_3d_models && self.model_cache.has_due_retry()) {
+            if self.image_cache.has_due_retry()
+                || (self.settings.show_3d_models && self.model_cache.has_due_retry())
+            {
                 self.ensure_active_visuals();
             }
             if self.image_cache.drain_completed() {
@@ -1104,9 +1132,11 @@ impl GearCore {
         std::thread::Builder::new()
             .name("gearapp-updater-install".into())
             .spawn(move || {
-                let res =
-                    updater::download_and_install(&release, relaunch_in_background).map(|()| ver);
-                let _ = tx.send(UpdaterMsg::InstallFinished(res));
+                let res = updater::download_and_install(&release).map(|()| ver);
+                let _ = tx.send(UpdaterMsg::InstallFinished {
+                    result: res,
+                    relaunch_in_background,
+                });
             })
             .ok();
         cx.notify();

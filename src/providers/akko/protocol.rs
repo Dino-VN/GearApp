@@ -142,17 +142,15 @@ pub(crate) fn encode_polling_rate(proto: KeyboardProtocol, hz: u32) -> u8 {
             125 => 6,
             _ => 3,
         },
-        _ => {
-            match hz {
-                8000 => 0,
-                4000 => 1,
-                2000 => 2,
-                1000 => 3,
-                500 => 4,
-                125 => 5,
-                _ => 3,
-            }
-        }
+        _ => match hz {
+            8000 => 0,
+            4000 => 1,
+            2000 => 2,
+            1000 => 3,
+            500 => 4,
+            125 => 5,
+            _ => 3,
+        },
     }
 }
 
@@ -168,17 +166,15 @@ pub(crate) fn decode_polling_rate(proto: KeyboardProtocol, code: u8) -> u32 {
             6 => 125,
             _ => 1000,
         },
-        _ => {
-            match code {
-                0 => 8000,
-                1 => 4000,
-                2 => 2000,
-                3 => 1000,
-                4 => 500,
-                5 => 125,
-                _ => 1000,
-            }
-        }
+        _ => match code {
+            0 => 8000,
+            1 => 4000,
+            2 => 2000,
+            3 => 1000,
+            4 => 500,
+            5 => 125,
+            _ => 1000,
+        },
     }
 }
 
@@ -355,9 +351,7 @@ pub(crate) fn encode_sleep_time_packet(
     let mut payload = [0u8; PAYLOAD_LEN];
     payload[0] = match proto {
         KeyboardProtocol::Ry5088 => CMD_RY_SET_SLEEPTIME,
-        _ => {
-            CMD_YC_SET_SLEEPTIME
-        }
+        _ => CMD_YC_SET_SLEEPTIME,
     };
     payload[8..10].copy_from_slice(&sleep.bt_idle_secs.to_le_bytes());
     payload[10..12].copy_from_slice(&sleep.rf24_idle_secs.to_le_bytes());
@@ -373,9 +367,7 @@ pub(crate) fn decode_sleep_time_response(
 ) -> Option<KeyboardSleepConfig> {
     let expected = match proto {
         KeyboardProtocol::Ry5088 => CMD_RY_GET_SLEEPTIME,
-        _ => {
-            CMD_YC_GET_SLEEPTIME
-        }
+        _ => CMD_YC_GET_SLEEPTIME,
     };
     if resp[0] != expected {
         return None;
@@ -574,6 +566,468 @@ pub(crate) fn format_fw_u16(ver: u16) -> String {
     let major = ver >> 8;
     let minor = ver & 0xFF;
     format!("v{major}.{minor:02}")
+}
+
+// ── Options, OS System & Fn Layer Codecs ────────────────────────────────────
+
+/// Decoded RY5088 `0x89` (`CMD_RY_GET_OPTIONS`) response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ry5088Options {
+    /// Raw OS system code returned by `0x89`: `0=win, 1=mac, 2=ios, 3=android`.
+    pub os_system: u8,
+    pub mac_mode: bool,
+    /// Active Fn layer index (`0` = Fn1, `1` = Fn2).
+    pub fn_index: u8,
+    pub anti_mistouch: bool,
+    pub rt_stabilizer: u8,
+    pub wasd_swap: bool,
+}
+
+/// Decoded YC3121 `0x86` (`CMD_YC_GET_OPTIONS`) response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Yc3121Options {
+    pub win_lock: bool,
+    pub mac_mode: bool,
+    pub wasd_swap: bool,
+    /// Preserved upper flag bits (`ledOff | sLedOff | keyboardMode | keyboardLock`).
+    pub extra_flags: u8,
+    /// Active Fn layer index (`r[3] & 1`: `0` = Fn1, `1` = Fn2).
+    pub fn_index: u8,
+    /// Preserved `powerSaveMode` byte (`r[4]`).
+    pub power_save: u8,
+}
+
+/// Map RY5088 `0x89` `getKBOption` OS system code (`0=win, 1=mac, 2=ios, 3=android`)
+/// to `0x90`/`0x10` Fn-matrix `_解码fnSys` code (`0=win, 1=mac, 2=android, 3=ios`).
+pub(crate) fn ry5088_option_sys_to_fn_sys(opt_sys: u8) -> u8 {
+    match opt_sys {
+        1 => 1, // mac
+        2 => 3, // ios
+        3 => 2, // android
+        _ => 0, // win
+    }
+}
+
+pub(crate) fn decode_ry5088_options_response(r: &[u8]) -> Option<Ry5088Options> {
+    if r.len() < 6 {
+        return None;
+    }
+    let os_system = if r[1] <= 3 { r[1] } else { 0 };
+    Some(Ry5088Options {
+        os_system,
+        mac_mode: os_system == 1,
+        fn_index: r[2],
+        anti_mistouch: r[3] != 0,
+        rt_stabilizer: if r[4] > 5 { 0 } else { r[4] * 25 },
+        wasd_swap: r[5] == 1,
+    })
+}
+
+pub(crate) fn encode_ry5088_options_payload(
+    fn_index: u8,
+    anti_mistouch: bool,
+    rt_stabilizer: u8,
+    wasd_swap: bool,
+) -> [u8; 6] {
+    [
+        CMD_RY_SET_OPTIONS,
+        0,
+        fn_index,
+        u8::from(anti_mistouch),
+        (rt_stabilizer / 25).min(5),
+        u8::from(wasd_swap),
+    ]
+}
+
+pub(crate) fn decode_yc3121_options_response(r: &[u8]) -> Option<Yc3121Options> {
+    if r.len() < 5 {
+        return None;
+    }
+    let flags = r[2];
+    Some(Yc3121Options {
+        win_lock: (flags & 0x01) != 0,
+        mac_mode: (flags & 0x02) != 0,
+        wasd_swap: (flags & 0x08) != 0,
+        extra_flags: flags & 0xF0,
+        fn_index: r[3] & 0x01,
+        power_save: r[4],
+    })
+}
+
+pub(crate) fn encode_yc3121_options_payload(
+    profile_slot: u8,
+    win_lock: bool,
+    mac_mode: bool,
+    wasd_swap: bool,
+    extra_flags: u8,
+    fn_index: u8,
+    power_save: u8,
+) -> [u8; 5] {
+    let mut flags = extra_flags & 0xF0;
+    if win_lock {
+        flags |= 0x01;
+    }
+    if mac_mode {
+        flags |= 0x04;
+    }
+    if wasd_swap {
+        flags |= 0x08;
+    }
+    [
+        CMD_YC_SET_OPTIONS,
+        profile_slot,
+        flags,
+        fn_index & 0x01,
+        power_save,
+    ]
+}
+
+/// Build the `0x90` (`CMD_GET_FN`) page-read command payload for RY5088 or YC3121.
+pub(crate) fn encode_fn_get_page_payload(
+    proto: KeyboardProtocol,
+    fn_sys: u8,
+    fn_index: u8,
+    page: u8,
+) -> Vec<u8> {
+    match proto {
+        KeyboardProtocol::Ry5088 => vec![CMD_GET_FN, fn_sys, fn_index, 0xFF, page],
+        _ => vec![CMD_GET_FN, fn_index, page],
+    }
+}
+
+/// Build a single-key Fn write payload (`0x10` on RY5088, `0x15` on YC3121).
+pub(crate) fn encode_fn_set_single_payload(
+    proto: KeyboardProtocol,
+    fn_sys: u8,
+    fn_index: u8,
+    matrix_index: u8,
+    wire_entry: [u8; 4],
+) -> [u8; PAYLOAD_LEN] {
+    let mut payload = [0u8; PAYLOAD_LEN];
+    let idx = matrix_index.min(127);
+    match proto {
+        KeyboardProtocol::Ry5088 => {
+            payload[0] = CMD_RY_SET_FN;
+            payload[1] = fn_sys;
+            payload[2] = fn_index;
+            payload[3] = idx;
+            payload[8..12].copy_from_slice(&wire_entry);
+        }
+        _ => {
+            payload[0] = CMD_YC_SET_FN_SIMPLE;
+            payload[1] = fn_index;
+            payload[2] = idx;
+            payload[8..12].copy_from_slice(&wire_entry);
+        }
+    }
+    payload
+}
+
+/// True when `resp` is an exact echo of the encoded request packet (occurs on unsupported or
+/// busy RongYuan feature queries and must not be parsed as 64B matrix payload data).
+pub(crate) fn is_command_echo(
+    req_payload: &[u8],
+    mode: ChecksumMode,
+    resp: &[u8; PAYLOAD_LEN],
+) -> bool {
+    encode_packet(req_payload, mode) == *resp
+}
+
+// ── RongYuan 4-byte Keymap & Fn Entry Codec ─────────────────────────────────
+
+/// Convert a USB HID modifier keycode (`224..=231`) into GearApp's canonical 4-bit
+/// modifier mask (`0x01=Ctrl, 0x02=Shift, 0x04=Alt, 0x08=Win`).
+const fn hid_modifier_bit(code: u8) -> u8 {
+    match code {
+        224 | 228 => 0x01, // LCtrl / RCtrl
+        225 | 229 => 0x02, // LShift / RShift
+        226 | 230 => 0x04, // LAlt / RAlt
+        227 | 231 => 0x08, // LWin / RWin
+        _ => 0,
+    }
+}
+
+/// Decode a RongYuan 3-byte HID combo payload `[b1, b2, b3]` into GearApp's canonical
+/// tag-0 representation `[0, mod_mask, key1, key2]`.
+fn decode_rongyuan_hid_combo(bytes: [u8; 3]) -> [u8; 4] {
+    let mut non_zero = [0u8; 3];
+    let mut nz_len = 0usize;
+    for b in bytes {
+        if b != 0 {
+            non_zero[nz_len] = b;
+            nz_len += 1;
+        }
+    }
+    if nz_len == 0 {
+        return [0, 0, 0, 0];
+    }
+    if nz_len == 1 {
+        let k = non_zero[0];
+        return match k {
+            1 => [11, 0x0A, 0x00, 0x01], // Firmware reserved system key
+            3 => [0, 0, 0, 0],           // RongYuan forbidden/disabled sentinel
+            _ => [0, 0, k, 0],
+        };
+    }
+
+    let mut mod_mask = 0u8;
+    let mut keys = [0u8; 3];
+    let mut key_len = 0usize;
+    for &b in &non_zero[..nz_len] {
+        let bit = hid_modifier_bit(b);
+        if bit != 0 {
+            mod_mask |= bit;
+        } else {
+            keys[key_len] = b;
+            key_len += 1;
+        }
+    }
+
+    if mod_mask != 0 {
+        let k1 = if key_len >= 1 { keys[0] } else { 0 };
+        let k2 = if key_len >= 2 { keys[1] } else { 0 };
+        [0, mod_mask, k1, k2]
+    } else if key_len >= 2 {
+        // Rare 2-key non-modifier chord: keep `entry[1] == 0` so it is never treated as a bitmask.
+        [0, 0, keys[0], keys[1]]
+    } else {
+        [0, 0, keys[0], 0]
+    }
+}
+
+/// Decode a raw 4-byte RongYuan (Akko / MonsGeek) Layer-0 or Fn-layer matrix entry into
+/// GearApp's canonical 4-byte representation.
+///
+/// Verified against production Akko Cloud (`web.akkogear.com`) & MonsGeek (`app.monsgeek.com`)
+/// `Ti.matrixToConfigs`, `Ti.changeArrToConfig`, `Dx`/`Sx`/`to`/`ts`, and all MOD007/FUN60
+/// `defaultFnMatrix` / `defaultFnMacMatrix` tables:
+/// - Tag `0x00`: `[0,0,3,0]` forbidden -> `[0,0,0,0]`, `[0,0,1,0]` reserved -> System Key,
+///   single key in any of `b1..b3` -> `[0,0,k,0]`, and 2-/3-key HID modifier combos
+///   (`224..=231`) -> canonical bitmask `[0, mod_mask, key, key2]`.
+/// - Tag `0x02`: legacy `[2, code, 0, 0]` normalized to `[2, 0, code, 0]`.
+/// - Tag `0x03`: Play/Pause variant `[3, 1, 205, 0]` normalized to `[3, 0, 205, 0]`.
+/// - Tag `0x0A`: `[10, 1, 0/1, 0]` (`Fn`/`RFn`) stays tag `10`; built-in system shortcuts
+///   (Reset, Win Lock, Win/Mac/Android Mode, Battery, LED On/Off, WASD↔Arrows, Fn Layer,
+///   OS Switch, Fn Lock, Vol↔Bri, Mag Presets/DeepSeek) normalize to tag `11` (matching
+///   GearApp's built-in Fn namespace without colliding with `Fn`/`Fn2`).
+/// - Tag `0x0B`: Akko Fire / OLED entries normalize to `[11, 0x0B, b1, b2]` so they never
+///   collide with Sinowealth `[11, 0, 0, code]`.
+/// - Tag `0x0D`: RongYuan main/side/strip LED controls normalize to canonical tag `12`.
+/// - Tags `0x01`, `0x06`, `0x08`, `0x09`, `0x0E`, `0x12..=0x18`: preserved cleanly.
+pub fn decode_akko_keymap_entry(raw: [u8; 4]) -> [u8; 4] {
+    match raw[0] {
+        0 => decode_rongyuan_hid_combo([raw[1], raw[2], raw[3]]),
+        1 => raw,
+        2 => {
+            if raw[1] != 0 && raw[2] == 0 {
+                [2, 0, raw[1], 0]
+            } else {
+                raw
+            }
+        }
+        3 => {
+            if raw[1] == 1 && raw[2] == 205 && raw[3] == 0 {
+                [3, 0, 205, 0]
+            } else {
+                raw
+            }
+        }
+        6 | 8 | 9 | 0x0E | 19..=24 => raw,
+        10 => match (raw[1], raw[2]) {
+            (1, 0) => [10, 1, 0, 0],      // Fn
+            (1, 1) | (36, _) => [10, 1, 1, 0], // RFn
+            (2, 0) => [11, 0, 0, 0x04],   // Factory Reset
+            (3, 0) | (3, 1) => [11, 0, 0, 0x01], // Win Lock
+            (5, 0) => [11, 0, 0, 0x20],   // Win Mode
+            (5, 1) => [11, 0, 0, 0x21],   // Mac Mode
+            (5, 2) => [11, 0, 0, 0x22],   // Android Mode
+            (8, 0) => [11, 0, 0, 0x30],   // Battery Check
+            (9, 0) | (12, 0) => [11, 0, 0, 0x26], // LED On/Off (LEDONOFF / Powersave)
+            (32, 0) => [6, 128, 0, 0],    // Mic Mute
+            (b1, b2) => [11, 0x0A, b1, b2], // Akko 0x0A system sub-functions (lossless)
+        },
+        11 => [11, 0x0B, raw[1], raw[2]], // Akko Fire / OLED (isolated from Sinowealth tag 11)
+        13 => match raw[1] {
+            // Main backlight (zone 0)
+            1 => [12, 0x00, raw[2], 0], // LED Mode / Mode Group (Home/PgUp/PgDn/End)
+            2 => [12, 0x03, raw[2], 0], // LED Brightness (1=+, 2=-, 0=cycle)
+            3 => [12, 0x04, raw[2], 0], // LED Speed (1=+, 2=-, 0=cycle)
+            5 => {
+                if raw[2] == 1 {
+                    [12, 0x02, 0, 0] // LED Color
+                } else {
+                    [12, 0x05, raw[3], 0] // LED Direction (0=cycle, 1=right, 2=left)
+                }
+            }
+            6 => [12, 0x06, raw[2], 0], // LED Custom slot / Record (128)
+            // Side LED (zone 2)
+            8 => match (raw[2], raw[3]) {
+                (0, _) => [12, 0x00, 0, 2],
+                (1, 1) | (5, _) => [12, 0x03, 0x01, 2],
+                (1, 2) | (6, _) => [12, 0x03, 0x02, 2],
+                (1, 0) => [12, 0x03, 0x00, 2],
+                (2, 1) | (7, _) => [12, 0x04, 0x01, 2],
+                (2, 2) | (8, _) => [12, 0x04, 0x02, 2],
+                (2, 0) => [12, 0x04, 0x00, 2],
+                (3, _) | (4, _) => [12, 0x02, 0, 2],
+                (sub, _) => [12, sub, 0, 2],
+            },
+            // Strip / Logo LED (zone 1)
+            9 => match (raw[2], raw[3]) {
+                (0, _) => [12, 0x00, 0, 1],
+                (1, d) => [12, 0x03, d, 1],
+                (2, d) => [12, 0x04, d, 1],
+                (3, _) => [12, 0x02, 0, 1],
+                (sub, _) => [12, sub, 0, 1],
+            },
+            sub => [12, sub, raw[2], 0],
+        },
+        18 => match (raw[1], raw[2], raw[3]) {
+            (0 | 1, 227, 44) => [18, 0, 227, 44], // Siri / Spotlight
+            (0 | 1, 0, 0) => [18, 0, 0, 0],       // Open Website
+            (b1, b2, b3) => {
+                // Other 0x12 entries carry long-press/macOS HID modifier combos
+                // (e.g. [18, 0, 226, 44], [18, 4, 226, 43], [18, 227, 225, 33]).
+                let combo_bytes = if b1 <= 5 && hid_modifier_bit(b2) != 0 {
+                    [0, b2, b3]
+                } else {
+                    [b1, b2, b3]
+                };
+                if combo_bytes.iter().any(|&b| hid_modifier_bit(b) != 0) {
+                    decode_rongyuan_hid_combo(combo_bytes)
+                } else {
+                    raw
+                }
+            }
+        },
+        _ => raw,
+    }
+}
+
+/// Encode a canonical GearApp 4-byte keymap/Fn entry back into RongYuan wire bytes.
+///
+/// Converts GearApp modifier bitmasks (`[0, 0x01..=0x0F, key, key2]`) into RongYuan's
+/// 3-HID-keycode format (`224=LCtrl, 225=LShift, 226=LAlt, 227=LWin`) and maps canonical
+/// tag `11`/`12` entries back to RongYuan `0x0A`/`0x0B`/`0x0D`.
+pub fn encode_akko_keymap_entry(entry: [u8; 4]) -> [u8; 4] {
+    match entry[0] {
+        0 => {
+            let m = entry[1];
+            if m == 0 || m > 0x0F {
+                return entry;
+            }
+            let mut mods = [0u8; 4];
+            let mut mod_len = 0usize;
+            for (bit, hid) in [(0x01, 224u8), (0x02, 225), (0x04, 226), (0x08, 227)] {
+                if (m & bit) != 0 {
+                    mods[mod_len] = hid;
+                    mod_len += 1;
+                }
+            }
+            let mut keys = [0u8; 2];
+            let mut key_len = 0usize;
+            for k in [entry[2], entry[3]] {
+                if k != 0 {
+                    keys[key_len] = k;
+                    key_len += 1;
+                }
+            }
+            match (mod_len, key_len) {
+                (0, 0) => [0, 0, 0, 0],
+                (0, 1) => [0, 0, keys[0], 0],
+                (0, _) => [0, 0, keys[0], keys[1]],
+                (1, 0) => [0, 0, mods[0], 0],
+                (1, 1) => [0, mods[0], keys[0], 0],
+                (1, _) => [0, mods[0], keys[0], keys[1]],
+                (2, 0) => [0, mods[0], mods[1], 0],
+                (2, _) => [0, mods[0], mods[1], keys[0]],
+                (_, 0) => [0, mods[0], mods[1], mods[2]],
+                // Wire format holds at most 3 HID codes: keep 2 modifiers + primary key.
+                (_, _) => [0, mods[0], mods[1], keys[0]],
+            }
+        }
+        10 => {
+            if entry[1] == 1 && entry[2] == 1 {
+                [10, 1, 1, 0]
+            } else {
+                [10, 1, 0, 0]
+            }
+        }
+        11 => match entry[1] {
+            0x0A => {
+                if entry[2] == 0x00 && entry[3] == 0x01 {
+                    [0, 0, 1, 0]
+                } else {
+                    [10, entry[2], entry[3], 0]
+                }
+            }
+            0x0B => [11, entry[2], entry[3], 0],
+            0 if entry[2] == 0 => match entry[3] {
+                0x01 => [10, 3, 0, 0],
+                0x04 => [10, 2, 0, 0],
+                0x20 => [10, 5, 0, 0],
+                0x21 => [10, 5, 1, 0],
+                0x22 => [10, 5, 2, 0],
+                0x26 => [10, 12, 0, 0],
+                0x30 => [10, 8, 0, 0],
+                _ => entry,
+            },
+            _ => entry,
+        },
+        12 => match entry[3] {
+            // Strip / Logo LED -> [13, 9, ...]
+            1 => match entry[1] {
+                0x00 => [13, 9, 0, 0],
+                0x02 => [13, 9, 3, 0],
+                0x03 => [13, 9, 1, entry[2]],
+                0x04 => [13, 9, 2, entry[2]],
+                sub => [13, 9, sub, entry[2]],
+            },
+            // Side LED -> [13, 8, ...]
+            2 => match entry[1] {
+                0x00 => [13, 8, 0, 0],
+                0x02 => [13, 8, 3, 0],
+                0x03 => [13, 8, 1, entry[2]],
+                0x04 => [13, 8, 2, entry[2]],
+                sub => [13, 8, sub, entry[2]],
+            },
+            // Main LED -> [13, ...]
+            _ => match entry[1] {
+                0x00 => [13, 1, entry[2], 0],
+                0x02 => [13, 5, 1, 0],
+                0x03 => [13, 2, entry[2], 0],
+                0x04 => [13, 3, entry[2], 0],
+                0x05 => [13, 5, 0, entry[2]],
+                0x06 => [13, 6, entry[2], 0],
+                sub => [13, sub, entry[2], 0],
+            },
+        },
+        _ => entry,
+    }
+}
+
+/// Decode a full 512-byte (128 × 4B) RongYuan Fn-layer matrix into canonical entries.
+///
+/// Mirrors Akko/MonsGeek `Ti.matrixToConfigs(defaultMatrix, fnMatrix)`: entries whose raw
+/// standard key matches the physical slot's default base key (e.g. F11/F12 pass-through on
+/// MOD007 YC3121) or `[0, 0, 3, 0]` forbidden sentinels normalize to `[0, 0, 0, 0]`.
+pub fn decode_akko_fn_matrix(raw: &[u8], default_base: &[[u8; 4]]) -> Vec<[u8; 4]> {
+    let mut out = vec![[0u8; 4]; 128];
+    for (slot, dst) in out.iter_mut().enumerate() {
+        let off = slot * 4;
+        if off + 4 > raw.len() {
+            break;
+        }
+        let wire = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
+        let decoded = decode_akko_keymap_entry(wire);
+        let base = default_base.get(slot).copied().unwrap_or([0; 4]);
+        if decoded != [0; 4] && base != [0; 4] && decoded == base {
+            *dst = [0; 4];
+        } else {
+            *dst = decoded;
+        }
+    }
+    out
 }
 
 /// Payload for `[0x1B, enabled]` feature command that starts/stops real-time analog travel reporting.
@@ -894,5 +1348,300 @@ mod tests {
         assert_eq!(stale_socd_partners(&kb, &[9]), vec![21]);
         // Operating on the existing pair A(9)+D(21) leaves no stale partners.
         assert!(stale_socd_partners(&kb, &[9, 21]).is_empty());
+    }
+
+    #[test]
+    fn options_and_fn_packet_codecs_preserve_os_and_fn_index() {
+        // RY5088 0x89 -> 0x90 _解码fnSys swaps iOS(2)->3 and Android(3)->2
+        assert_eq!(ry5088_option_sys_to_fn_sys(0), 0); // win
+        assert_eq!(ry5088_option_sys_to_fn_sys(1), 1); // mac
+        assert_eq!(ry5088_option_sys_to_fn_sys(2), 3); // ios
+        assert_eq!(ry5088_option_sys_to_fn_sys(3), 2); // android
+        assert_eq!(ry5088_option_sys_to_fn_sys(9), 0); // fallback win
+
+        let mut ry_resp = [0u8; PAYLOAD_LEN];
+        ry_resp[0] = CMD_RY_GET_OPTIONS;
+        ry_resp[1] = 2; // ios
+        ry_resp[2] = 1; // fnIndex = Fn2
+        ry_resp[3] = 1; // anti-mistouch
+        ry_resp[4] = 3; // 75ms RT stabilizer
+        ry_resp[5] = 1; // WASD swap
+        let ry_opt = decode_ry5088_options_response(&ry_resp).unwrap();
+        assert_eq!(ry_opt.os_system, 2);
+        assert!(!ry_opt.mac_mode);
+        assert_eq!(ry_opt.fn_index, 1);
+        assert!(ry_opt.anti_mistouch);
+        assert_eq!(ry_opt.rt_stabilizer, 75);
+        assert!(ry_opt.wasd_swap);
+
+        // Uninitialized r[4] > 5 decodes as 0ms (matches Akko JS `e[4]>5?0:e[4]*25`)
+        ry_resp[4] = 0xFF;
+        assert_eq!(
+            decode_ry5088_options_response(&ry_resp)
+                .unwrap()
+                .rt_stabilizer,
+            0
+        );
+
+        let ry_set = encode_ry5088_options_payload(1, true, 75, true);
+        assert_eq!(ry_set, [CMD_RY_SET_OPTIONS, 0, 1, 1, 3, 1]);
+
+        // YC3121 0x86 GET uses bit 1 (0x02) for mac; 0x06 SET uses bit 2 (0x04)
+        let mut yc_resp = [0u8; PAYLOAD_LEN];
+        yc_resp[0] = CMD_YC_GET_OPTIONS;
+        yc_resp[1] = 4; // profile 1
+        yc_resp[2] = 0x01 | 0x02 | 0x08 | 0x50; // winLock + mac + wasd + extra upper bits
+        yc_resp[3] = 0x01; // keyboardFnKeyMatrix = Fn2
+        yc_resp[4] = 0x01; // powerSaveMode
+        let yc_opt = decode_yc3121_options_response(&yc_resp).unwrap();
+        assert!(yc_opt.win_lock);
+        assert!(yc_opt.mac_mode);
+        assert!(yc_opt.wasd_swap);
+        assert_eq!(yc_opt.extra_flags, 0x50);
+        assert_eq!(yc_opt.fn_index, 1);
+        assert_eq!(yc_opt.power_save, 1);
+
+        let yc_set = encode_yc3121_options_payload(
+            4,
+            yc_opt.win_lock,
+            yc_opt.mac_mode,
+            yc_opt.wasd_swap,
+            yc_opt.extra_flags,
+            yc_opt.fn_index,
+            yc_opt.power_save,
+        );
+        assert_eq!(yc_set, [CMD_YC_SET_OPTIONS, 4, 0x5D, 1, 1]);
+
+        // 0x90 GET_FN page requests
+        assert_eq!(
+            encode_fn_get_page_payload(KeyboardProtocol::Ry5088, 1, 1, 3),
+            vec![CMD_GET_FN, 1, 1, 0xFF, 3]
+        );
+        assert_eq!(
+            encode_fn_get_page_payload(KeyboardProtocol::Yc3121, 1, 1, 3),
+            vec![CMD_GET_FN, 1, 3]
+        );
+
+        // Single-key Fn SET payloads (0x10 RY5088 vs 0x15 YC3121)
+        let ry_fn_set =
+            encode_fn_set_single_payload(KeyboardProtocol::Ry5088, 1, 1, 19, [0, 224, 82, 0]);
+        assert_eq!(ry_fn_set[0..4], [CMD_RY_SET_FN, 1, 1, 19]);
+        assert_eq!(ry_fn_set[8..12], [0, 224, 82, 0]);
+
+        let yc_fn_set =
+            encode_fn_set_single_payload(KeyboardProtocol::Yc3121, 0, 1, 48, [3, 0, 182, 0]);
+        assert_eq!(yc_fn_set[0..3], [CMD_YC_SET_FN_SIMPLE, 1, 48]);
+        assert_eq!(yc_fn_set[8..12], [3, 0, 182, 0]);
+
+        // Command echo detection catches echoed 0x90 requests without false positives
+        let req = encode_fn_get_page_payload(KeyboardProtocol::Ry5088, 0, 0, 0);
+        let echoed = encode_packet(&req, ChecksumMode::Bit7);
+        assert!(is_command_echo(&req, ChecksumMode::Bit7, &echoed));
+        let mut real_page = [0u8; PAYLOAD_LEN];
+        real_page[0..4].copy_from_slice(&[0, 0, 58, 0]);
+        assert!(!is_command_echo(&req, ChecksumMode::Bit7, &real_page));
+    }
+
+    #[test]
+    fn akko_keymap_entry_decodes_and_roundtrips_all_fn_action_types() {
+        // Tag 0x00: forbidden, reserved, standard key, F13, 2-key & 3-key HID modifier combos
+        assert_eq!(decode_akko_keymap_entry([0, 0, 3, 0]), [0, 0, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([0, 0, 1, 0]), [11, 0x0A, 0x00, 0x01]);
+        assert_eq!(encode_akko_keymap_entry([11, 0x0A, 0x00, 0x01]), [0, 0, 1, 0]);
+        assert_eq!(decode_akko_keymap_entry([0, 0, 58, 0]), [0, 0, 58, 0]);
+        assert_eq!(decode_akko_keymap_entry([0, 104, 0, 0]), [0, 0, 104, 0]); // F13 in b1
+
+        // Ctrl+Up ([0, 0, 224, 82] on FUN60 Mac F3)
+        let ctrl_up = decode_akko_keymap_entry([0, 0, 224, 82]);
+        assert_eq!(ctrl_up, [0, 0x01, 82, 0]);
+        assert_eq!(encode_akko_keymap_entry(ctrl_up), [0, 224, 82, 0]);
+        assert_eq!(decode_akko_keymap_entry(encode_akko_keymap_entry(ctrl_up)), ctrl_up);
+
+        // Win+D ([0, 227, 7, 0])
+        let win_d = decode_akko_keymap_entry([0, 227, 7, 0]);
+        assert_eq!(win_d, [0, 0x08, 7, 0]);
+        assert_eq!(encode_akko_keymap_entry(win_d), [0, 227, 7, 0]);
+
+        // Shift+[ ([0, 225, 47, 0])
+        let shift_lbr = decode_akko_keymap_entry([0, 225, 47, 0]);
+        assert_eq!(shift_lbr, [0, 0x02, 47, 0]);
+        assert_eq!(encode_akko_keymap_entry(shift_lbr), [0, 225, 47, 0]);
+
+        // Ctrl+Shift+Esc ([0, 224, 225, 41])
+        let task_mgr = decode_akko_keymap_entry([0, 224, 225, 41]);
+        assert_eq!(task_mgr, [0, 0x03, 41, 0]);
+        assert_eq!(encode_akko_keymap_entry(task_mgr), [0, 224, 225, 41]);
+
+        // Win+Shift+F23 Copilot ([0, 227, 225, 114])
+        let copilot = decode_akko_keymap_entry([0, 227, 225, 114]);
+        assert_eq!(copilot, [0, 0x0A, 114, 0]);
+        assert_eq!(
+            decode_akko_keymap_entry(encode_akko_keymap_entry(copilot)),
+            copilot
+        );
+
+        // Tag 0x01 Mouse, 0x02 System (including legacy [2, 155, 0, 0]), 0x03 Media
+        assert_eq!(decode_akko_keymap_entry([1, 0, 240, 0]), [1, 0, 240, 0]);
+        assert_eq!(decode_akko_keymap_entry([2, 155, 0, 0]), [2, 0, 155, 0]);
+        assert_eq!(decode_akko_keymap_entry([2, 0, 130, 0]), [2, 0, 130, 0]);
+        assert_eq!(decode_akko_keymap_entry([3, 1, 205, 0]), [3, 0, 205, 0]);
+        assert_eq!(decode_akko_keymap_entry([3, 0, 159, 2]), [3, 0, 159, 2]); // Mission Ctrl
+        assert_eq!(decode_akko_keymap_entry([3, 0, 160, 2]), [3, 0, 160, 2]); // Launchpad
+
+        // Tag 0x06 Mic/App, 0x08 Profile, 0x09 Macro
+        assert_eq!(decode_akko_keymap_entry([6, 128, 0, 0]), [6, 128, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([6, 128, 0, 2]), [6, 128, 0, 2]);
+        assert_eq!(decode_akko_keymap_entry([8, 0, 4, 3]), [8, 0, 4, 3]);
+        assert_eq!(decode_akko_keymap_entry([9, 1, 2, 0]), [9, 1, 2, 0]);
+
+        // Tag 0x0A Akko/MonsGeek system shortcuts + lossless round-trip
+        assert_eq!(decode_akko_keymap_entry([10, 1, 0, 0]), [10, 1, 0, 0]); // Fn
+        assert_eq!(decode_akko_keymap_entry([10, 1, 1, 0]), [10, 1, 1, 0]); // RFn
+        assert_eq!(decode_akko_keymap_entry([10, 2, 0, 0]), [11, 0, 0, 0x04]); // Reset
+        assert_eq!(encode_akko_keymap_entry([11, 0, 0, 0x04]), [10, 2, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([10, 3, 0, 0]), [11, 0, 0, 0x01]); // Win Lock
+        assert_eq!(encode_akko_keymap_entry([11, 0, 0, 0x01]), [10, 3, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([10, 5, 0, 0]), [11, 0, 0, 0x20]); // Win Mode
+        assert_eq!(decode_akko_keymap_entry([10, 5, 1, 0]), [11, 0, 0, 0x21]); // Mac Mode
+        assert_eq!(decode_akko_keymap_entry([10, 5, 2, 0]), [11, 0, 0, 0x22]); // Android Mode
+        assert_eq!(decode_akko_keymap_entry([10, 8, 0, 0]), [11, 0, 0, 0x30]); // Battery
+        assert_eq!(decode_akko_keymap_entry([10, 9, 0, 0]), [11, 0, 0, 0x26]); // LED On/Off
+        assert_eq!(decode_akko_keymap_entry([10, 12, 0, 0]), [11, 0, 0, 0x26]); // LED On/Off
+        assert_eq!(decode_akko_keymap_entry([10, 32, 0, 0]), [6, 128, 0, 0]); // Mic Mute
+        for wire in [
+            [10, 5, 3, 0],  // OS Switch
+            [10, 10, 0, 0], // WASD<->Arrows
+            [10, 11, 0, 0], // Fn Layer
+            [10, 13, 0, 0], // Fn Lock
+            [10, 14, 0, 0], // Vol<->Bri
+            [10, 23, 0, 0], // Fn Mode
+            [10, 24, 2, 0], // Mag Preset 3
+        ] {
+            let dec = decode_akko_keymap_entry(wire);
+            assert_eq!(dec[0], 11);
+            assert_eq!(dec[1], 0x0A);
+            assert_eq!(encode_akko_keymap_entry(dec), wire);
+        }
+
+        // Tag 0x0B Akko Fire / OLED (isolated under [11, 0x0B, ...])
+        for wire in [[11, 0, 0, 0], [11, 10, 1, 0], [11, 10, 2, 0], [11, 10, 3, 0]] {
+            let dec = decode_akko_keymap_entry(wire);
+            assert_eq!(dec[0], 11);
+            assert_eq!(dec[1], 0x0B);
+            assert_eq!(encode_akko_keymap_entry(dec), wire);
+        }
+
+        // Tag 0x0D main, side & strip LED controls -> canonical tag 12 + round-trip
+        assert_eq!(decode_akko_keymap_entry([13, 1, 4, 0]), [12, 0x00, 4, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 2, 1, 0]), [12, 0x03, 1, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 2, 2, 0]), [12, 0x03, 2, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 3, 1, 0]), [12, 0x04, 1, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 3, 2, 0]), [12, 0x04, 2, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 5, 1, 0]), [12, 0x02, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 5, 0, 1]), [12, 0x05, 1, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 5, 0, 2]), [12, 0x05, 2, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 6, 128, 0]), [12, 0x06, 128, 0]);
+        assert_eq!(decode_akko_keymap_entry([13, 8, 0, 0]), [12, 0x00, 0, 2]);
+        assert_eq!(decode_akko_keymap_entry([13, 8, 1, 1]), [12, 0x03, 1, 2]);
+        assert_eq!(decode_akko_keymap_entry([13, 8, 2, 2]), [12, 0x04, 2, 2]);
+        assert_eq!(decode_akko_keymap_entry([13, 8, 3, 0]), [12, 0x02, 0, 2]);
+        assert_eq!(decode_akko_keymap_entry([13, 9, 0, 0]), [12, 0x00, 0, 1]);
+        assert_eq!(decode_akko_keymap_entry([13, 9, 1, 2]), [12, 0x03, 2, 1]);
+        assert_eq!(decode_akko_keymap_entry([13, 9, 3, 0]), [12, 0x02, 0, 1]);
+        for wire in [
+            [13, 1, 4, 0],
+            [13, 2, 1, 0],
+            [13, 3, 2, 0],
+            [13, 5, 1, 0],
+            [13, 5, 0, 2],
+            [13, 6, 128, 0],
+            [13, 8, 1, 1],
+            [13, 9, 2, 2],
+        ] {
+            assert_eq!(encode_akko_keymap_entry(decode_akko_keymap_entry(wire)), wire);
+        }
+
+        // Tag 0x0E wireless/USB, 0x12 Siri/OpenWeb/Mac combo, 0x13..=0x18
+        assert_eq!(decode_akko_keymap_entry([14, 0, 0, 0]), [14, 0, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([14, 0, 4, 0]), [14, 0, 4, 0]);
+        assert_eq!(decode_akko_keymap_entry([14, 0, 5, 0]), [14, 0, 5, 0]);
+        assert_eq!(decode_akko_keymap_entry([14, 0, 6, 0]), [14, 0, 6, 0]);
+        assert_eq!(decode_akko_keymap_entry([14, 3, 0, 0]), [14, 3, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([18, 0, 227, 44]), [18, 0, 227, 44]);
+        assert_eq!(decode_akko_keymap_entry([18, 1, 227, 44]), [18, 0, 227, 44]);
+        assert_eq!(decode_akko_keymap_entry([18, 1, 0, 0]), [18, 0, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([18, 4, 226, 43]), [0, 0x04, 43, 0]);
+        assert_eq!(decode_akko_keymap_entry([19, 0, 0, 0]), [19, 0, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([20, 1, 0, 0]), [20, 1, 0, 0]);
+        assert_eq!(decode_akko_keymap_entry([24, 0, 225, 4]), [24, 0, 225, 4]);
+    }
+
+    #[test]
+    fn decode_akko_fn_matrix_handles_mod007_passthrough_and_fun60_mac_entries() {
+        // MOD007 YC3121: F11 (slot 72) & F12 (slot 78) match base defaults and must filter out
+        let mod007 = default_keyboard_state(
+            KeyboardLayoutKind::Layout75,
+            KeyboardProtocol::Yc3121,
+            1637,
+            false,
+        );
+        let mod007_base: Vec<[u8; 4]> = (0..128u8)
+            .map(|s| default_slot_entry(&mod007, s))
+            .collect();
+        let mut raw_mod007 = vec![0u8; 512];
+        for &(slot, wire) in &[
+            (48usize, [3u8, 0, 182, 0]), // F7 -> Prev
+            (53, [10, 11, 0, 0]),        // RAlt -> Fn Layer
+            (57, [10, 9, 0, 0]),         // L -> LED On/Off
+            (60, [8, 0, 4, 0]),          // F9 -> Profile 1
+            (72, [0, 0, 68, 0]),         // F11 pass-through (equals base!)
+            (78, [0, 0, 69, 0]),         // F12 pass-through (equals base!)
+            (80, [13, 5, 1, 0]),         // \ -> LED Color
+            (82, [13, 2, 1, 0]),         // Up -> LED +
+            (89, [13, 5, 0, 1]),         // Right -> LED Dir ->
+        ] {
+            raw_mod007[slot * 4..slot * 4 + 4].copy_from_slice(&wire);
+        }
+        let dec_mod007 = decode_akko_fn_matrix(&raw_mod007, &mod007_base);
+        assert_eq!(dec_mod007[48], [3, 0, 182, 0]);
+        assert_eq!(dec_mod007[53], [11, 0x0A, 11, 0]);
+        assert_eq!(dec_mod007[57], [11, 0, 0, 0x26]);
+        assert_eq!(dec_mod007[60], [8, 0, 4, 0]);
+        assert_eq!(dec_mod007[72], [0, 0, 0, 0]); // filtered pass-through
+        assert_eq!(dec_mod007[78], [0, 0, 0, 0]); // filtered pass-through
+        assert_eq!(dec_mod007[80], [12, 0x02, 0, 0]);
+        assert_eq!(dec_mod007[82], [12, 0x03, 1, 0]);
+        assert_eq!(dec_mod007[89], [12, 0x05, 1, 0]);
+
+        // FUN60 PRO RY5088 Mac Fn matrix: Ctrl+Up on slot 19, Siri on slot 25, forbidden on slot 71
+        let fun60 = default_keyboard_state(
+            KeyboardLayoutKind::Layout60,
+            KeyboardProtocol::Ry5088,
+            2304,
+            false,
+        );
+        let fun60_base: Vec<[u8; 4]> = (0..128u8)
+            .map(|s| default_slot_entry(&fun60, s))
+            .collect();
+        let mut raw_fun60_mac = vec![0u8; 512];
+        for &(slot, wire) in &[
+            (1usize, [0u8, 0, 53, 0]),  // Esc -> `
+            (7, [3, 0, 112, 0]),        // 1 -> Bright -
+            (19, [0, 0, 224, 82]),      // 3 -> Ctrl+Up
+            (25, [18, 0, 227, 44]),     // 4 -> Siri
+            (56, [10, 5, 3, 0]),        // O -> OS Switch
+            (71, [0, 0, 3, 0]),         // Fn slot forbidden sentinel
+            (81, [13, 1, 0, 0]),        // Enter -> LED Mode
+        ] {
+            raw_fun60_mac[slot * 4..slot * 4 + 4].copy_from_slice(&wire);
+        }
+        let dec_fun60 = decode_akko_fn_matrix(&raw_fun60_mac, &fun60_base);
+        assert_eq!(dec_fun60[1], [0, 0, 53, 0]);
+        assert_eq!(dec_fun60[7], [3, 0, 112, 0]);
+        assert_eq!(dec_fun60[19], [0, 0x01, 82, 0]);
+        assert_eq!(dec_fun60[25], [18, 0, 227, 44]);
+        assert_eq!(dec_fun60[56], [11, 0x0A, 5, 3]);
+        assert_eq!(dec_fun60[71], [0, 0, 0, 0]);
+        assert_eq!(dec_fun60[81], [12, 0x00, 0, 0]);
     }
 }

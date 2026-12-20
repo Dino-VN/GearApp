@@ -377,19 +377,27 @@ impl GearAppView {
                         let cid_dev = dev.id.clone();
                         let sel = st.color == rgb_t;
                         let c = stage_rgb(rgb_t);
-                        swatch_dot(("v2-stage-col", i * 16 + ci), c, 22.0, 14.0, sel, p.accent, p)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.studio.color_picker_stage = None;
-                                this.send(
-                                    DeviceCommand::SetStageColor {
-                                        device_id: cid_dev.clone(),
-                                        stage_index: i,
-                                        color: rgb_t,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
+                        swatch_dot(
+                            ("v2-stage-col", i * 16 + ci),
+                            c,
+                            22.0,
+                            14.0,
+                            sel,
+                            p.accent,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.studio.color_picker_stage = None;
+                            this.send(
+                                DeviceCommand::SetStageColor {
+                                    device_id: cid_dev.clone(),
+                                    stage_index: i,
+                                    color: rgb_t,
+                                },
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
                     })
                     .collect();
                 stage_rows.push(

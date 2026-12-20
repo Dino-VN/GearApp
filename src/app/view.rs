@@ -439,7 +439,8 @@ impl GearAppView {
             }
             return;
         }
-        if !matches!(self.studio.dialog, StudioDialog::None) && ev.keystroke.key.as_str() == "escape"
+        if !matches!(self.studio.dialog, StudioDialog::None)
+            && ev.keystroke.key.as_str() == "escape"
         {
             self.studio.dialog = StudioDialog::None;
             self.pending_left_click_warn = None;
@@ -449,9 +450,7 @@ impl GearAppView {
         }
         if matches!(
             self.studio.dialog,
-            StudioDialog::HelpMenu
-                | StudioDialog::Walkthrough { .. }
-                | StudioDialog::Explainer(_)
+            StudioDialog::HelpMenu | StudioDialog::Walkthrough { .. } | StudioDialog::Explainer(_)
         ) {
             cx.stop_propagation();
             return;

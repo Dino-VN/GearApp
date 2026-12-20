@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, FontWeight, Size, Window, div, prelude::*, px, r
 
 use crate::app::GearAppView;
 use crate::device::layout::{
-    default_entry, default_slot_entry, is_modifier, layout_rows, layout_slots, slots_for_hid,
+    default_slot_entry, is_modifier, layout_rows, layout_slots, slots_for_hid,
 };
 use crate::device::{
     DeviceCommand, DeviceState, KeyboardLayoutKind, KeyboardProtocol, KeyboardState,
@@ -21,7 +21,8 @@ use super::layout::{
     board_metrics, is_builtin_fn_entry, key_width, keymap_entry_label, layout_units,
 };
 use super::rgb_preview::{
-    key_rgb_at, key_rgb_for, key_rgb_rk_at, key_rgb_sinowealth_at, lighten, mix, rgb_period_ms,
+    key_rgb_at, key_rgb_aula_s75_pro_at, key_rgb_for, key_rgb_gmk87_at, key_rgb_rk_at,
+    key_rgb_sinowealth_at, lighten, mix, rgb_period_ms,
 };
 
 impl GearAppView {
@@ -257,6 +258,22 @@ impl GearAppView {
                                 slot,
                                 rgb_phase,
                             ),
+                            KeyboardProtocol::AulaS75Pro => key_rgb_aula_s75_pro_at(
+                                &kb.rgb,
+                                kb.max_brightness,
+                                nx,
+                                ny,
+                                slot,
+                                rgb_phase,
+                            ),
+                            KeyboardProtocol::Zuoya => key_rgb_gmk87_at(
+                                &kb.rgb,
+                                kb.max_brightness,
+                                nx,
+                                ny,
+                                slot,
+                                rgb_phase,
+                            ),
                             KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => {
                                 key_rgb_at(&kb.rgb, nx, ny, slot, rgb_phase)
                             }
@@ -314,7 +331,7 @@ impl GearAppView {
                                 }
                             }
                         } else {
-                            let default = default_entry(cap);
+                            let default = default_slot_entry(kb, slot);
                             let entry = kb.keymap.get(slot as usize).copied().unwrap_or(default);
                             if entry == [0; 4] {
                                 caption = Some(disabled_short.to_string());
@@ -510,35 +527,32 @@ impl GearAppView {
                 } else {
                     false
                 };
-                let mut knob_el = div()
-                    .id("v2-kb-knob")
-                    .relative()
-                    .size(px(key_h))
-                    .rounded_full()
-                    .bg(if knob_selected {
-                        p.key_sel_bg
-                    } else {
-                        rgb(0xdee3e1)
-                    })
-                    .border_2()
-                    .border_color(if knob_selected || knob_modified {
-                        p.accent
-                    } else {
-                        rgb(0x8a9994)
-                    })
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .mt(px(1.0))
-                            .w(px(2.0))
-                            .h(px(key_h * 0.25))
-                            .bg(if knob_selected {
+                let mut knob_el =
+                    div()
+                        .id("v2-kb-knob")
+                        .relative()
+                        .size(px(key_h))
+                        .rounded_full()
+                        .bg(if knob_selected {
+                            p.key_sel_bg
+                        } else {
+                            rgb(0xdee3e1)
+                        })
+                        .border_2()
+                        .border_color(if knob_selected || knob_modified {
+                            p.accent
+                        } else {
+                            rgb(0x8a9994)
+                        })
+                        .flex()
+                        .justify_center()
+                        .child(div().mt(px(1.0)).w(px(2.0)).h(px(key_h * 0.25)).bg(
+                            if knob_selected {
                                 rgb(0xffffff)
                             } else {
                                 rgb(0x475b54)
-                            }),
-                    );
+                            },
+                        ));
                 if knob_clickable {
                     knob_el = knob_el
                         .cursor_pointer()

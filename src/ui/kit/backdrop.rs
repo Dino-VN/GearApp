@@ -251,7 +251,14 @@ pub fn studio_stage_backdrop(p: StudioPalette) -> AnyElement {
                     let cap_rows = (band_rows / 2).min(DOT_CAP_ROWS);
                     let top_h = cap_rows as f32 * step;
                     let bot_h = cap_rows as f32 * step;
-                    paint_row_strip(window, band_y0, top_h, band_y0, DOT_CAP_H_PT, &dot_tiles.top);
+                    paint_row_strip(
+                        window,
+                        band_y0,
+                        top_h,
+                        band_y0,
+                        DOT_CAP_H_PT,
+                        &dot_tiles.top,
+                    );
 
                     let mid_y0 = band_y0 + top_h;
                     let mid_y1 = band_y1 - bot_h;

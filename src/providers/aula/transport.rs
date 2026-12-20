@@ -694,7 +694,10 @@ impl AulaTransport {
         }
     }
 
-    pub(super) fn read_keymap_layer(&mut self, layer: u8) -> Result<[u8; KEYMAP_WIRED_LEN], String> {
+    pub(super) fn read_keymap_layer(
+        &mut self,
+        layer: u8,
+    ) -> Result<[u8; KEYMAP_WIRED_LEN], String> {
         self.settle_before_dongle_read();
         let data = match self {
             Self::Wired(dev) => {

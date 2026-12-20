@@ -24,10 +24,7 @@ pub fn is_permission_error(msg: &str) -> bool {
 
 /// Remove entries from `blocked` whose `(vendor_id, product_id)` was cleanly opened by
 /// at least one driver in `opened_vid_pids`.
-pub fn retain_unopened_blocked(
-    blocked: &mut Vec<BlockedDevice>,
-    opened_vid_pids: &[(u16, u16)],
-) {
+pub fn retain_unopened_blocked(blocked: &mut Vec<BlockedDevice>, opened_vid_pids: &[(u16, u16)]) {
     blocked.retain(|b| !opened_vid_pids.contains(&(b.vendor_id, b.product_id)));
 }
 
@@ -88,7 +85,9 @@ mod tests {
         assert!(is_permission_error("Access is denied."));
         assert!(is_permission_error("Insufficient privilege"));
         assert!(is_permission_error("Permission failure opening HID"));
-        assert!(!is_permission_error("Device timed out waiting for response"));
+        assert!(!is_permission_error(
+            "Device timed out waiting for response"
+        ));
         assert!(!is_permission_error("Invalid report descriptor"));
     }
 

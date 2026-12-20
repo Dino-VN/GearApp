@@ -6,6 +6,8 @@ use crate::device::{
     KeyboardRgbState, KeyboardState, MouseSettings, SensorKind,
 };
 
+use super::protocol::decode_akko_keymap_entry;
+
 pub const RONGYUAN_VIDS: &[u16] = &[0x3151, 0x38EE, 0x39AB];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +336,40 @@ pub fn demo_devices() -> Vec<DeviceState> {
         akko_kb.keys[slot].rt_release_um10 = 20;
     }
     akko_kb.mag_preset_mode = Some(3); // Custom (matches WASD 0.40mm + RT)
+    for &(slot, wire) in &[
+        (17usize, [10u8, 3, 0, 0]), // Win Lock
+        (20, [14, 0, 0, 0]),        // BT 1
+        (26, [14, 0, 1, 0]),        // BT 2
+        (32, [14, 0, 2, 0]),        // BT 3
+        (35, [10, 8, 0, 0]),        // Battery
+        (38, [14, 0, 5, 0]),        // 2.4G
+        (44, [14, 0, 6, 0]),        // USB
+        (48, [3, 0, 182, 0]),       // Prev
+        (50, [0, 0, 73, 0]),        // Ins
+        (52, [3, 0, 226, 0]),       // Mute
+        (53, [10, 11, 0, 0]),       // Fn Layer
+        (54, [3, 0, 181, 0]),       // Next
+        (57, [10, 9, 0, 0]),        // LED On/Off
+        (58, [3, 0, 234, 0]),       // Vol -
+        (60, [8, 0, 4, 0]),         // Profile 1
+        (62, [0, 0, 70, 0]),        // PrtSc
+        (64, [3, 0, 233, 0]),       // Vol +
+        (65, [10, 23, 0, 0]),       // Fn Mode
+        (66, [8, 0, 4, 4]),         // Profile 5
+        (67, [13, 3, 1, 0]),        // Spd +
+        (73, [13, 3, 2, 0]),        // Spd -
+        (77, [13, 5, 0, 2]),        // LED Dir <-
+        (80, [13, 5, 1, 0]),        // LED Color
+        (82, [13, 2, 1, 0]),        // LED +
+        (83, [13, 2, 2, 0]),        // LED -
+        (85, [13, 1, 4, 0]),        // LED Mode
+        (86, [13, 1, 5, 0]),        // LED Mode
+        (87, [13, 1, 6, 0]),        // LED Mode
+        (88, [13, 1, 7, 0]),        // LED Mode
+        (89, [13, 5, 0, 1]),        // LED Dir ->
+    ] {
+        akko_kb.fn_keymap[slot] = decode_akko_keymap_entry(wire);
+    }
     akko_kb.rgb = KeyboardRgbState {
         mode: 4,
         brightness: 4,
@@ -359,6 +395,45 @@ pub fn demo_devices() -> Vec<DeviceState> {
     fun60_kb.keys[9].socd_partner = 21;
     fun60_kb.keys[21].mode = 7;
     fun60_kb.keys[21].socd_partner = 9;
+    for &(slot, wire) in &[
+        (1usize, [0u8, 0, 53, 0]), // `
+        (7, [0, 0, 58, 0]),        // F1
+        (13, [0, 0, 59, 0]),       // F2
+        (17, [10, 3, 0, 0]),       // Win Lock
+        (19, [0, 0, 60, 0]),       // F3
+        (25, [0, 0, 61, 0]),       // F4
+        (28, [3, 0, 146, 1]),      // Calc
+        (31, [0, 0, 62, 0]),       // F5
+        (33, [8, 0, 4, 0]),        // Profile 1
+        (37, [0, 0, 63, 0]),       // F6
+        (39, [8, 0, 4, 1]),        // Profile 2
+        (43, [0, 0, 64, 0]),       // F7
+        (45, [8, 0, 4, 2]),        // Profile 3
+        (49, [0, 0, 65, 0]),       // F8
+        (50, [0, 0, 73, 0]),       // Ins
+        (51, [8, 0, 4, 3]),        // Profile 4
+        (52, [3, 0, 226, 0]),      // Mute
+        (55, [0, 0, 66, 0]),       // F9
+        (56, [10, 5, 3, 0]),       // OS Switch
+        (57, [10, 12, 0, 0]),      // LED On/Off
+        (58, [3, 0, 234, 0]),      // Vol -
+        (61, [0, 0, 67, 0]),       // F10
+        (62, [0, 0, 70, 0]),       // PrtSc
+        (63, [13, 3, 1, 0]),       // Spd +
+        (64, [3, 0, 233, 0]),      // Vol +
+        (65, [10, 11, 0, 0]),      // Fn Layer
+        (67, [0, 0, 68, 0]),       // F11
+        (68, [13, 2, 2, 0]),       // LED -
+        (69, [13, 3, 2, 0]),       // Spd -
+        (70, [13, 5, 0, 0]),       // LED Dir
+        (73, [0, 0, 69, 0]),       // F12
+        (74, [13, 2, 1, 0]),       // LED +
+        (79, [0, 0, 76, 0]),       // Del
+        (80, [13, 5, 1, 0]),       // LED Color
+        (81, [13, 1, 0, 0]),       // LED Mode
+    ] {
+        fun60_kb.fn_keymap[slot] = decode_akko_keymap_entry(wire);
+    }
     fun60_kb.rgb = KeyboardRgbState {
         mode: 1,
         brightness: 4,
@@ -434,10 +509,7 @@ mod tests {
             2304,
             false,
         );
-        assert_eq!(
-            fun60.keymap.iter().filter(|e| **e != [0; 4]).count(),
-            61
-        );
+        assert_eq!(fun60.keymap.iter().filter(|e| **e != [0; 4]).count(), 61);
         assert_eq!(fun60.keymap[71], [10, 1, 0, 0]);
         assert!(fun60.has_hall_effect);
 

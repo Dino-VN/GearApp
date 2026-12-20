@@ -53,34 +53,107 @@ pub mod paint {
 }
 
 const A9_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("a9/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("a9/white.webp") },
-    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xdb205f, url: oss!("a9/rose-red.webp") },
-    MouseColorVariant { id: "scarlet", label: "Scarlet", swatch: 0xd51a31, url: oss!("a9/scarlet.webp") },
-    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf6c3d9, url: oss!("a9/pink.webp") },
-    MouseColorVariant { id: "green", label: "Green", swatch: 0xc5f0d7, url: oss!("a9/green.webp") },
-    MouseColorVariant { id: "orange", label: "Orange", swatch: paint::A9_ORANGE, url: oss!("a9/phantom-orange.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("a9/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("a9/white.webp"),
+    },
+    MouseColorVariant {
+        id: "rose-red",
+        label: "Rose Red",
+        swatch: 0xdb205f,
+        url: oss!("a9/rose-red.webp"),
+    },
+    MouseColorVariant {
+        id: "scarlet",
+        label: "Scarlet",
+        swatch: 0xd51a31,
+        url: oss!("a9/scarlet.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Pink",
+        swatch: 0xf6c3d9,
+        url: oss!("a9/pink.webp"),
+    },
+    MouseColorVariant {
+        id: "green",
+        label: "Green",
+        swatch: 0xc5f0d7,
+        url: oss!("a9/green.webp"),
+    },
+    MouseColorVariant {
+        id: "orange",
+        label: "Orange",
+        swatch: paint::A9_ORANGE,
+        url: oss!("a9/phantom-orange.webp"),
+    },
 ];
 
 const A9_WHITE_FIRST_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("a9/white.webp") },
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("a9/black.webp") },
-    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xdb205f, url: oss!("a9/rose-red.webp") },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("a9/white.webp"),
+    },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("a9/black.webp"),
+    },
+    MouseColorVariant {
+        id: "rose-red",
+        label: "Rose Red",
+        swatch: 0xdb205f,
+        url: oss!("a9/rose-red.webp"),
+    },
 ];
 
 const A9_MAG_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xff4f88, url: oss!("a9-mag/rose-red.webp") },
-    MouseColorVariant { id: "night-white", label: "Night White", swatch: 0xd9dde6, url: oss!("a9-mag/night-white.webp") },
+    MouseColorVariant {
+        id: "rose-red",
+        label: "Rose Red",
+        swatch: 0xff4f88,
+        url: oss!("a9-mag/rose-red.webp"),
+    },
+    MouseColorVariant {
+        id: "night-white",
+        label: "Night White",
+        swatch: 0xd9dde6,
+        url: oss!("a9-mag/night-white.webp"),
+    },
 ];
 
 const A9_GOLD_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black-gold", label: "Black Gold", swatch: paint::A9_BLACK_GOLD, url: oss!("a9/black-gold.webp") },
-    MouseColorVariant { id: "white-gold", label: "White Gold", swatch: paint::A9_WHITE_GOLD, url: oss!("a9/white-gold.webp") },
+    MouseColorVariant {
+        id: "black-gold",
+        label: "Black Gold",
+        swatch: paint::A9_BLACK_GOLD,
+        url: oss!("a9/black-gold.webp"),
+    },
+    MouseColorVariant {
+        id: "white-gold",
+        label: "White Gold",
+        swatch: paint::A9_WHITE_GOLD,
+        url: oss!("a9/white-gold.webp"),
+    },
 ];
 
-const A9_SPRIGATITO_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "sprigatito", label: "Sprigatito", swatch: paint::A9_SPRIGATITO, url: oss!("a9/sprigatito.webp") },
-];
+const A9_SPRIGATITO_VARIANTS: &[MouseColorVariant] = &[MouseColorVariant {
+    id: "sprigatito",
+    label: "Sprigatito",
+    swatch: paint::A9_SPRIGATITO,
+    url: oss!("a9/sprigatito.webp"),
+}];
 
 /// Shared neutral paints and X1 metallic finishes under the studio lights.
 pub mod x1 {
@@ -95,28 +168,108 @@ pub mod x1 {
 }
 
 const X1_V2_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("x1/sky-x1-v2-black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("x1/sky-x1-v2-white.webp") },
-    MouseColorVariant { id: "metal-red", label: "Metal Red", swatch: x1::RED, url: oss!("x1/sky-x1-v2-metal-red.webp") },
-    MouseColorVariant { id: "metal-silver", label: "Metal Silver", swatch: x1::SILVER, url: oss!("x1/sky-x1-v2-metal-silver.webp") },
-    MouseColorVariant { id: "metal-purple", label: "Metal Purple", swatch: x1::PURPLE, url: oss!("x1/sky-x1-v2-metal-purple.webp") },
-    MouseColorVariant { id: "orange", label: "Orange", swatch: x1::ORANGE, url: oss!("x1/phantom-orange.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("x1/sky-x1-v2-black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("x1/sky-x1-v2-white.webp"),
+    },
+    MouseColorVariant {
+        id: "metal-red",
+        label: "Metal Red",
+        swatch: x1::RED,
+        url: oss!("x1/sky-x1-v2-metal-red.webp"),
+    },
+    MouseColorVariant {
+        id: "metal-silver",
+        label: "Metal Silver",
+        swatch: x1::SILVER,
+        url: oss!("x1/sky-x1-v2-metal-silver.webp"),
+    },
+    MouseColorVariant {
+        id: "metal-purple",
+        label: "Metal Purple",
+        swatch: x1::PURPLE,
+        url: oss!("x1/sky-x1-v2-metal-purple.webp"),
+    },
+    MouseColorVariant {
+        id: "orange",
+        label: "Orange",
+        swatch: x1::ORANGE,
+        url: oss!("x1/phantom-orange.webp"),
+    },
 ];
 
 const X1_V1_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("x1/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("x1/white.webp") },
-    MouseColorVariant { id: "metal-red", label: "Metal Red", swatch: x1::V1_RED, url: oss!("x1/metal-red.webp") },
-    MouseColorVariant { id: "metal-purple", label: "Metal Purple", swatch: x1::V1_PURPLE, url: oss!("x1/metal-purple.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("x1/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("x1/white.webp"),
+    },
+    MouseColorVariant {
+        id: "metal-red",
+        label: "Metal Red",
+        swatch: x1::V1_RED,
+        url: oss!("x1/metal-red.webp"),
+    },
+    MouseColorVariant {
+        id: "metal-purple",
+        label: "Metal Purple",
+        swatch: x1::V1_PURPLE,
+        url: oss!("x1/metal-purple.webp"),
+    },
 ];
 
 const F1_V2_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("f1/sky-f1-v2-black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("f1/sky-f1-v2-white.webp") },
-    MouseColorVariant { id: "blue", label: "Blue", swatch: paint::F1_BLUE, url: oss!("f1/sky-f1-v2-blue.webp") },
-    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xeabcb7, url: oss!("f1/sky-f1-v2-pink.webp") },
-    MouseColorVariant { id: "green", label: "Green", swatch: 0xbfe8d1, url: oss!("f1/sky-f1-v2-green.webp") },
-    MouseColorVariant { id: "lev", label: "Leviatán", swatch: paint::F1_LEV, url: oss!("f1/sky-f1-v2-lev.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("f1/sky-f1-v2-black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("f1/sky-f1-v2-white.webp"),
+    },
+    MouseColorVariant {
+        id: "blue",
+        label: "Blue",
+        swatch: paint::F1_BLUE,
+        url: oss!("f1/sky-f1-v2-blue.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Pink",
+        swatch: 0xeabcb7,
+        url: oss!("f1/sky-f1-v2-pink.webp"),
+    },
+    MouseColorVariant {
+        id: "green",
+        label: "Green",
+        swatch: 0xbfe8d1,
+        url: oss!("f1/sky-f1-v2-green.webp"),
+    },
+    MouseColorVariant {
+        id: "lev",
+        label: "Leviatán",
+        swatch: paint::F1_LEV,
+        url: oss!("f1/sky-f1-v2-lev.webp"),
+    },
 ];
 
 const F1_V1_VARIANTS: &[MouseColorVariant] = &[
@@ -141,46 +294,156 @@ const F1_V1_VARIANTS: &[MouseColorVariant] = &[
 ];
 
 const Z1_V2_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("z1/sky-z1-v2-black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("z1/sky-z1-v2-white.webp") },
-    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("z1/sky-z1-v2-orange.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("z1/sky-z1-v2-black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("z1/sky-z1-v2-white.webp"),
+    },
+    MouseColorVariant {
+        id: "orange",
+        label: "Orange",
+        swatch: 0xe66b2d,
+        url: oss!("z1/sky-z1-v2-orange.webp"),
+    },
 ];
 
 const Z1_V1_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("z1/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("z1/white.webp") },
-    MouseColorVariant { id: "orange", label: "Orange", swatch: 0xe66b2d, url: oss!("z1/orange.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("z1/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("z1/white.webp"),
+    },
+    MouseColorVariant {
+        id: "orange",
+        label: "Orange",
+        swatch: 0xe66b2d,
+        url: oss!("z1/orange.webp"),
+    },
 ];
 
 const U2_V2_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("u2/sky-u2-v2-black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("u2/sky-u2-v2-white.webp") },
-    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("u2/sky-u2-v2-rose-red.webp") },
-    MouseColorVariant { id: "green", label: "Green", swatch: 0x2d7a50, url: oss!("u2/sky-u2-v2-green.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("u2/sky-u2-v2-black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("u2/sky-u2-v2-white.webp"),
+    },
+    MouseColorVariant {
+        id: "rose-red",
+        label: "Rose Red",
+        swatch: 0xc50d75,
+        url: oss!("u2/sky-u2-v2-rose-red.webp"),
+    },
+    MouseColorVariant {
+        id: "green",
+        label: "Green",
+        swatch: 0x2d7a50,
+        url: oss!("u2/sky-u2-v2-green.webp"),
+    },
 ];
 
 const U2_V1_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("u2/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("u2/white.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("u2/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("u2/white.webp"),
+    },
 ];
 
 const Y9_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("y9/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("y9/white.webp") },
-    MouseColorVariant { id: "rose-red", label: "Rose Red", swatch: 0xc50d75, url: oss!("y9/rose-red.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("y9/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("y9/white.webp"),
+    },
+    MouseColorVariant {
+        id: "rose-red",
+        label: "Rose Red",
+        swatch: 0xc50d75,
+        url: oss!("y9/rose-red.webp"),
+    },
 ];
 
 const ZERO_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("zero/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("zero/white.webp") },
-    MouseColorVariant { id: "blue", label: "Blue", swatch: 0x4f83d1, url: oss!("zero/blue.webp") },
-    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("zero/pink.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("zero/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("zero/white.webp"),
+    },
+    MouseColorVariant {
+        id: "blue",
+        label: "Blue",
+        swatch: 0x4f83d1,
+        url: oss!("zero/blue.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Pink",
+        swatch: 0xf0b2c4,
+        url: oss!("zero/pink.webp"),
+    },
 ];
 
 const DUCKBILL_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("duck-bill/white.webp") },
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("duck-bill/black.webp") },
-    MouseColorVariant { id: "silver", label: "Silver", swatch: 0xa0a5ae, url: oss!("duck-bill/silver.webp") },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("duck-bill/white.webp"),
+    },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("duck-bill/black.webp"),
+    },
+    MouseColorVariant {
+        id: "silver",
+        label: "Silver",
+        swatch: 0xa0a5ae,
+        url: oss!("duck-bill/silver.webp"),
+    },
     MouseColorVariant {
         id: "purple",
         label: "Purple",
@@ -190,17 +453,57 @@ const DUCKBILL_VARIANTS: &[MouseColorVariant] = &[
 ];
 
 const GHOST_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("ghost/black.webp") },
-    MouseColorVariant { id: "red", label: "Red", swatch: 0xc93b3b, url: oss!("ghost/red.webp") },
-    MouseColorVariant { id: "silver", label: "Silver", swatch: 0xa0a5ae, url: oss!("ghost/silver.webp") },
-    MouseColorVariant { id: "purple", label: "Purple", swatch: 0x7a5ea8, url: oss!("ghost/purple.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("ghost/black.webp"),
+    },
+    MouseColorVariant {
+        id: "red",
+        label: "Red",
+        swatch: 0xc93b3b,
+        url: oss!("ghost/red.webp"),
+    },
+    MouseColorVariant {
+        id: "silver",
+        label: "Silver",
+        swatch: 0xa0a5ae,
+        url: oss!("ghost/silver.webp"),
+    },
+    MouseColorVariant {
+        id: "purple",
+        label: "Purple",
+        swatch: 0x7a5ea8,
+        url: oss!("ghost/purple.webp"),
+    },
 ];
 
 const PHANTOM_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "border", label: "Border", swatch: 0x2a2f3a, url: oss!("phantom/border.webp") },
-    MouseColorVariant { id: "dune", label: "Dune", swatch: 0xc9b498, url: oss!("phantom/dune.webp") },
-    MouseColorVariant { id: "primordial", label: "Primordial", swatch: 0x5c6372, url: oss!("phantom/primordial.webp") },
-    MouseColorVariant { id: "solar-eclipse", label: "Solar Eclipse", swatch: 0xd96b38, url: oss!("phantom/solar-eclipse.webp") },
+    MouseColorVariant {
+        id: "border",
+        label: "Border",
+        swatch: 0x2a2f3a,
+        url: oss!("phantom/border.webp"),
+    },
+    MouseColorVariant {
+        id: "dune",
+        label: "Dune",
+        swatch: 0xc9b498,
+        url: oss!("phantom/dune.webp"),
+    },
+    MouseColorVariant {
+        id: "primordial",
+        label: "Primordial",
+        swatch: 0x5c6372,
+        url: oss!("phantom/primordial.webp"),
+    },
+    MouseColorVariant {
+        id: "solar-eclipse",
+        label: "Solar Eclipse",
+        swatch: 0xd96b38,
+        url: oss!("phantom/solar-eclipse.webp"),
+    },
 ];
 
 const FIERCE_X_VARIANTS: &[MouseColorVariant] = &[
@@ -225,11 +528,36 @@ const FIERCE_X_VARIANTS: &[MouseColorVariant] = &[
 ];
 
 const ARC01_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "red", label: "Bordeaux Red", swatch: 0xa36079, url: oss!("arc01/red.webp") },
-    MouseColorVariant { id: "blue", label: "Sky Blue", swatch: 0xb9c6e8, url: oss!("arc01/blue.webp") },
-    MouseColorVariant { id: "purple", label: "Night Purple", swatch: 0x453561, url: oss!("arc01/purple.webp") },
-    MouseColorVariant { id: "silver", label: "Silver", swatch: 0x929292, url: oss!("arc01/silver.webp") },
-    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xecbbce, url: oss!("arc01/pink.webp") },
+    MouseColorVariant {
+        id: "red",
+        label: "Bordeaux Red",
+        swatch: 0xa36079,
+        url: oss!("arc01/red.webp"),
+    },
+    MouseColorVariant {
+        id: "blue",
+        label: "Sky Blue",
+        swatch: 0xb9c6e8,
+        url: oss!("arc01/blue.webp"),
+    },
+    MouseColorVariant {
+        id: "purple",
+        label: "Night Purple",
+        swatch: 0x453561,
+        url: oss!("arc01/purple.webp"),
+    },
+    MouseColorVariant {
+        id: "silver",
+        label: "Silver",
+        swatch: 0x929292,
+        url: oss!("arc01/silver.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Pink",
+        swatch: 0xecbbce,
+        url: oss!("arc01/pink.webp"),
+    },
 ];
 
 const MADR_VARIANTS: &[MouseColorVariant] = &[
@@ -248,20 +576,75 @@ const MADR_VARIANTS: &[MouseColorVariant] = &[
 ];
 
 const R1_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: x1::BLACK, url: oss!("r1/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: x1::WHITE, url: oss!("r1/white.webp") },
-    MouseColorVariant { id: "orange", label: "Orange", swatch: paint::R1_ORANGE, url: oss!("r1/orange.webp") },
-    MouseColorVariant { id: "purple", label: "Purple", swatch: paint::R1_PURPLE, url: oss!("r1/purple.webp") },
-    MouseColorVariant { id: "pink", label: "Sakura Pink", swatch: paint::R1_PINK, url: oss!("r1/sakura-pink.webp") },
-    MouseColorVariant { id: "yellow", label: "Yellow", swatch: paint::R1_YELLOW, url: oss!("r1/yellow.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: x1::BLACK,
+        url: oss!("r1/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: x1::WHITE,
+        url: oss!("r1/white.webp"),
+    },
+    MouseColorVariant {
+        id: "orange",
+        label: "Orange",
+        swatch: paint::R1_ORANGE,
+        url: oss!("r1/orange.webp"),
+    },
+    MouseColorVariant {
+        id: "purple",
+        label: "Purple",
+        swatch: paint::R1_PURPLE,
+        url: oss!("r1/purple.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Sakura Pink",
+        swatch: paint::R1_PINK,
+        url: oss!("r1/sakura-pink.webp"),
+    },
+    MouseColorVariant {
+        id: "yellow",
+        label: "Yellow",
+        swatch: paint::R1_YELLOW,
+        url: oss!("r1/yellow.webp"),
+    },
 ];
 
 const V3_VARIANTS: &[MouseColorVariant] = &[
-    MouseColorVariant { id: "black", label: "Black", swatch: 0x1e222b, url: oss!("v3/black.webp") },
-    MouseColorVariant { id: "white", label: "White", swatch: 0xeceef2, url: oss!("v3/white.webp") },
-    MouseColorVariant { id: "blue", label: "Blue", swatch: 0x4f83d1, url: oss!("v3/blue.webp") },
-    MouseColorVariant { id: "purple", label: "Purple", swatch: 0x7a5ea8, url: oss!("v3/purple.webp") },
-    MouseColorVariant { id: "pink", label: "Pink", swatch: 0xf0b2c4, url: oss!("v3/pink.webp") },
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: 0x1e222b,
+        url: oss!("v3/black.webp"),
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: 0xeceef2,
+        url: oss!("v3/white.webp"),
+    },
+    MouseColorVariant {
+        id: "blue",
+        label: "Blue",
+        swatch: 0x4f83d1,
+        url: oss!("v3/blue.webp"),
+    },
+    MouseColorVariant {
+        id: "purple",
+        label: "Purple",
+        swatch: 0x7a5ea8,
+        url: oss!("v3/purple.webp"),
+    },
+    MouseColorVariant {
+        id: "pink",
+        label: "Pink",
+        swatch: 0xf0b2c4,
+        url: oss!("v3/pink.webp"),
+    },
 ];
 
 fn series_info(model_name: &str) -> Option<(&'static str, &'static [MouseColorVariant])> {
@@ -505,7 +888,12 @@ fn defringe_and_bleed_edges(img: &mut RgbaImage) {
                 img.put_pixel(
                     x,
                     y,
-                    image::Rgba([ir.round() as u8, ig.round() as u8, ib.round() as u8, smooth_a]),
+                    image::Rgba([
+                        ir.round() as u8,
+                        ig.round() as u8,
+                        ib.round() as u8,
+                        smooth_a,
+                    ]),
                 );
             } else {
                 let px_luma = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;

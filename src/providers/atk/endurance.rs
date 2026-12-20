@@ -178,7 +178,10 @@ mod tests {
         assert_eq!(bm.bar_ratio, Some(1.0));
 
         // Unknown model returns None
-        assert_eq!(lookup_battery_life("ATK COMPX HID", 99, 99, "1.00", 0), None);
+        assert_eq!(
+            lookup_battery_life("ATK COMPX HID", 99, 99, "1.00", 0),
+            None
+        );
     }
 
     #[test]

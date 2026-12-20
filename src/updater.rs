@@ -2,7 +2,7 @@
 //!
 //! Checks `https://api.github.com/repos/Dino-VN/GearApp/releases/latest` in the
 //! background, compares semantic versions, downloads the matching platform
-//! archive, swaps the running binary safely, and relaunches GearApp.
+//! archive and swaps the running binary safely.
 
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -141,10 +141,7 @@ fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
     build_http_agent_with_roots(timeout_secs, ureq::tls::RootCerts::WebPki)
 }
 
-fn build_http_agent_with_roots(
-    timeout_secs: u64,
-    roots: ureq::tls::RootCerts,
-) -> ureq::Agent {
+fn build_http_agent_with_roots(timeout_secs: u64, roots: ureq::tls::RootCerts) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(roots)
@@ -318,11 +315,11 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
 }
 
 /// Download the release archive, extract the binary (or full macOS `.app` bundle),
-/// replace the running installation, and spawn the updated GearApp process.
-pub fn download_and_install(
-    release: &ReleaseInfo,
-    relaunch_in_background: bool,
-) -> Result<(), String> {
+/// replace the running installation.
+///
+/// Relaunching is intentionally kept out of this worker. The caller must drop
+/// the single-instance guard before starting the new process.
+pub fn download_and_install(release: &ReleaseInfo) -> Result<(), String> {
     let download_url = release.asset_download_url.as_deref().ok_or_else(|| {
         format!(
             "No release asset matching {} found in v{}",
@@ -354,9 +351,7 @@ pub fn download_and_install(
         Err(webpki_error) => {
             let platform = build_platform_http_agent(120);
             download_request(&platform, download_url).map_err(|platform_error| {
-                format!(
-                    "Download failed: {webpki_error} (platform fallback: {platform_error})"
-                )
+                format!("Download failed: {webpki_error} (platform fallback: {platform_error})")
             })?
         }
     };
@@ -372,11 +367,8 @@ pub fn download_and_install(
         return Err(format!("Update archive is too large ({length} bytes)"));
     }
     let archive_path = staging_dir.join("archive.bin");
-    let (_, actual_sha256) = stream_to_file_and_hash(
-        resp.body_mut().as_reader(),
-        &archive_path,
-        MAX_UPDATE_BYTES,
-    )?;
+    let (_, actual_sha256) =
+        stream_to_file_and_hash(resp.body_mut().as_reader(), &archive_path, MAX_UPDATE_BYTES)?;
 
     if let Some(expected) = release.asset_sha256.as_deref()
         && !actual_sha256.eq_ignore_ascii_case(expected)
@@ -426,16 +418,26 @@ pub fn download_and_install(
         }
     }
 
-    // Relaunch the newly installed executable (`--relaunch` waits briefly for this
-    // process to release the single-instance lock cleanly).
+    let _ = fs::remove_dir_all(&staging_dir);
+    Ok(())
+}
+
+/// Start the freshly installed GearApp process after the current instance has
+/// released its single-instance guard.
+pub fn relaunch_installed(relaunch_in_background: bool) -> Result<(), String> {
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Cannot resolve current executable path: {e}"))?;
     let mut cmd = Command::new(&current_exe);
     cmd.arg("--relaunch");
     if relaunch_in_background {
         cmd.arg("--background");
     }
-    let _ = cmd.spawn();
-    let _ = fs::remove_dir_all(&staging_dir);
-    Ok(())
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to restart GearApp after update: {e}"))
 }
 
 fn unpack_tar_gz(archive_path: &Path, out_dir: &Path) -> Result<(), String> {
@@ -655,10 +657,8 @@ mod tests {
     #[test]
     fn streaming_hash_matches_and_enforces_size_limit() {
         let payload = b"GearApp update";
-        let path = std::env::temp_dir().join(format!(
-            "gearapp-stream-hash-{}.bin",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("gearapp-stream-hash-{}.bin", std::process::id()));
         let (len, digest) =
             stream_to_file_and_hash(io::Cursor::new(payload), &path, 1024).expect("stream ok");
         assert_eq!(len, payload.len() as u64);

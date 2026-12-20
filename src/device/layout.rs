@@ -5,6 +5,9 @@
 //! so protocol code never imports UI modules.
 
 use super::keyboard::{KeyboardLayoutKind, KeyboardProtocol, KeyboardState};
+use super::layout_gmk87::{
+    GMK87_ROWS, GMK87_SLOT_KNOB_CCW, GMK87_SLOT_KNOB_CW, GMK87_SLOT_KNOB_PRESS,
+};
 use super::layout_sinowealth::{
     AULA_F68_ROWS, AULA_F87_ROWS, AULA_F99_PRO_ROWS, MCHOSE_G75_V2_ROWS, MCHOSE_G87_ROWS,
     MCHOSE_G87_V2_ROWS, MCHOSE_G98_PRO_ROWS, MCHOSE_G98_ROWS, MCHOSE_G98_V2_ROWS, MCHOSE_GX87_ROWS,
@@ -773,6 +776,104 @@ pub const AULA_F99_ROWS: &[&[KeyCapDef]] = &[
     ],
 ];
 
+/// 75% ANSI 80-key layout + top-right rotary knob + 135x240 TFT screen — AULA S75 Pro (`0C45:800A` / `05AC:024F`).
+/// Matrix/LED slot indices match community reverse-engineered `s75pro.ts` / `s75pro.layout.js` (Fn = slot 96).
+/// Rows 3 and 4 are 15.00U wide, leaving the 1U right column for the vertical TFT screen.
+pub const AULA_S75_PRO_ROWS: &[&[KeyCapDef]] = &[
+    &[
+        k("Esc", 41, 1.0, 1),
+        kg("F1", 58, 1.0, 0.25, 2),
+        k("F2", 59, 1.0, 3),
+        k("F3", 60, 1.0, 4),
+        k("F4", 61, 1.0, 5),
+        kg("F5", 62, 1.0, 0.25, 6),
+        k("F6", 63, 1.0, 7),
+        k("F7", 64, 1.0, 8),
+        k("F8", 65, 1.0, 9),
+        kg("F9", 66, 1.0, 0.25, 10),
+        k("F10", 67, 1.0, 11),
+        k("F11", 68, 1.0, 12),
+        k("F12", 69, 1.0, 13),
+        kg("Del", 76, 1.0, 0.25, 119),
+    ],
+    &[
+        k("`", 53, 1.0, 19),
+        k("1", 30, 1.0, 20),
+        k("2", 31, 1.0, 21),
+        k("3", 32, 1.0, 22),
+        k("4", 33, 1.0, 23),
+        k("5", 34, 1.0, 24),
+        k("6", 35, 1.0, 25),
+        k("7", 36, 1.0, 26),
+        k("8", 37, 1.0, 27),
+        k("9", 38, 1.0, 28),
+        k("0", 39, 1.0, 29),
+        k("-", 45, 1.0, 30),
+        k("=", 46, 1.0, 31),
+        k("Bksp", 42, 2.0, 103),
+        k("Home", 74, 1.0, 117),
+    ],
+    &[
+        k("Tab", 43, 1.5, 37),
+        k("Q", 20, 1.0, 38),
+        k("W", 26, 1.0, 39),
+        k("E", 8, 1.0, 40),
+        k("R", 21, 1.0, 41),
+        k("T", 23, 1.0, 42),
+        k("Y", 28, 1.0, 43),
+        k("U", 24, 1.0, 44),
+        k("I", 12, 1.0, 45),
+        k("O", 18, 1.0, 46),
+        k("P", 19, 1.0, 47),
+        k("[", 47, 1.0, 48),
+        k("]", 48, 1.0, 49),
+        k("\\", 49, 1.5, 67),
+        k("End", 77, 1.0, 120),
+    ],
+    &[
+        k("Caps", 57, 1.75, 55),
+        k("A", 4, 1.0, 56),
+        k("S", 22, 1.0, 57),
+        k("D", 7, 1.0, 58),
+        k("F", 9, 1.0, 59),
+        k("G", 10, 1.0, 60),
+        k("H", 11, 1.0, 61),
+        k("J", 13, 1.0, 62),
+        k("K", 14, 1.0, 63),
+        k("L", 15, 1.0, 64),
+        k(";", 51, 1.0, 65),
+        k("'", 52, 1.0, 66),
+        k("Enter", 40, 2.25, 85),
+    ],
+    &[
+        k("Shift", 225, 2.25, 73),
+        k("Z", 29, 1.0, 74),
+        k("X", 27, 1.0, 75),
+        k("C", 6, 1.0, 76),
+        k("V", 25, 1.0, 77),
+        k("B", 5, 1.0, 78),
+        k("N", 17, 1.0, 79),
+        k("M", 16, 1.0, 80),
+        k(",", 54, 1.0, 81),
+        k(".", 55, 1.0, 82),
+        k("/", 56, 1.0, 83),
+        k("Shift", 229, 1.75, 84),
+        k("↑", 82, 1.0, 101),
+    ],
+    &[
+        k("Ctrl", 224, 1.25, 91),
+        k("Win", 227, 1.25, 92),
+        k("Alt", 226, 1.25, 93),
+        k("Space", 44, 6.25, 94),
+        k("Alt", 230, 1.0, 95),
+        k("Fn", 0, 1.0, 96),
+        k("Ctrl", 228, 1.0, 98),
+        k("←", 80, 1.0, 99),
+        k("↓", 81, 1.0, 100),
+        k("→", 79, 1.0, 102),
+    ],
+];
+
 /// Return the physical keycap row table for a keyboard state.
 pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
     match kb.layout {
@@ -782,6 +883,7 @@ pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
         KeyboardLayoutKind::Layout96F99 => AULA_F99_ROWS,
         KeyboardLayoutKind::Layout96AulaF99Pro => AULA_F99_PRO_ROWS,
         KeyboardLayoutKind::Layout65AulaF68 => AULA_F68_ROWS,
+        KeyboardLayoutKind::Layout75AulaS75Pro => AULA_S75_PRO_ROWS,
         KeyboardLayoutKind::Layout75NoKnob82 => MCHOSE_G75_PRO_ROWS,
         KeyboardLayoutKind::Layout75MchoseG75V2 => MCHOSE_G75_V2_ROWS,
         KeyboardLayoutKind::LayoutTklMchoseG87 => MCHOSE_G87_ROWS,
@@ -795,6 +897,7 @@ pub fn layout_rows(kb: &KeyboardState) -> &'static [&'static [KeyCapDef]] {
         KeyboardLayoutKind::Layout75MchoseX75 => MCHOSE_X75_ROWS,
         KeyboardLayoutKind::Layout75MchoseX75V2 => MCHOSE_X75_V2_ROWS,
         KeyboardLayoutKind::Layout75MchoseZ75 => MCHOSE_Z75_ROWS,
+        KeyboardLayoutKind::LayoutTklGmk87 => GMK87_ROWS,
         KeyboardLayoutKind::Layout75 => match kb.proto {
             KeyboardProtocol::Ry5088 => MOD007_RY_ROWS,
             _ => MOD007_YC_ROWS,
@@ -853,6 +956,9 @@ pub fn default_slot_entry(kb: &KeyboardState, slot: u8) -> [u8; 4] {
         | (KeyboardLayoutKind::Layout98MchoseG98V2, 87) => return [3, 0, 226, 0],
         (KeyboardLayoutKind::Layout98MchoseG98V2, 85) => return [3, 0, 146, 1],
         (KeyboardLayoutKind::LayoutTklMchoseGX87, 84) => return [0, 8, 7, 0],
+        (KeyboardLayoutKind::LayoutTklGmk87, GMK87_SLOT_KNOB_CCW) => return [3, 0, 234, 0],
+        (KeyboardLayoutKind::LayoutTklGmk87, GMK87_SLOT_KNOB_PRESS) => return [3, 0, 226, 0],
+        (KeyboardLayoutKind::LayoutTklGmk87, GMK87_SLOT_KNOB_CW) => return [3, 0, 233, 0],
         _ => {}
     }
     cap_for_slot(kb, slot)
@@ -948,6 +1054,7 @@ mod tests {
         assert_eq!(count_unique_slots(MCHOSE_X75_ROWS), 82);
         assert_eq!(count_unique_slots(MCHOSE_X75_V2_ROWS), 83);
         assert_eq!(count_unique_slots(MCHOSE_Z75_ROWS), 80);
+        assert_eq!(count_unique_slots(GMK87_ROWS), 88);
 
         // Spot-check AULA F99 nav, arrows & numpad matrix slots
         let f99 = KeyboardState::blank(
@@ -1012,6 +1119,21 @@ mod tests {
         assert_eq!(slot_for_hid(&mchose, 81), Some(89)); // Down
         assert_eq!(slot_for_hid(&mchose, 79), Some(95)); // Right
         assert_eq!(layout_slots(&mchose).len(), 82);
+
+        // Spot-check Zuoya GMK87 TKL + rotary encoder matrix slots
+        let gmk87 = KeyboardState::blank(
+            KeyboardLayoutKind::LayoutTklGmk87,
+            KeyboardProtocol::Zuoya,
+            0,
+            false,
+            false,
+        );
+        assert_eq!(slot_for_hid(&gmk87, 41), Some(0)); // Esc (0,0)
+        assert_eq!(slot_for_hid(&gmk87, 26), Some(32)); // W (2,2)
+        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CCW), [3, 0, 234, 0]);
+        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_PRESS), [3, 0, 226, 0]);
+        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CW), [3, 0, 233, 0]);
+        assert_eq!(layout_slots(&gmk87).len(), 88);
     }
 
     #[test]

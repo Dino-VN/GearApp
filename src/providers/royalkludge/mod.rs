@@ -92,8 +92,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
 /// Build default 84-key state for Royal Kludge RK84 Single (`0x0057`) or
 /// RK84 RGB (`0x00C8`/`0x00F3`/`0x010D`/`0x00F4`).
 pub fn default_rk84_state(product_id: u16) -> KeyboardState {
-    let is_single = lookup_rk_model(product_id)
-        .map_or(product_id == 0x0057, |m| m.single_matrix);
+    let is_single = lookup_rk_model(product_id).map_or(product_id == 0x0057, |m| m.single_matrix);
     let mut kb = KeyboardState::blank(
         KeyboardLayoutKind::Layout75Compact84,
         KeyboardProtocol::RoyalKludge,

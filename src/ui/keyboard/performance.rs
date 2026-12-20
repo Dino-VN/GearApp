@@ -46,7 +46,7 @@ impl GearAppView {
                 vec![self.polling_segments(dev, p, cx)],
                 p,
             ));
-        } else if kb.proto.is_aula() || kb.proto.is_mchose_rid9() {
+        } else if kb.proto.is_aula() || kb.proto.is_mchose_rid9() || kb.proto.is_zuoya() {
             sections.push(kb_section(
                 kb_heading_with_help(
                     "v2-help-kb-hz",
@@ -83,13 +83,8 @@ impl GearAppView {
             } else {
                 format!("Mức {} · ~{} ms", level, level + 1)
             };
-            let choices: [(u8, &str); 5] = [
-                (0, "1ms"),
-                (1, "2ms"),
-                (2, "3ms"),
-                (3, "4ms"),
-                (4, "5ms"),
-            ];
+            let choices: [(u8, &str); 5] =
+                [(0, "1ms"), (1, "2ms"), (2, "3ms"), (3, "4ms"), (4, "5ms")];
             sections.push(kb_section(
                 div()
                     .w_full()
@@ -97,12 +92,8 @@ impl GearAppView {
                     .items_center()
                     .justify_between()
                     .child(
-                        s_label(
-                            tr_pair(lang, "Chống dội phím", "Key debounce"),
-                            13.5,
-                            p.ink,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
+                        s_label(tr_pair(lang, "Chống dội phím", "Key debounce"), 13.5, p.ink)
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(scope_pill(badge, p))
                     .into_any_element(),
@@ -175,21 +166,22 @@ impl GearAppView {
             .into_any_element()
         };
 
-        let mut sys_items: Vec<AnyElement> = vec![
-            opt_toggle(
-                "v2-opt-win",
-                tr_pair(lang, "Khóa phím Windows", "Win key lock"),
-                kb.win_key_lock,
-                make_opts_cmd(
-                    !kb.win_key_lock,
-                    kb.mac_mode,
-                    kb.wasd_arrow_swap,
-                    kb.anti_mistouch,
-                    kb.rt_stabilizer,
-                ),
-                cx,
+        let mut sys_items: Vec<AnyElement> = vec![opt_toggle(
+            "v2-opt-win",
+            tr_pair(lang, "Khóa phím Windows", "Win key lock"),
+            kb.win_key_lock,
+            make_opts_cmd(
+                !kb.win_key_lock,
+                kb.mac_mode,
+                kb.wasd_arrow_swap,
+                kb.anti_mistouch,
+                kb.rt_stabilizer,
             ),
-            opt_toggle(
+            cx,
+        )];
+
+        if !kb.proto.is_zuoya() {
+            sys_items.push(opt_toggle(
                 "v2-opt-mac",
                 tr_pair(lang, "Chế độ macOS", "macOS mode"),
                 kb.mac_mode,
@@ -205,8 +197,8 @@ impl GearAppView {
                     kb.rt_stabilizer,
                 ),
                 cx,
-            ),
-        ];
+            ));
+        }
 
         if let Some(low_lat) = kb.mchose_low_latency {
             sys_items.push(opt_toggle(
@@ -340,32 +332,36 @@ impl GearAppView {
                                 knob_mode == 0,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::KbSetAulaExtras {
-                                        device_id: did_k0.clone(),
-                                        knob_mode: 0,
-                                        side_bar_mode,
-                                    },
-                                    cx,
-                                );
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.send(
+                                        DeviceCommand::KbSetAulaExtras {
+                                            device_id: did_k0.clone(),
+                                            knob_mode: 0,
+                                            side_bar_mode,
+                                        },
+                                        cx,
+                                    );
+                                },
+                            )),
                             s_seg_item(
                                 "v2-aula-knob-light",
                                 tr_pair(lang, "Độ sáng / Hiệu ứng", "Lighting (Bright/Effect)"),
                                 knob_mode == 1,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::KbSetAulaExtras {
-                                        device_id: did_k1.clone(),
-                                        knob_mode: 1,
-                                        side_bar_mode,
-                                    },
-                                    cx,
-                                );
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.send(
+                                        DeviceCommand::KbSetAulaExtras {
+                                            device_id: did_k1.clone(),
+                                            knob_mode: 1,
+                                            side_bar_mode,
+                                        },
+                                        cx,
+                                    );
+                                },
+                            )),
                         ],
                     )
                     .into_any_element(),
@@ -378,7 +374,14 @@ impl GearAppView {
         if kb.supports_sleep_time && kb.proto.is_sinowealth_bidir() {
             let sleep = kb.sleep;
             let cur = sleep.rf24_idle_secs;
-            let choices: Vec<(u16, &str)> = if kb.proto.is_mchose() {
+            let choices: Vec<(u16, &str)> = if kb.proto.is_aula_s75_pro() {
+                vec![
+                    (0, tr_pair(lang, "Tắt", "Off")),
+                    (60, "1m"),
+                    (300, "5m"),
+                    (1800, "30m"),
+                ]
+            } else if kb.proto.is_mchose() {
                 vec![
                     (0, tr_pair(lang, "Tắt", "Off")),
                     (60, "1m"),

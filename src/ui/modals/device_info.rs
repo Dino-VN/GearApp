@@ -3,12 +3,14 @@
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use crate::app::{GearAppView, battery_text, display_name, firmware_label, link_label};
-use crate::device::layout::{cap_for_slot, default_entry, layout_slots};
+use crate::device::layout::{cap_for_slot, default_slot_entry, layout_slots};
 use crate::device::{
     DeviceCommand, DeviceState, KeyboardLayoutKind, KeyboardProtocol, KeyboardState,
 };
 use crate::ui::keyboard::layout as kui;
-use crate::ui::kit::{StudioPalette, fmt_num, s_btn, s_btn_danger, s_btn_primary, s_label, tr_pair};
+use crate::ui::kit::{
+    StudioPalette, fmt_num, s_btn, s_btn_danger, s_btn_primary, s_label, tr_pair,
+};
 use crate::ui::state::StudioDialog;
 
 impl GearAppView {
@@ -50,15 +52,18 @@ impl GearAppView {
                 KeyboardLayoutKind::LayoutTklAulaF87 => {
                     tr_pair(lang, "TKL · 87 phím", "TKL · 87 keys")
                 }
-                KeyboardLayoutKind::Layout96F99 => {
-                    tr_pair(lang, "96% · 99 phím", "96% · 99 keys")
-                }
+                KeyboardLayoutKind::Layout96F99 => tr_pair(lang, "96% · 99 phím", "96% · 99 keys"),
                 KeyboardLayoutKind::Layout96AulaF99Pro => {
                     tr_pair(lang, "96% · 100 phím + núm xoay", "96% · 100 keys + knob")
                 }
                 KeyboardLayoutKind::Layout65AulaF68 => {
                     tr_pair(lang, "65% · 67 phím", "65% · 67 keys")
                 }
+                KeyboardLayoutKind::Layout75AulaS75Pro => tr_pair(
+                    lang,
+                    "75% · 80 phím + núm xoay + TFT",
+                    "75% · 80 keys + knob + TFT",
+                ),
                 KeyboardLayoutKind::Layout75NoKnob82 => {
                     tr_pair(lang, "75% · 82 phím", "75% · 82 keys")
                 }
@@ -94,9 +99,12 @@ impl GearAppView {
                 KeyboardLayoutKind::Layout75MchoseZ75 => {
                     tr_pair(lang, "75% · 80 phím", "75% · 80 keys")
                 }
+                KeyboardLayoutKind::LayoutTklGmk87 => {
+                    tr_pair(lang, "TKL · 87 phím + núm xoay + LCD", "TKL · 87 keys + knob + LCD")
+                }
             };
             rows.push((tr_pair(lang, "Bố cục", "Layout").into(), layout_s.into()));
-            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() {
+            if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {
                 rows.push((
                     tr_pair(lang, "Tần số quét", "Polling rate").into(),
                     format!("{} Hz", fmt_num(kb.polling_rate_hz)),
@@ -228,7 +236,7 @@ impl GearAppView {
                 let def = if active_layer == 1 {
                     [0u8; 4]
                 } else {
-                    default_entry(&cap)
+                    default_slot_entry(kb, cap.slot)
                 };
                 let cur = layer_map.get(slot as usize).copied().unwrap_or(def);
                 if cur != def {

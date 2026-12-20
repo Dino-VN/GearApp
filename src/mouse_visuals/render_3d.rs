@@ -797,7 +797,10 @@ pub fn render_mouse_3d_quality(
 
                 for row in top..bottom {
                     let (y, offset) = if high_quality {
-                        ((row as f32 + 0.5) * 0.5, if row & 1 == 0 { 0.75 } else { 0.25 })
+                        (
+                            (row as f32 + 0.5) * 0.5,
+                            if row & 1 == 0 { 0.75 } else { 0.25 },
+                        )
                     } else {
                         (row as f32 + 0.5, 0.5)
                     };
@@ -958,9 +961,9 @@ pub fn render_mouse_3d_quality(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::images::{resolve_variant, x1};
     use super::super::parts::PART_TOP_SHELL;
+    use super::*;
 
     #[test]
     fn black_is_neutral_and_fixed_parts_ignore_shell_paint() {
@@ -1184,10 +1187,23 @@ mod tests {
         times_drag.sort_by(f64::total_cmp);
 
         // Prime G-buffer at 480px, then measure pure hover/colorway re-shading (cache hit).
-        let _ = render_mouse_3d_quality(mesh, THREE_QUARTER.0, THREE_QUARTER.1, x1::BLACK, None, 0, 480, true);
+        let _ = render_mouse_3d_quality(
+            mesh,
+            THREE_QUARTER.0,
+            THREE_QUARTER.1,
+            x1::BLACK,
+            None,
+            0,
+            480,
+            true,
+        );
         let mut times_hover = Vec::new();
         for i in 0..60 {
-            let hov = if i % 2 == 0 { Some(PART_LEFT_CLICK) } else { Some(PART_RIGHT_CLICK) };
+            let hov = if i % 2 == 0 {
+                Some(PART_LEFT_CLICK)
+            } else {
+                Some(PART_RIGHT_CLICK)
+            };
             let now = Instant::now();
             let frame = render_mouse_3d_quality(
                 mesh,

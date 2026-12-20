@@ -384,16 +384,24 @@ impl GearAppView {
                     let dev_id = dev.id.clone();
                     let model_name = disp_name.clone();
                     let cid = v.id.to_string();
-                    swatch_dot(("v2-mcol", ix), rgb(v.swatch), outer, inner, active, p.ink, p)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = dev_id.clone();
-                            let mn = model_name.clone();
-                            let c = cid.clone();
-                            this.core.update(cx, |core, cx| {
-                                core.set_mouse_color(id, mn, c, cx);
-                            });
-                        }))
-                        .into_any_element()
+                    swatch_dot(
+                        ("v2-mcol", ix),
+                        rgb(v.swatch),
+                        outer,
+                        inner,
+                        active,
+                        p.ink,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let id = dev_id.clone();
+                        let mn = model_name.clone();
+                        let c = cid.clone();
+                        this.core.update(cx, |core, cx| {
+                            core.set_mouse_color(id, mn, c, cx);
+                        });
+                    }))
+                    .into_any_element()
                 })
                 .collect();
             div()

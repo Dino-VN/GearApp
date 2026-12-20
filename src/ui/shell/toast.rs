@@ -4,9 +4,7 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use crate::app::{GearAppView, Snapshot};
 use crate::i18n;
-use crate::ui::kit::{
-    StudioPalette, card_shadow, s_btn, s_icon, s_icon_btn, s_label, tr_pair,
-};
+use crate::ui::kit::{StudioPalette, card_shadow, s_btn, s_icon, s_icon_btn, s_label, tr_pair};
 use crate::ui::state::StudioDialog;
 use crate::updater::UpdateStatus;
 

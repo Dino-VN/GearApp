@@ -154,6 +154,20 @@ pub fn hid_usage_label(code: u8) -> &'static str {
         98 => "Num0",
         99 => "Num.",
         101 => "Menu",
+        104 => "F13",
+        105 => "F14",
+        106 => "F15",
+        107 => "F16",
+        108 => "F17",
+        109 => "F18",
+        110 => "F19",
+        111 => "F20",
+        112 => "F21",
+        113 => "F22",
+        114 => "F23",
+        115 => "F24",
+        144 => "IME On",
+        145 => "IME Off",
         224 => "LCtrl",
         225 => "LShift",
         226 => "LAlt",
@@ -161,13 +175,40 @@ pub fn hid_usage_label(code: u8) -> &'static str {
         228 => "RCtrl",
         229 => "RShift",
         230 => "RAlt",
+        231 => "RWin",
         _ => "?",
     }
 }
 
-/// True when `entry` is a firmware built-in Sinowealth Fn shortcut (`0x07` tag 11 or `0x08` tag 12).
+/// True when `entry` is a firmware-owned Fn shortcut.
+///
+/// MCHOSE/Sinowealth entries are normalized to tags `11` and `12` by the
+/// provider codec. Akko / MonsGeek RongYuan firmware uses tags `6` (Mic/App),
+/// `8` (Profile), `11`/`12` (normalized `0x0A`/`0x0B`/`0x0D`), `0x0E`
+/// (BT/2.4G/USB/Pair), and `18..=24` (Siri/Web/DPI/Gamepad/Snap/MDS/MT).
 pub fn is_builtin_fn_entry(entry: [u8; 4]) -> bool {
-    matches!(entry[0], 11 | 12)
+    matches!(entry[0], 6 | 8 | 11 | 12 | 0x0E | 18..=24)
+}
+
+/// Decode the Akko / MonsGeek RongYuan Fn-layer connection selector (`tag 0x0E`).
+///
+/// Values 0..=4 select Bluetooth slots 1..=5, 5 selects 2.4G, 6 selects USB,
+/// and `(3, 0, 0)` triggers wireless pairing.
+fn keyboard_fn_label(entry: [u8; 4]) -> String {
+    match (entry[1], entry[2], entry[3]) {
+        (0, 0, 0) => "Bluetooth 1".into(),
+        (0, 1, 0) => "Bluetooth 2".into(),
+        (0, 2, 0) => "Bluetooth 3".into(),
+        (0, 3, 0) => "Bluetooth 4".into(),
+        (0, 4, 0) => "Bluetooth 5".into(),
+        (0, 5, 0) => "2.4G".into(),
+        (0, 6, 0) => "USB".into(),
+        (3, 0, 0) => "Wireless Pair".into(),
+        _ => format!(
+            "Keyboard Function {:02X}{:02X}{:02X}",
+            entry[1], entry[2], entry[3]
+        ),
+    }
 }
 
 pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
@@ -193,6 +234,9 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
                 if entry[2] != 0 {
                     parts.push(hid_usage_label(entry[2]));
                 }
+                if entry[3] != 0 {
+                    parts.push(hid_usage_label(entry[3]));
+                }
                 if parts.is_empty() {
                     disabled_label.to_string()
                 } else {
@@ -206,16 +250,21 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
             (242, _) => "Mouse M".into(),
             (243, _) => "Mouse Back".into(),
             (244, _) => "Mouse Fwd".into(),
-            (245, 1) => "Scroll ↑".into(),
-            (245, 255) => "Scroll ↓".into(),
+            (245, 1) | (247, 0) => "Scroll ↑".into(),
+            (245, 255) | (248, 0) => "Scroll ↓".into(),
             (245, 0) => "Scroll ←".into(),
             (246, 0) => "Scroll →".into(),
+            (246, 1..=127) => "Mouse →".into(),
+            (246, 128..=255) => "Mouse ←".into(),
+            (247, 1..=127) => "Mouse ↓".into(),
+            (247, 128..=255) => "Mouse ↑".into(),
             _ => "Mouse".into(),
         },
         2 => match entry[2] {
             129 => "Power".into(),
             130 => "Sleep".into(),
             131 => "Wake".into(),
+            155 => "DND".into(),
             _ => "System".into(),
         },
         3 => match u16::from_le_bytes([entry[2], entry[3]]) {
@@ -223,6 +272,7 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
             183 => "Stop".into(),
             181 => "Next".into(),
             182 => "Prev".into(),
+            207 => "Dictation".into(),
             233 => "Vol +".into(),
             234 => "Vol −".into(),
             226 => "Mute".into(),
@@ -236,37 +286,70 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
             547 => "Home".into(),
             548 => "Back".into(),
             551 => "Refresh".into(),
+            671 => "Mission Ctrl".into(),
+            672 => "Launchpad".into(),
             _ => "Media".into(),
         },
-        10 => {
-            if entry[1] == 2 {
-                "Fn2".into()
-            } else {
-                "Fn".into()
-            }
-        }
-        11 => match entry[3] {
-            0x01 if entry[1] == 0 && entry[2] == 0 => "Win Lock".into(),
-            0x04 if entry[1] == 0 && entry[2] == 0 => "Reset".into(),
-            0x05 if entry[1] == 0 && entry[2] == 0 => "BT 1".into(),
-            0x06 if entry[1] == 0 && entry[2] == 0 => "BT 2".into(),
-            0x07 if entry[1] == 0 && entry[2] == 0 => "BT 3".into(),
-            0x08 if entry[1] == 0 && entry[2] == 0 => "2.4G".into(),
-            0x0B | 0x26 if entry[1] == 0 && entry[2] == 0 => "LED On/Off".into(),
-            0x0C | 0x2E if entry[1] == 0 && entry[2] == 0 => "LED Status".into(),
-            0x0E | 0x18 | 0x20 if entry[1] == 0 && entry[2] == 0 => "Win Mode".into(),
-            0x0F | 0x1A | 0x21 if entry[1] == 0 && entry[2] == 0 => "Mac Mode".into(),
-            0x11 | 0x27 | 0x30 if entry[1] == 0 && entry[2] == 0 => "Battery".into(),
-            0x16 | 0x19 | 0x22 if entry[1] == 0 && entry[2] == 0 => "Android".into(),
-            0x1B | 0x23 if entry[1] == 0 && entry[2] == 0 => "iOS".into(),
-            0x1D if entry[1] == 0 && entry[2] == 0 => "Knob FX".into(),
-            _ => {
-                if entry[1] != 0 || entry[2] != 0 {
-                    format!("Fn {:02X}{:02X}", entry[2], entry[3])
-                } else {
-                    format!("Fn {:02X}", entry[3])
-                }
-            }
+        6 => match (entry[1], entry[2], entry[3]) {
+            (128, 0, 0) => "Mic Mute".into(),
+            (128, 0, n @ 1..=3) => format!("App {n}"),
+            _ => format!("Sys {:02X}{:02X}", entry[1], entry[3]),
+        },
+        8 => match (entry[1], entry[2], entry[3]) {
+            (0, 0, _) => "Profile".into(),
+            (0, 1, _) => "Profile +".into(),
+            (0, 2, _) => "Profile −".into(),
+            (0, 3, 0) => "Profile Cycle".into(),
+            (0, 3, n) => format!("Profile {n}"),
+            (0, 4, n) => format!("Profile {}", n + 1),
+            _ => format!("Profile {:02X}", entry[2]),
+        },
+        10 => match (entry[1], entry[2]) {
+            (1, 1) => "RFn".into(),
+            (2, _) => "Fn2".into(),
+            _ => "Fn".into(),
+        },
+        11 => match entry[1] {
+            // Akko / MonsGeek RongYuan 0x0A system sub-functions
+            0x0A => match (entry[2], entry[3]) {
+                (0x00, 0x01) => "System Key".into(),
+                (5, 3) | (22, _) | (26, _) => "OS Switch".into(),
+                (10, _) => "WASD↔Arrows".into(),
+                (11, _) => "Fn Layer".into(),
+                (13, _) => "Fn Lock".into(),
+                (14 | 15, _) => "Vol↔Bri".into(),
+                (23, _) => "Fn Mode".into(),
+                (24, n @ 0..=3) => format!("Preset {}", n + 1),
+                (b1, 0) => format!("Fn {:02X}", b1),
+                (b1, b2) => format!("Fn {:02X}{:02X}", b1, b2),
+            },
+            // Akko / MonsGeek RongYuan 0x0B Fire / OLED controls
+            0x0B => match (entry[2], entry[3]) {
+                (0, _) => "Fire".into(),
+                (10, 1) => "OLED Font".into(),
+                (10, 2) => "OLED Bg".into(),
+                (10, 3) => "OLED OK".into(),
+                (b1, b2) => format!("OLED {:02X}{:02X}", b1, b2),
+            },
+            // Sinowealth / MCHOSE / AULA & shared canonical builtins
+            0 if entry[2] == 0 => match entry[3] {
+                0x01 => "Win Lock".into(),
+                0x04 => "Reset".into(),
+                0x05 => "BT 1".into(),
+                0x06 => "BT 2".into(),
+                0x07 => "BT 3".into(),
+                0x08 => "2.4G".into(),
+                0x0B | 0x26 => "LED On/Off".into(),
+                0x0C | 0x2E => "LED Status".into(),
+                0x0E | 0x18 | 0x20 => "Win Mode".into(),
+                0x0F | 0x1A | 0x21 => "Mac Mode".into(),
+                0x11 | 0x27 | 0x30 => "Battery".into(),
+                0x16 | 0x19 | 0x22 => "Android".into(),
+                0x1B | 0x23 => "iOS".into(),
+                0x1D => "Knob FX".into(),
+                other => format!("Fn {:02X}", other),
+            },
+            _ => format!("Fn {:02X}{:02X}", entry[2], entry[3]),
         },
         12 => {
             if entry[1] == 0xFF {
@@ -286,26 +369,45 @@ pub fn keymap_entry_label(entry: [u8; 4], disabled_label: &str) -> String {
                     (0x04, 0x01) => format!("{z}Spd +"),
                     (0x04, 0x02) => format!("{z}Spd −"),
                     (0x04, _) => format!("{z}Spd"),
+                    (0x05, 0x01) => format!("{z}LED Dir →"),
+                    (0x05, 0x02) => format!("{z}LED Dir ←"),
+                    (0x05, _) => format!("{z}LED Dir"),
+                    (0x06, 128) => format!("{z}LED Rec"),
+                    (0x06, _) => format!("{z}LED Custom"),
                     _ => format!("LED {:02X}", entry[1]),
                 }
             }
         }
-        // Akko/RongYuan uses tag 0x0E for the firmware-owned keyboard
-        // controls exposed on the Fn layer. These entries are valid bindings,
-        // but older GearApp builds fell through to the generic `0x0E` text.
-        // Keep the raw selector visible when a newer firmware adds a control.
-        // The 0x0E sub-selector is firmware/model-specific, so do not invent a
-        // name for an unknown byte combination.
-        0x0E if entry[1..].iter().all(|byte| *byte == 0) => "Keyboard Fn".into(),
-        0x0E => format!(
-            "Keyboard Fn {:02X}{:02X}{:02X}",
-            entry[1], entry[2], entry[3]
-        ),
+        // Akko / MonsGeek RongYuan uses tag 0x0E for wireless/USB connection shortcuts.
+        0x0E => keyboard_fn_label(entry),
         9 => match entry[1] {
             1 => format!("Macro {} (Tgl)", entry[2] + 1),
             2 => format!("Macro {} (Hold)", entry[2] + 1),
             _ => format!("Macro {}", entry[2] + 1),
         },
+        18 => match (entry[1], entry[2], entry[3]) {
+            (0, 227, 44) => "Siri".into(),
+            (0, 0, 0) => "Open Web".into(),
+            _ => "Shortcut".into(),
+        },
+        19 => match (entry[1], entry[2], entry[3]) {
+            (0, 0, 0) => "Web Driver".into(),
+            _ => "Screen".into(),
+        },
+        20 => match entry[1] {
+            0 => "DPI Cycle".into(),
+            1 => "DPI +".into(),
+            2 => "DPI −".into(),
+            3 => "DPI Shift".into(),
+            _ => "DPI".into(),
+        },
+        21 => "Gamepad".into(),
+        22 => match entry[1] {
+            1 => "Snap".into(),
+            _ => "Recoil".into(),
+        },
+        23 => "MDS".into(),
+        24 => "Mod-Tap".into(),
         _ => format!("0x{:02X}", entry[0]),
     }
 }
@@ -403,6 +505,7 @@ mod tests {
         assert_eq!(keymap_entry_label([11, 0, 0, 0x04], "Off"), "Reset");
         assert_eq!(keymap_entry_label([11, 0, 0, 0x05], "Off"), "BT 1");
         assert_eq!(keymap_entry_label([11, 0, 0, 0x08], "Off"), "2.4G");
+        assert_eq!(keymap_entry_label([11, 0, 0, 0x0A], "Off"), "Fn 0A");
         assert_eq!(keymap_entry_label([11, 0, 0, 0x26], "Off"), "LED On/Off");
         assert_eq!(keymap_entry_label([11, 0, 0, 0x2E], "Off"), "LED Status");
         assert_eq!(keymap_entry_label([11, 0, 0, 0x20], "Off"), "Win Mode");
@@ -417,18 +520,84 @@ mod tests {
         assert!(is_builtin_fn_entry([12, 0xFF, 0, 0]));
         assert_eq!(keymap_entry_label([12, 0xFF, 0, 0], "Off"), "Reset");
         assert_eq!(keymap_entry_label([12, 0x00, 0, 0], "Off"), "LED Mode");
-        assert_eq!(keymap_entry_label([12, 0x02, 0, 1], "Off"), "Strip LED Color");
+        assert_eq!(
+            keymap_entry_label([12, 0x02, 0, 1], "Off"),
+            "Strip LED Color"
+        );
         assert_eq!(keymap_entry_label([12, 0x03, 0x01, 0], "Off"), "LED +");
-        assert_eq!(keymap_entry_label([12, 0x03, 0x02, 1], "Off"), "Strip LED −");
-        assert_eq!(keymap_entry_label([12, 0x03, 0x00, 2], "Off"), "Side LED Bri");
+        assert_eq!(
+            keymap_entry_label([12, 0x03, 0x02, 1], "Off"),
+            "Strip LED −"
+        );
+        assert_eq!(
+            keymap_entry_label([12, 0x03, 0x00, 2], "Off"),
+            "Side LED Bri"
+        );
         assert_eq!(keymap_entry_label([12, 0x04, 0x01, 0], "Off"), "Spd +");
         assert_eq!(keymap_entry_label([12, 0x04, 0x02, 2], "Off"), "Side Spd −");
         assert_eq!(keymap_entry_label([12, 0x04, 0x00, 1], "Off"), "Strip Spd");
         assert_eq!(keymap_entry_label([12, 0x09, 0x00, 0], "Off"), "LED 09");
-        assert_eq!(keymap_entry_label([0x0E, 0, 0, 0], "Off"), "Keyboard Fn");
+        assert_eq!(keymap_entry_label([0x0E, 0, 0, 0], "Off"), "Bluetooth 1");
+        assert_eq!(keymap_entry_label([0x0E, 0, 1, 0], "Off"), "Bluetooth 2");
+        assert_eq!(keymap_entry_label([0x0E, 0, 2, 0], "Off"), "Bluetooth 3");
+        assert_eq!(keymap_entry_label([0x0E, 0, 5, 0], "Off"), "2.4G");
+        assert_eq!(keymap_entry_label([0x0E, 0, 6, 0], "Off"), "USB");
         assert_eq!(
-            keymap_entry_label([0x0E, 0x01, 0, 0], "Off"),
-            "Keyboard Fn 010000"
+            keymap_entry_label([0x0E, 1, 0, 0], "Off"),
+            "Keyboard Function 010000"
         );
+    }
+
+    #[test]
+    fn keymap_entry_label_decodes_akko_and_monsgeek_fn_actions() {
+        // Extended HID keys & modifier combos
+        assert_eq!(keymap_entry_label([0, 0, 104, 0], "Off"), "F13");
+        assert_eq!(keymap_entry_label([0, 0x01, 82, 0], "Off"), "Ctrl+↑");
+        assert_eq!(keymap_entry_label([0, 0x03, 41, 0], "Off"), "Ctrl+Shift+Esc");
+        assert_eq!(keymap_entry_label([0, 0x0A, 114, 0], "Off"), "Shift+Win+F23");
+        assert_eq!(keymap_entry_label([0, 0, 4, 5], "Off"), "A+B");
+
+        // System / Mac consumer / Mic / App / Profile
+        assert_eq!(keymap_entry_label([2, 0, 155, 0], "Off"), "DND");
+        assert_eq!(keymap_entry_label([3, 0, 207, 0], "Off"), "Dictation");
+        assert_eq!(keymap_entry_label([3, 0, 159, 2], "Off"), "Mission Ctrl");
+        assert_eq!(keymap_entry_label([3, 0, 160, 2], "Off"), "Launchpad");
+        assert!(is_builtin_fn_entry([6, 128, 0, 0]));
+        assert_eq!(keymap_entry_label([6, 128, 0, 0], "Off"), "Mic Mute");
+        assert_eq!(keymap_entry_label([6, 128, 0, 2], "Off"), "App 2");
+        assert!(is_builtin_fn_entry([8, 0, 4, 0]));
+        assert_eq!(keymap_entry_label([8, 0, 4, 0], "Off"), "Profile 1");
+        assert_eq!(keymap_entry_label([8, 0, 4, 4], "Off"), "Profile 5");
+        assert_eq!(keymap_entry_label([8, 0, 3, 0], "Off"), "Profile Cycle");
+        assert_eq!(keymap_entry_label([10, 1, 1, 0], "Off"), "RFn");
+
+        // Akko 0x0A / 0x0B system & OLED entries
+        assert!(is_builtin_fn_entry([11, 0x0A, 10, 0]));
+        assert_eq!(keymap_entry_label([11, 0x0A, 0, 1], "Off"), "System Key");
+        assert_eq!(keymap_entry_label([11, 0x0A, 5, 3], "Off"), "OS Switch");
+        assert_eq!(keymap_entry_label([11, 0x0A, 10, 0], "Off"), "WASD↔Arrows");
+        assert_eq!(keymap_entry_label([11, 0x0A, 11, 0], "Off"), "Fn Layer");
+        assert_eq!(keymap_entry_label([11, 0x0A, 13, 0], "Off"), "Fn Lock");
+        assert_eq!(keymap_entry_label([11, 0x0A, 14, 0], "Off"), "Vol↔Bri");
+        assert_eq!(keymap_entry_label([11, 0x0A, 23, 0], "Off"), "Fn Mode");
+        assert_eq!(keymap_entry_label([11, 0x0A, 24, 0], "Off"), "Preset 1");
+        assert_eq!(keymap_entry_label([11, 0x0B, 0, 0], "Off"), "Fire");
+        assert_eq!(keymap_entry_label([11, 0x0B, 10, 1], "Off"), "OLED Font");
+
+        // Extended LED direction / custom / BT 4-5 / Wireless Pair / Siri / Web Driver / DPI
+        assert_eq!(keymap_entry_label([12, 0x05, 1, 0], "Off"), "LED Dir →");
+        assert_eq!(keymap_entry_label([12, 0x05, 2, 0], "Off"), "LED Dir ←");
+        assert_eq!(keymap_entry_label([12, 0x05, 0, 0], "Off"), "LED Dir");
+        assert_eq!(keymap_entry_label([12, 0x06, 128, 0], "Off"), "LED Rec");
+        assert_eq!(keymap_entry_label([12, 0x06, 1, 0], "Off"), "LED Custom");
+        assert_eq!(keymap_entry_label([0x0E, 0, 3, 0], "Off"), "Bluetooth 4");
+        assert_eq!(keymap_entry_label([0x0E, 0, 4, 0], "Off"), "Bluetooth 5");
+        assert_eq!(keymap_entry_label([0x0E, 3, 0, 0], "Off"), "Wireless Pair");
+        assert!(is_builtin_fn_entry([18, 0, 227, 44]));
+        assert_eq!(keymap_entry_label([18, 0, 227, 44], "Off"), "Siri");
+        assert_eq!(keymap_entry_label([18, 0, 0, 0], "Off"), "Open Web");
+        assert_eq!(keymap_entry_label([19, 0, 0, 0], "Off"), "Web Driver");
+        assert_eq!(keymap_entry_label([20, 1, 0, 0], "Off"), "DPI +");
+        assert_eq!(keymap_entry_label([24, 0, 225, 4], "Off"), "Mod-Tap");
     }
 }

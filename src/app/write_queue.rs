@@ -513,7 +513,7 @@ pub fn apply_command_to_devices(devices: &mut [DeviceState], cmd: &DeviceCommand
             if let Some(d) = devices.iter_mut().find(|d| &d.id == device_id)
                 && let Some(kb) = &mut d.keyboard
             {
-                if kb.layout.has_knob() || kb.aula_knob_mode.is_some() {
+                if kb.aula_knob_mode.is_some() {
                     kb.aula_knob_mode = Some((*knob_mode).min(1));
                 }
                 if kb.aula_side_bar_mode.is_some() {
@@ -953,7 +953,7 @@ pub fn command_matches_devices(devices: &[DeviceState], cmd: &DeviceCommand) -> 
             .find(|d| &d.id == device_id)
             .and_then(|d| d.keyboard.as_ref())
             .is_some_and(|kb| {
-                let knob_ok = if kb.layout.has_knob() || kb.aula_knob_mode.is_some() {
+                let knob_ok = if kb.aula_knob_mode.is_some() {
                     kb.aula_knob_mode == Some((*knob_mode).min(1))
                 } else {
                     true

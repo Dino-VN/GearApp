@@ -385,7 +385,8 @@ impl DeviceDriver for RoyalKludgeKeyboardDriver {
     fn apply_command(&mut self, cmd: DeviceCommand) -> Result<CommandOutcome, String> {
         match cmd {
             DeviceCommand::KbSetRgb { rgb, .. } => {
-                self.set_rgb(rgb).map_err(|e| format!("RGB update failed: {e}"))?;
+                self.set_rgb(rgb)
+                    .map_err(|e| format!("RGB update failed: {e}"))?;
                 Ok(CommandOutcome::dirty())
             }
             DeviceCommand::KbSetPerKeyRgb { colors, .. } => {

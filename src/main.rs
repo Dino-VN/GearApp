@@ -17,12 +17,12 @@ mod tray;
 mod ui;
 mod updater;
 
+#[cfg(target_os = "macos")]
+use app::request_macos_notification_permission;
 use app::{
     CloseWindow, CoreGlobal, ExitFullScreen, GearCore, MinimizeWindow, OpenSettings, Quit,
     ToggleFullScreen, open_or_focus_main_window,
 };
-#[cfg(target_os = "macos")]
-use app::request_macos_notification_permission;
 use gpui::{App, KeyBinding, Menu, MenuItem, QuitMode, prelude::*};
 use gpui_platform::application;
 use ui::keyboard::layout::format_mm;

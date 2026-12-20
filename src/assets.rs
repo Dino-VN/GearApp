@@ -11,7 +11,9 @@ impl AssetSource for EmbeddedAssets {
         let data: Option<&'static [u8]> = match path {
             "icons/gear.svg" => Some(include_bytes!("../assets/icons/ui/gear.svg")),
             "icons/chevron-left.svg" => Some(include_bytes!("../assets/icons/ui/chevron-left.svg")),
-            "icons/chevron-right.svg" => Some(include_bytes!("../assets/icons/ui/chevron-right.svg")),
+            "icons/chevron-right.svg" => {
+                Some(include_bytes!("../assets/icons/ui/chevron-right.svg"))
+            }
             "icons/radio.svg" => Some(ICON_RADIO.as_bytes()),
             "icons/studio-usb.svg" => Some(ICON_STUDIO_USB.as_bytes()),
             "icons/wireless.svg" => Some(include_bytes!("../assets/icons/ui/wireless.svg")),

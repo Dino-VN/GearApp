@@ -83,11 +83,7 @@ impl GearAppView {
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(self.modal_head(
-                    format!("{} · {}", st.source_label, st.step_label),
-                    p,
-                    cx,
-                ))
+                .child(self.modal_head(format!("{} · {}", st.source_label, st.step_label), p, cx))
                 .child(
                     div()
                         .w_full()

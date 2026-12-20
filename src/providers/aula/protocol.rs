@@ -308,13 +308,7 @@ pub fn chunk_dongle_payload(cmd: u8, sub: u8, data: &[u8]) -> Vec<[u8; DONGLE_PA
     let total = data.len().div_ceil(DONGLE_MAX_CHUNK);
     let mut out = Vec::with_capacity(total);
     for (idx, chunk) in data.chunks(DONGLE_MAX_CHUNK).enumerate() {
-        out.push(build_dongle_packet(
-            cmd,
-            total as u8,
-            idx as u8,
-            sub,
-            chunk,
-        ));
+        out.push(build_dongle_packet(cmd, total as u8, idx as u8, sub, chunk));
     }
     out
 }
@@ -396,7 +390,10 @@ fn led_effect_slot_offset_in_block(block: &[u8; LED_BLOCK_LEN], hw_effect: u8) -
 ///
 /// Always appends all 14 bytes `pkt[5..19]` for every packet in index order (`0..total`) so
 /// chunks containing trailing zeros never shift subsequent offsets (crucial for Layer 1 Fn reads).
-pub fn reassemble_dongle_chunks(slots: &[Option<[u8; DONGLE_MAX_CHUNK]>], total: usize) -> Option<Vec<u8>> {
+pub fn reassemble_dongle_chunks(
+    slots: &[Option<[u8; DONGLE_MAX_CHUNK]>],
+    total: usize,
+) -> Option<Vec<u8>> {
     if total == 0 || slots.len() < total || !slots[..total].iter().all(Option::is_some) {
         return None;
     }
@@ -504,9 +501,12 @@ pub fn apply_led_block_to_state_for(
         kb.rgb.mode = 0;
         kb.rgb.brightness = 0;
     } else {
-        let hw = raw_mode.clamp(1, 18);
+        let clamped = raw_mode.clamp(1, 18);
+        let hw = normalize_bytech_rgb_mode(clamped);
         kb.rgb.mode = hw;
-        if let Some(off) = led_effect_slot_offset_in_block(block, hw) {
+        if let Some(off) = led_effect_slot_offset_in_block(block, hw)
+            .or_else(|| led_effect_slot_offset_in_block(block, clamped))
+        {
             let raw_b = block[off];
             if model.max_brightness() < 9 && raw_b > model.max_brightness() {
                 kb.max_brightness = 9;
@@ -563,6 +563,33 @@ pub fn decode_led_block_into_state(
     apply_led_block_to_state_for(model, block, rgb_tab, kb);
 }
 
+/// True when `mode` is one of the 14 built-in dynamic/static RGB modes supported by
+/// AULA `BytechMechanical` firmware (`hub.aulacn.com` `VDj0r1Lm.js` `effectMode()`):
+/// `1, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 15, 16, 17`.
+///
+/// Modes `6` (Wave/Rainbow Wheel), `9` (Shadow Disappear), `14` (Retinue Scanning),
+/// and `18` (Rotating Storm) are NOT present in any AULA `BytechMechanical` firmware.
+pub const fn is_supported_bytech_rgb_mode(mode: u8) -> bool {
+    matches!(
+        mode,
+        1 | 2 | 3 | 4 | 5 | 7 | 8 | 10 | 11 | 12 | 13 | 15 | 16 | 17
+    )
+}
+
+/// Map an unsupported AULA `BytechMechanical` built-in mode ID onto its closest supported
+/// firmware mode (`6 -> 11`, `9 -> 12`, `14 -> 13`, `18 -> 15`).
+pub const fn normalize_bytech_rgb_mode(mode: u8) -> u8 {
+    match mode {
+        0 => 0,
+        6 => 11,  // Wave -> Neon Stream
+        9 => 12,  // Shadow Disappear -> Reaction
+        14 => 13, // Retinue Scanning -> Sine Wave
+        18 => 15, // Rotating Storm -> Rotating Windmill
+        m if is_supported_bytech_rgb_mode(m) => m,
+        _ => 11,
+    }
+}
+
 /// Apply `KeyboardRgbState` into a 128B LED block in-place for `model` (preserving unknown bytes).
 pub fn encode_rgb_into_led_block_for(
     model: AulaModel,
@@ -593,7 +620,7 @@ pub fn encode_rgb_into_led_block_for(
             }
         }
     } else {
-        let hw = rgb.mode.clamp(1, 18);
+        let hw = normalize_bytech_rgb_mode(rgb.mode.clamp(1, 18));
         block[OFF_SELF_DEFINE] = 0;
         block[OFF_ACTIVE_MODE] = hw;
         if let Some(off) = led_effect_slot_offset_in_block(block, hw) {
@@ -919,7 +946,10 @@ mod tests {
             Some(AulaModel::F68)
         );
         assert!(is_aula_f68_vid_pid(AULA_WIRED_VID, AULA_F68_WIRED_PID));
-        assert!(is_aula_f68_vid_pid(AULA_F68_DONGLE_VID, AULA_F68_DONGLE_PID));
+        assert!(is_aula_f68_vid_pid(
+            AULA_F68_DONGLE_VID,
+            AULA_F68_DONGLE_PID
+        ));
         assert!(!is_aula_f68_vid_pid(AULA_WIRED_VID, AULA_WIRED_PID));
         assert!(!is_aula_f68_vid_pid(AULA_DONGLE_VID, AULA_DONGLE_PID));
 
@@ -1211,14 +1241,14 @@ mod tests {
         assert_eq!(block[OFF_KNOB_MODE], 1);
         assert_eq!(block[OFF_SIDE_BAR], 3);
 
-        // Built-in RGB effect 6 (Rainbow Wheel), custom color via RgbTab
+        // Built-in RGB effect 11 (Neon Stream), custom color via RgbTab
         let mut rgb_tab = default_rgb_tab(true);
-        set_rgb_tab_slot0(&mut rgb_tab, 6, (0x12, 0x34, 0x56), true);
+        set_rgb_tab_slot0(&mut rgb_tab, 11, (0x12, 0x34, 0x56), true);
         assert_eq!(rgb_tab[506], 0x5A);
         assert_eq!(rgb_tab[507], 0xA5);
 
         let rgb_in = KeyboardRgbState {
-            mode: 6,
+            mode: 11,
             brightness: 8,
             speed: 4,
             color: (0x12, 0x34, 0x56),
@@ -1226,17 +1256,17 @@ mod tests {
             option: 0,
         };
         encode_rgb_into_led_block(&mut block, rgb_in);
-        let slot6 = led_effect_slot_offset(6).unwrap();
-        assert_eq!(slot6, 68); // 58 + 2*(6-1)
+        let slot11 = led_effect_slot_offset(11).unwrap();
+        assert_eq!(slot11, 78); // 58 + 2*(11-1)
         assert_eq!(block[OFF_SELF_DEFINE], 0);
-        assert_eq!(block[OFF_ACTIVE_MODE], 6);
-        assert_eq!(block[slot6], 8);
-        assert_eq!(block[slot6 + 1], 4 << 4);
+        assert_eq!(block[OFF_ACTIVE_MODE], 11);
+        assert_eq!(block[slot11], 8);
+        assert_eq!(block[slot11 + 1], 4 << 4);
 
         // Decode back into KeyboardState
         let mut kb = default_aula_f75_state(false);
         apply_led_block_to_state(&block, &rgb_tab, &mut kb);
-        assert_eq!(kb.rgb.mode, 6);
+        assert_eq!(kb.rgb.mode, 11);
         assert_eq!(kb.rgb.brightness, 8);
         assert_eq!(kb.rgb.speed, 4);
         assert!(!kb.rgb.dazzle);
@@ -1338,8 +1368,14 @@ mod tests {
 
         // 0x01: Mouse buttons — BOTH [01, btn, 01, 00] AND [01, btn, 00, 01]
         for btn in 1..=5u8 {
-            assert_eq!(decode_aula_keymap_entry([0x01, btn, 0x01, 0x00]), [1, btn, 0, 0]);
-            assert_eq!(decode_aula_keymap_entry([0x01, btn, 0x00, 0x01]), [1, btn, 0, 0]);
+            assert_eq!(
+                decode_aula_keymap_entry([0x01, btn, 0x01, 0x00]),
+                [1, btn, 0, 0]
+            );
+            assert_eq!(
+                decode_aula_keymap_entry([0x01, btn, 0x00, 0x01]),
+                [1, btn, 0, 0]
+            );
             assert_eq!(
                 encode_aula_keymap_entry([1, btn, 0, 0]),
                 [0x01, btn, 0x01, 0x00]
@@ -1391,10 +1427,22 @@ mod tests {
         }
 
         // 0x0D: Fn & Fn2 layer shift
-        assert_eq!(encode_aula_keymap_entry([10, 1, 0, 0]), [0x0D, 0x00, 0x00, 0x00]);
-        assert_eq!(decode_aula_keymap_entry([0x0D, 0x00, 0x00, 0x00]), [10, 1, 0, 0]);
-        assert_eq!(encode_aula_keymap_entry([10, 2, 0, 0]), [0x0D, 0x01, 0x00, 0x00]);
-        assert_eq!(decode_aula_keymap_entry([0x0D, 0x01, 0x00, 0x00]), [10, 2, 0, 0]);
+        assert_eq!(
+            encode_aula_keymap_entry([10, 1, 0, 0]),
+            [0x0D, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(
+            decode_aula_keymap_entry([0x0D, 0x00, 0x00, 0x00]),
+            [10, 1, 0, 0]
+        );
+        assert_eq!(
+            encode_aula_keymap_entry([10, 2, 0, 0]),
+            [0x0D, 0x01, 0x00, 0x00]
+        );
+        assert_eq!(
+            decode_aula_keymap_entry([0x0D, 0x01, 0x00, 0x00]),
+            [10, 2, 0, 0]
+        );
 
         // Knob slot 84 Mute binding still encodes F75 factory dual-mode knob code 07 00 00 1D
         let w_knob_default =
@@ -1453,5 +1501,46 @@ mod tests {
         assert_eq!(parse_dongle_event(&pkt), Some(DongleEvent::Link(false)));
         pkt[6] = 1;
         assert_eq!(parse_dongle_event(&pkt), Some(DongleEvent::Link(true)));
+    }
+
+    #[test]
+    fn bytech_rgb_mode_support_matches_hub_aulacn_catalog() {
+        for m in [1u8, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 15, 16, 17] {
+            assert!(is_supported_bytech_rgb_mode(m), "mode {m} should be supported");
+            assert_eq!(normalize_bytech_rgb_mode(m), m);
+        }
+        // Modes 6 (Wave), 9 (Shadow Disappear), 14 (Retinue Scanning), 18 (Rotating Storm)
+        // are absent from hub.aulacn.com VDj0r1Lm.js effectMode() for all BytechMechanical boards.
+        for unsupported in [6u8, 9, 14, 18] {
+            assert!(
+                !is_supported_bytech_rgb_mode(unsupported),
+                "mode {unsupported} must be flagged unsupported"
+            );
+            let normalized = normalize_bytech_rgb_mode(unsupported);
+            assert!(is_supported_bytech_rgb_mode(normalized));
+
+            // Protocol encoder normalizes unsupported modes before writing to block.
+            let mut block = [0u8; LED_BLOCK_LEN];
+            encode_rgb_into_led_block(
+                &mut block,
+                KeyboardRgbState {
+                    mode: unsupported,
+                    brightness: 6,
+                    speed: 2,
+                    color: (0xFF, 0xFF, 0xFF),
+                    dazzle: true,
+                    option: 0,
+                },
+            );
+            assert_eq!(block[OFF_ACTIVE_MODE], normalized);
+
+            // Protocol decoder also normalizes raw unsupported modes from hardware/saved blocks.
+            let mut raw_block = [0u8; LED_BLOCK_LEN];
+            raw_block[OFF_ACTIVE_MODE] = unsupported;
+            let mut kb = default_aula_f75_state(false);
+            apply_led_block_to_state(&raw_block, &[], &mut kb);
+            assert_eq!(kb.rgb.mode, normalized);
+        }
+        assert_eq!(normalize_bytech_rgb_mode(0), 0);
     }
 }

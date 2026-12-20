@@ -24,23 +24,27 @@ use super::catalog::{
     lookup_model_by_device_id,
 };
 use super::protocol::{
-    CMD_CALIBRATE_MIN, CMD_GET_DEVICE_ID, CMD_GET_FEATURE_LIST, CMD_GET_FN, CMD_GET_LEDPARAM,
-    CMD_GET_MACRO, CMD_GET_MULTI_MAGNETISM, CMD_GET_RF_VER, CMD_GET_SLEDPARAM, CMD_RY_GET_BATTERY,
+    CMD_CALIBRATE_MIN, CMD_GET_DEVICE_ID, CMD_GET_FEATURE_LIST, CMD_GET_LEDPARAM, CMD_GET_MACRO,
+    CMD_GET_MULTI_MAGNETISM, CMD_GET_RF_VER, CMD_GET_SLEDPARAM, CMD_RY_GET_BATTERY,
     CMD_RY_GET_KEYMAP, CMD_RY_GET_OPTIONS, CMD_RY_GET_POLLING, CMD_RY_GET_PROFILE,
-    CMD_RY_GET_SLEEPTIME, CMD_RY_SET_FN, CMD_RY_SET_KEYMAP, CMD_RY_SET_MACRO, CMD_RY_SET_OPTIONS,
-    CMD_RY_SET_POLLING, CMD_RY_SET_PROFILE, CMD_RY_SET_RESET, CMD_SET_MULTI_MAGNETISM,
-    CMD_SET_SLEDPARAM, CMD_YC_GET_KEYMAP, CMD_YC_GET_MAG_MODE, CMD_YC_GET_OPTIONS,
-    CMD_YC_GET_POLLING, CMD_YC_GET_PROFILE, CMD_YC_GET_SLEEPTIME, CMD_YC_GET_USB_VER_8K,
-    CMD_YC_SET_FN_SIMPLE, CMD_YC_SET_MACRO, CMD_YC_SET_MAG_MODE, CMD_YC_SET_OPTIONS,
-    CMD_YC_SET_POLLING, CMD_YC_SET_PROFILE, CMD_YC_SET_RESET, CMD_YC_SET_SINGLE_KEY, ChecksumMode,
-    MAG_ACTUATION, MAG_BOTTOM_DZ, MAG_DKS_TRAVEL, MAG_DKS_TRIGGERS_GET, MAG_DKS_TRIGGERS_SET,
-    MAG_MODE_AND_RT, MAG_MT_TIME, MAG_RELEASE, MAG_RT_PRESS, MAG_RT_RELEASE, MAG_SOCD_PARTNER,
-    MAG_TOP_DZ, PAYLOAD_LEN, VENDOR_USAGE, VENDOR_USAGE_PAGE, apply_yc3121_preset_to_keys,
-    decode_macro_buffer, decode_magnetism_travel_report, decode_polling_rate,
-    decode_rgb_get_response, decode_sleep_time_response, encode_macro_buffer, encode_polling_rate,
-    encode_rgb_set_packet, encode_rgb_set_packet_cmd, encode_sleep_time_packet, format_fw_u16,
-    is_magnetism_echo, magnetism_report_payload, ry5088_raw_to_um10, um10_to_ry5088_raw,
-    um10_to_yc3121_dz_raw, um10_to_yc3121_raw, yc3121_dz_raw_to_um10, yc3121_legacy_deadzone_raw,
+    CMD_RY_GET_SLEEPTIME, CMD_RY_SET_KEYMAP, CMD_RY_SET_MACRO, CMD_RY_SET_POLLING,
+    CMD_RY_SET_PROFILE, CMD_RY_SET_RESET, CMD_SET_MULTI_MAGNETISM, CMD_SET_SLEDPARAM,
+    CMD_YC_GET_KEYMAP, CMD_YC_GET_MAG_MODE, CMD_YC_GET_OPTIONS, CMD_YC_GET_POLLING,
+    CMD_YC_GET_PROFILE, CMD_YC_GET_SLEEPTIME, CMD_YC_GET_USB_VER_8K, CMD_YC_SET_MACRO,
+    CMD_YC_SET_MAG_MODE, CMD_YC_SET_POLLING, CMD_YC_SET_PROFILE, CMD_YC_SET_RESET,
+    CMD_YC_SET_SINGLE_KEY, ChecksumMode, MAG_ACTUATION, MAG_BOTTOM_DZ, MAG_DKS_TRAVEL,
+    MAG_DKS_TRIGGERS_GET, MAG_DKS_TRIGGERS_SET, MAG_MODE_AND_RT, MAG_MT_TIME, MAG_RELEASE,
+    MAG_RT_PRESS, MAG_RT_RELEASE, MAG_SOCD_PARTNER, MAG_TOP_DZ, PAYLOAD_LEN, VENDOR_USAGE,
+    VENDOR_USAGE_PAGE, apply_yc3121_preset_to_keys, decode_akko_fn_matrix,
+    decode_akko_keymap_entry, decode_macro_buffer, decode_magnetism_travel_report,
+    decode_polling_rate, decode_rgb_get_response, decode_ry5088_options_response,
+    decode_sleep_time_response, decode_yc3121_options_response, encode_akko_keymap_entry,
+    encode_fn_get_page_payload, encode_fn_set_single_payload, encode_macro_buffer,
+    encode_polling_rate, encode_rgb_set_packet, encode_rgb_set_packet_cmd,
+    encode_ry5088_options_payload, encode_sleep_time_packet, encode_yc3121_options_payload,
+    format_fw_u16, is_command_echo, is_magnetism_echo, magnetism_report_payload,
+    ry5088_option_sys_to_fn_sys, ry5088_raw_to_um10, um10_to_ry5088_raw, um10_to_yc3121_dz_raw,
+    um10_to_yc3121_raw, yc3121_dz_raw_to_um10, yc3121_legacy_deadzone_raw,
     yc3121_legacy_deadzone_um10, yc3121_legacy_raw, yc3121_legacy_um10,
     yc3121_precision_from_version, yc3121_raw_to_um10, yc3121_travel_at,
     yc3121_uses_legacy_magnetism,
@@ -69,6 +73,15 @@ pub struct RongYuanKeyboardDriver {
     has_wired_sibling: bool,
     /// True only on physical models that actually have an edge/side LED strip.
     has_side_led: bool,
+    /// Raw OS system code reported by RY5088 `0x89` (`0=win, 1=mac, 2=ios, 3=android`)
+    /// or YC3121 `0x86` (`0=win, 1=mac`).
+    os_system: u8,
+    /// Active Fn layer index (`0` = Fn1, `1` = Fn2) reported by firmware and preserved on writes.
+    fn_index: u8,
+    /// Preserved YC3121 upper option bits (`ledOff | sLedOff | keyboardMode | keyboardLock`).
+    yc_opt_extra_flags: u8,
+    /// Preserved YC3121 `powerSaveMode` byte (`r[4]`).
+    yc_power_save: u8,
 }
 
 impl Drop for RongYuanKeyboardDriver {
@@ -436,6 +449,7 @@ impl RongYuanKeyboardDriver {
         let son = son_profile.min(3);
         let proto = self.kb().proto;
         let profile = self.kb().profile_index;
+        let wire_entry = encode_akko_keymap_entry(entry);
         let mut payload = [0u8; PAYLOAD_LEN];
         match proto {
             KeyboardProtocol::Ry5088 => {
@@ -444,13 +458,13 @@ impl RongYuanKeyboardDriver {
                 payload[2] = idx as u8;
                 payload[5] = if commit { 1 } else { 0 };
                 payload[6] = son;
-                payload[8..12].copy_from_slice(&entry);
+                payload[8..12].copy_from_slice(&wire_entry);
             }
             _ => {
                 payload[0] = CMD_YC_SET_SINGLE_KEY;
                 payload[1] = profile.saturating_mul(4) + son;
                 payload[2] = idx as u8;
-                payload[8..12].copy_from_slice(&entry);
+                payload[8..12].copy_from_slice(&wire_entry);
             }
         }
         self.transport.send_cmd(&payload, ChecksumMode::Bit7)?;
@@ -491,21 +505,31 @@ impl RongYuanKeyboardDriver {
         Ok(())
     }
 
+    fn query_matrix_page_with_retry(&mut self, req: &[u8]) -> Result<[u8; PAYLOAD_LEN], String> {
+        for attempt in 0..2 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(25));
+            }
+            match self.transport.query_cmd(req, ChecksumMode::Bit7) {
+                Ok(r) if !is_command_echo(req, ChecksumMode::Bit7, &r) => return Ok(r),
+                Ok(_) if attempt == 0 => continue,
+                Ok(_) => return Err("Keyboard echoed matrix read request".into()),
+                Err(_) if attempt == 0 => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err("Matrix read failed".into())
+    }
+
     fn refresh_fn_keymap(&mut self) -> Result<(), String> {
         let proto = self.kb().proto;
-        let sys: u8 = if self.kb().mac_mode { 1 } else { 0 };
+        let fn_sys = ry5088_option_sys_to_fn_sys(self.os_system);
+        let fn_index = self.fn_index;
         let mut fn_raw = Vec::with_capacity(512);
         let mut ok = true;
         for page in 0u8..8 {
-            let res = match proto {
-                KeyboardProtocol::Ry5088 => self
-                    .transport
-                    .query_cmd(&[CMD_GET_FN, sys, 0, 0xFF, page], ChecksumMode::Bit7),
-                _ => self
-                    .transport
-                    .query_cmd(&[CMD_GET_FN, 0, page], ChecksumMode::Bit7),
-            };
-            match res {
+            let req = encode_fn_get_page_payload(proto, fn_sys, fn_index, page);
+            match self.query_matrix_page_with_retry(&req) {
                 Ok(r) => fn_raw.extend_from_slice(&r),
                 Err(_) => {
                     ok = false;
@@ -513,9 +537,13 @@ impl RongYuanKeyboardDriver {
                 }
             }
         }
-        if ok && fn_raw.len() >= 512 && fn_raw.iter().any(|&b| b != 0) {
+        if ok && fn_raw.len() >= 512 {
+            let default_base: Vec<[u8; 4]> = (0..128u8)
+                .map(|slot| default_slot_entry(self.kb(), slot))
+                .collect();
+            let decoded = decode_akko_fn_matrix(&fn_raw, &default_base);
             let kb = self.kb_mut();
-            kb.fn_keymap[..128].copy_from_slice(&fn_raw.as_chunks::<4>().0[..128]);
+            kb.fn_keymap[..128].copy_from_slice(&decoded[..128]);
         }
         Ok(())
     }
@@ -576,17 +604,11 @@ impl RongYuanKeyboardDriver {
         let mut keymap_raw = Vec::with_capacity(512);
         let mut km_ok = true;
         for page in 0u8..8 {
-            let res = match proto {
-                KeyboardProtocol::Ry5088 => self.transport.query_cmd(
-                    &[CMD_RY_GET_KEYMAP, profile, 0xFF, page, 0],
-                    ChecksumMode::Bit7,
-                ),
-                _ => self.transport.query_cmd(
-                    &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4), page],
-                    ChecksumMode::Bit7,
-                ),
+            let req: Vec<u8> = match proto {
+                KeyboardProtocol::Ry5088 => vec![CMD_RY_GET_KEYMAP, profile, 0xFF, page, 0],
+                _ => vec![CMD_YC_GET_KEYMAP, profile.saturating_mul(4), page],
             };
-            match res {
+            match self.query_matrix_page_with_retry(&req) {
                 Ok(r) => keymap_raw.extend_from_slice(&r),
                 Err(_) => {
                     km_ok = false;
@@ -600,12 +622,12 @@ impl RongYuanKeyboardDriver {
                 let kb = self.kb_mut();
                 for i in 0..128 {
                     let off = i * 4;
-                    let entry = [
+                    let entry = decode_akko_keymap_entry([
                         keymap_raw[off],
                         keymap_raw[off + 1],
                         keymap_raw[off + 2],
                         keymap_raw[off + 3],
-                    ];
+                    ]);
                     kb.keymap[i] = entry;
                     kb.sub_keymaps[0][i] = entry;
                 }
@@ -618,17 +640,11 @@ impl RongYuanKeyboardDriver {
             let mut sub_raw = Vec::with_capacity(512);
             let mut sub_ok = true;
             for page in 0u8..8 {
-                let res = match proto {
-                    KeyboardProtocol::Ry5088 => self.transport.query_cmd(
-                        &[CMD_RY_GET_KEYMAP, profile, 0xFF, page, son],
-                        ChecksumMode::Bit7,
-                    ),
-                    _ => self.transport.query_cmd(
-                        &[CMD_YC_GET_KEYMAP, profile.saturating_mul(4) + son, page],
-                        ChecksumMode::Bit7,
-                    ),
+                let req: Vec<u8> = match proto {
+                    KeyboardProtocol::Ry5088 => vec![CMD_RY_GET_KEYMAP, profile, 0xFF, page, son],
+                    _ => vec![CMD_YC_GET_KEYMAP, profile.saturating_mul(4) + son, page],
                 };
-                match res {
+                match self.query_matrix_page_with_retry(&req) {
                     Ok(r) => sub_raw.extend_from_slice(&r),
                     Err(_) => {
                         sub_ok = false;
@@ -640,12 +656,12 @@ impl RongYuanKeyboardDriver {
                 let kb = self.kb_mut();
                 for i in 0..128 {
                     let off = i * 4;
-                    kb.sub_keymaps[son as usize][i] = [
+                    kb.sub_keymaps[son as usize][i] = decode_akko_keymap_entry([
                         sub_raw[off],
                         sub_raw[off + 1],
                         sub_raw[off + 2],
                         sub_raw[off + 3],
-                    ];
+                    ]);
                 }
             }
         }
@@ -830,9 +846,7 @@ impl RongYuanKeyboardDriver {
                                         ry5088_raw_to_um10(raw, scale)
                                     }
                                 }
-                                KeyboardProtocol::Yc3121
-                                    if yc3121_uses_legacy_magnetism(scale) =>
-                                {
+                                KeyboardProtocol::Yc3121 if yc3121_uses_legacy_magnetism(scale) => {
                                     dks_t
                                         .get(i)
                                         .map(|&raw| ((raw as u16 + 2) * 10).min(u16::MAX))
@@ -994,9 +1008,7 @@ impl RongYuanKeyboardDriver {
         // Wireless sleep timers (0x91 RY5088 / 0x92 YC3121)
         let sleep_cmd = match proto {
             KeyboardProtocol::Ry5088 => CMD_RY_GET_SLEEPTIME,
-            _ => {
-                CMD_YC_GET_SLEEPTIME
-            }
+            _ => CMD_YC_GET_SLEEPTIME,
         };
         if let Ok(r) = self.transport.query_cmd(&[sleep_cmd], ChecksumMode::Bit7)
             && let Some(sl) = decode_sleep_time_response(proto, &r)
@@ -1004,18 +1016,22 @@ impl RongYuanKeyboardDriver {
             self.kb_mut().sleep = sl;
         }
 
-        // Keyboard options
+        // Keyboard options (also yields active OS system & Fn layer index)
         match proto {
             KeyboardProtocol::Ry5088 => {
                 if let Ok(r) = self
                     .transport
                     .query_cmd(&[CMD_RY_GET_OPTIONS], ChecksumMode::Bit7)
+                    && r[0] == CMD_RY_GET_OPTIONS
+                    && let Some(opt) = decode_ry5088_options_response(&r)
                 {
+                    self.os_system = opt.os_system;
+                    self.fn_index = opt.fn_index;
                     let kb = self.kb_mut();
-                    kb.mac_mode = r[1] == 1;
-                    kb.anti_mistouch = r[3] != 0;
-                    kb.rt_stabilizer = r[4].min(5) * 25;
-                    kb.wasd_arrow_swap = r[5] == 1;
+                    kb.mac_mode = opt.mac_mode;
+                    kb.anti_mistouch = opt.anti_mistouch;
+                    kb.rt_stabilizer = opt.rt_stabilizer;
+                    kb.wasd_arrow_swap = opt.wasd_swap;
                 }
             }
             _ => {
@@ -1023,11 +1039,17 @@ impl RongYuanKeyboardDriver {
                 if let Ok(r) = self
                     .transport
                     .query_cmd(&[CMD_YC_GET_OPTIONS, p], ChecksumMode::Bit7)
+                    && r[0] == CMD_YC_GET_OPTIONS
+                    && let Some(opt) = decode_yc3121_options_response(&r)
                 {
+                    self.os_system = u8::from(opt.mac_mode);
+                    self.fn_index = opt.fn_index;
+                    self.yc_opt_extra_flags = opt.extra_flags;
+                    self.yc_power_save = opt.power_save;
                     let kb = self.kb_mut();
-                    kb.win_key_lock = (r[2] & 0x01) != 0;
-                    kb.mac_mode = (r[2] & 0x02) != 0;
-                    kb.wasd_arrow_swap = (r[2] & 0x08) != 0;
+                    kb.win_key_lock = opt.win_lock;
+                    kb.mac_mode = opt.mac_mode;
+                    kb.wasd_arrow_swap = opt.wasd_swap;
                 }
             }
         }
@@ -1081,7 +1103,25 @@ impl RongYuanKeyboardDriver {
         }
         self.kb_mut().profile_index = p;
         thread::sleep(Duration::from_millis(80));
+        if proto != KeyboardProtocol::Ry5088
+            && let Ok(r) = self
+                .transport
+                .query_cmd(&[CMD_YC_GET_OPTIONS, p * 4], ChecksumMode::Bit7)
+            && r[0] == CMD_YC_GET_OPTIONS
+            && let Some(opt) = decode_yc3121_options_response(&r)
+        {
+            self.os_system = u8::from(opt.mac_mode);
+            self.fn_index = opt.fn_index;
+            self.yc_opt_extra_flags = opt.extra_flags;
+            self.yc_power_save = opt.power_save;
+            let kb = self.kb_mut();
+            kb.win_key_lock = opt.win_lock;
+            kb.mac_mode = opt.mac_mode;
+            kb.wasd_arrow_swap = opt.wasd_swap;
+        }
         let _ = self.refresh_magnetism_and_keymap();
+        let _ = self.refresh_fn_keymap();
+        let _ = self.refresh_referenced_macros();
         Ok(CommandOutcome::dirty_with_notice(format!(
             "Switched to Profile {}",
             p + 1
@@ -1171,9 +1211,9 @@ impl RongYuanKeyboardDriver {
         }
         Ok(match status {
             ReadbackStatus::Verified => CommandOutcome::dirty(),
-            ReadbackStatus::Unavailable => CommandOutcome::dirty_with_notice(
-                "Actuation sent, keyboard readback unavailable",
-            ),
+            ReadbackStatus::Unavailable => {
+                CommandOutcome::dirty_with_notice("Actuation sent, keyboard readback unavailable")
+            }
         })
     }
 
@@ -1483,35 +1523,30 @@ impl RongYuanKeyboardDriver {
         rt_stabilizer: u8,
     ) -> Result<CommandOutcome, String> {
         let proto = self.kb().proto;
+        let prev_mac = self.kb().mac_mode;
         let stab = (rt_stabilizer / 25).min(5);
         match proto {
             KeyboardProtocol::Ry5088 => {
-                self.transport.send_cmd(
-                    &[
-                        CMD_RY_SET_OPTIONS,
-                        0,
-                        0, // fnIndex
-                        if anti_mistouch { 1 } else { 0 },
-                        stab,
-                        if wasd_swap { 1 } else { 0 },
-                    ],
-                    ChecksumMode::Bit7,
-                )?;
+                let pkt = encode_ry5088_options_payload(
+                    self.fn_index,
+                    anti_mistouch,
+                    stab * 25,
+                    wasd_swap,
+                );
+                self.transport.send_cmd(&pkt, ChecksumMode::Bit7)?;
             }
             _ => {
                 let p = self.kb().profile_index.saturating_mul(4);
-                let mut flags = 0u8;
-                if win_lock {
-                    flags |= 0x01;
-                }
-                if mac_mode {
-                    flags |= 0x04;
-                }
-                if wasd_swap {
-                    flags |= 0x08;
-                }
-                self.transport
-                    .send_cmd(&[CMD_YC_SET_OPTIONS, p, flags, 0, 0], ChecksumMode::Bit7)?;
+                let pkt = encode_yc3121_options_payload(
+                    p,
+                    win_lock,
+                    mac_mode,
+                    wasd_swap,
+                    self.yc_opt_extra_flags,
+                    self.fn_index,
+                    self.yc_power_save,
+                );
+                self.transport.send_cmd(&pkt, ChecksumMode::Bit7)?;
             }
         }
         let kb = self.kb_mut();
@@ -1520,6 +1555,11 @@ impl RongYuanKeyboardDriver {
         kb.wasd_arrow_swap = wasd_swap;
         kb.anti_mistouch = anti_mistouch;
         kb.rt_stabilizer = stab * 25;
+        if prev_mac != mac_mode {
+            self.os_system = u8::from(mac_mode);
+            let _ = self.refresh_fn_keymap();
+            let _ = self.refresh_referenced_macros();
+        }
         Ok(CommandOutcome::dirty())
     }
 
@@ -1556,24 +1596,15 @@ impl RongYuanKeyboardDriver {
     ) -> Result<CommandOutcome, String> {
         let idx = (matrix_index as usize).min(127);
         let proto = self.kb().proto;
-        let sys: u8 = if self.kb().mac_mode { 1 } else { 0 };
-        let mut payload = [0u8; PAYLOAD_LEN];
-        match proto {
-            KeyboardProtocol::Ry5088 => {
-                payload[0] = CMD_RY_SET_FN;
-                payload[1] = sys;
-                payload[2] = 0; // fn layer 0
-                payload[3] = idx as u8;
-                payload[8..12].copy_from_slice(&entry);
-            }
-            _ => {
-                payload[0] = CMD_YC_SET_FN_SIMPLE;
-                payload[1] = 0; // fn layer 0
-                payload[2] = idx as u8;
-                payload[8..12].copy_from_slice(&entry);
-            }
-        }
+        let fn_sys = ry5088_option_sys_to_fn_sys(self.os_system);
+        let wire_entry = encode_akko_keymap_entry(entry);
+        let payload =
+            encode_fn_set_single_payload(proto, fn_sys, self.fn_index, idx as u8, wire_entry);
         self.transport.send_cmd(&payload, ChecksumMode::Bit7)?;
+        if proto != KeyboardProtocol::Ry5088 {
+            // YC3121 `0x15` programs NOR flash like `0x13` single-key writes.
+            thread::sleep(Duration::from_millis(350));
+        }
         self.kb_mut().fn_keymap[idx] = entry;
         Ok(CommandOutcome::dirty())
     }
@@ -1802,9 +1833,7 @@ impl RongYuanKeyboardDriver {
         let proto = self.kb().proto;
         let cmd = match proto {
             KeyboardProtocol::Ry5088 => CMD_RY_SET_MACRO,
-            _ => {
-                CMD_YC_SET_MACRO
-            }
+            _ => CMD_YC_SET_MACRO,
         };
         let buf = encode_macro_buffer(&macro_data);
         let mut pages = 1usize;
@@ -1841,9 +1870,7 @@ impl RongYuanKeyboardDriver {
         let proto = self.kb().proto;
         let (cmd, wait_ms) = match proto {
             KeyboardProtocol::Ry5088 => (CMD_RY_SET_RESET, 2000),
-            _ => {
-                (CMD_YC_SET_RESET, 3000)
-            }
+            _ => (CMD_YC_SET_RESET, 3000),
         };
         self.transport.send_cmd(&[cmd], ChecksumMode::Bit7)?;
         thread::sleep(Duration::from_millis(wait_ms));
@@ -2263,8 +2290,7 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             (true, _) => ConnectionKind::Wireless1K,
         };
 
-        let mut kb =
-            default_keyboard_state(spec.layout, spec.proto, firmware_device_id, is_dongle);
+        let mut kb = default_keyboard_state(spec.layout, spec.proto, firmware_device_id, is_dongle);
         kb.max_travel_um10 = spec.max_travel_um10;
         kb.supported_polling_rates = match (spec.proto, max_hz) {
             (KeyboardProtocol::Ry5088, 8000) => vec![125, 250, 500, 1000, 2000, 4000, 8000],
@@ -2338,6 +2364,10 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
             rf_fw_u16: 0,
             has_wired_sibling,
             has_side_led: spec.has_side_led,
+            os_system: 0,
+            fn_index: 0,
+            yc_opt_extra_flags: 0,
+            yc_power_save: 0,
         };
         if online {
             let _ = driver.refresh_full_internal();
