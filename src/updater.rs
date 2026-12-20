@@ -138,18 +138,49 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
 }
 
 fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
+    build_http_agent_with_roots(timeout_secs, ureq::tls::RootCerts::WebPki)
+}
+
+fn build_http_agent_with_roots(
+    timeout_secs: u64,
+    roots: ureq::tls::RootCerts,
+) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
-        // Use ureq's bundled Mozilla roots instead of relying solely on the
-        // Windows certificate store. Older Windows images can report GitHub's
-        // valid chain as an untrusted root until their root store is updated.
         .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::WebPki)
+        .root_certs(roots)
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
         .build()
         .new_agent()
+}
+
+fn build_platform_http_agent(timeout_secs: u64) -> ureq::Agent {
+    // Keep a fallback for enterprise machines that install their own trusted
+    // root certificate into the Windows store.
+    build_http_agent_with_roots(timeout_secs, ureq::tls::RootCerts::PlatformVerifier)
+}
+
+fn check_request(
+    agent: &ureq::Agent,
+    url: &str,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    agent
+        .get(url)
+        .header("User-Agent", &format!("GearApp/{CURRENT_VERSION}"))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+}
+
+fn download_request(
+    agent: &ureq::Agent,
+    url: &str,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    agent
+        .get(url)
+        .header("User-Agent", &format!("GearApp/{CURRENT_VERSION}"))
+        .call()
 }
 
 fn is_github_asset_url(url: &str) -> bool {
@@ -224,18 +255,24 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let agent = build_http_agent(12);
 
-    let mut resp = match agent
-        .get(&url)
-        .header("User-Agent", &format!("GearApp/{CURRENT_VERSION}"))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-    {
+    let mut resp = match check_request(&agent, &url) {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(404)) => {
             // No GitHub release published yet — treat cleanly as up to date.
             return Ok(None);
         }
-        Err(e) => return Err(format!("Update check failed: {e}")),
+        Err(webpki_error) => {
+            let platform = build_platform_http_agent(12);
+            match check_request(&platform, &url) {
+                Ok(r) => r,
+                Err(ureq::Error::StatusCode(404)) => return Ok(None),
+                Err(platform_error) => {
+                    return Err(format!(
+                        "Update check failed: {webpki_error} (platform fallback: {platform_error})"
+                    ));
+                }
+            }
+        }
     };
 
     let release: GithubRelease = resp
@@ -312,11 +349,17 @@ pub fn download_and_install(
 
     let agent = build_http_agent(120);
 
-    let mut resp = agent
-        .get(download_url)
-        .header("User-Agent", &format!("GearApp/{CURRENT_VERSION}"))
-        .call()
-        .map_err(|e| format!("Download failed: {e}"))?;
+    let mut resp = match download_request(&agent, download_url) {
+        Ok(r) => r,
+        Err(webpki_error) => {
+            let platform = build_platform_http_agent(120);
+            download_request(&platform, download_url).map_err(|platform_error| {
+                format!(
+                    "Download failed: {webpki_error} (platform fallback: {platform_error})"
+                )
+            })?
+        }
+    };
 
     const MAX_UPDATE_BYTES: u64 = 128 * 1024 * 1024;
     if let Some(length) = resp
