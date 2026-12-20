@@ -1,81 +1,94 @@
 # GearApp
 
-A native cross-platform **Rust + GPUI** control center for **ATK / VXE / MAD R** gaming mice (macOS & Windows), inspired by Logitech G HUB and [ATK HUB](https://hub.atk.pro/).
+GearApp là ứng dụng macOS và Windows để theo dõi, cấu hình chuột và bàn phím gaming. Ứng dụng chạy cục bộ, không yêu cầu tài khoản và đọc, ghi thiết lập trực tiếp qua HID.
 
-## Features
+## Tính năng
 
-- **Real HID Mouse Detection & Control** (`hidapi` + ATK COMPX protocol):
-  - Auto-discovers connected ATK / VXE / MAD R mice & 1K/2K/4K/8K dongles (`VID 0x373B` / `0x3554`).
-  - Resolves exact mouse model & sensor (`PAW3955 Master`, `PAW3950 Ultra`, `PAW3950`, `PAW3395`, `PAW3395 SE`, `Core 26K`, etc.) via `GetMouseCIDMID` (166 models included).
-  - Live **Battery %**, **Voltage (V)**, **Charging status**, **Mouse / Receiver firmware versions**, and **Wireless sleep/wake** state.
-  - Real EEPROM read/write controls:
-    - **DPI Stages**: switch active stage & tune DPI (`±50`, `±200`, presets) per stage with sensor-accurate encoding.
-    - **Polling Rate**: `125 / 250 / 500 / 1000 / 2000 / 4000 / 8000 Hz`.
-    - **Onboard Profiles**: switch Profile 1–4 stored in mouse EEPROM.
-    - **Motion Tuning**: Motion Sync, Ripple Control, Angle Snapping.
-    - **Sensor & Power**: Lift-off Distance (LOD `0.7 / 1.0 / 2.0 mm`), Key Debounce (`0–12 ms`), Smart Sleep toggle & timeout.
-  - Real-time listener for physical mouse DPI / polling / profile button presses (`ReportMouseStatus` `0x0A`).
-- **Square-Tile Device Switcher**:
-  - Clean 2-column square device cards with live battery badge, active DPI stage accent color, and connection type.
-- **Background Tray Mode & Launch at Boot** (configurable in **Settings**):
-  - Runs in the **macOS Menu Bar** or **Windows System Tray** when the window is closed so battery/charging/DPI notifications stay active 24/7.
-  - Toggle **Launch at Boot** (macOS `LaunchAgents` / Windows `HKCU\...\Run`) and **Start minimized in tray on boot** (`--background`).
-- **Native OS Notifications (macOS & Windows)**:
-  - Automatic low-battery alerts at **20%**, **15%**, **10%**, and **1%**.
-  - Charging transitions (**Charging started**, **Fully charged 100%**, **Unplugged**).
-  - **DPI change notifications** (both in-app and via physical mouse DPI button).
-- **GitHub Releases Auto-Update & Installers**:
-  - Automatically checks `Dino-VN/GearApp` GitHub Releases and supports 1-click download, install & restart.
-  - Automated GitHub Actions builds macOS `.dmg` (Apple Silicon + Intel) and Windows Inno Setup `.exe` installers on every `v*` tag.
+- Tự nhận diện thiết bị khi cắm USB hoặc kết nối qua đầu thu 2.4 GHz.
+- Theo dõi pin, trạng thái sạc, kết nối và phiên bản firmware tùy thiết bị.
+- Tinh chỉnh DPI, polling rate, profile, LOD, debounce và cảm biến trên chuột.
+- Tùy chỉnh điểm kích hoạt, Rapid Trigger, phím tắt, keymap và RGB trên bàn phím Hall Effect và bàn phím cơ.
+- Chạy nền ở menu bar hoặc system tray, kèm thông báo pin yếu, trạng thái sạc và thay đổi DPI.
+- Cập nhật từ GitHub Releases khi có bản mới.
 
-## Run Locally
+## Thiết bị được hỗ trợ
 
-Install Rust 1.92+, then run:
+### Chuột
 
-```bash
-# macOS (recommended when repo is on an NTFS/external volume)
-sh run-local.sh
+#### ATK, VXE và MAD R
 
-# Windows / standard APFS
-cargo run
-```
+Hỗ trợ hơn 200 mã phần cứng thuộc các dòng ATK, VXE và MAD R, gồm:
 
-### CLI Options
+- ATK A9, A9 Mini, A9 Air, A9 Plus, A9 Ultimate và A9 Ultra Max
+- ATK F1, F1 V3, F1 Ultimate, F1 Extreme, F1 Ultra Max và F1 Leviatan
+- ATK X1, X1 Air, X1 SE, X1 Ultimate, X1 Extreme và X1 Ultra Max
+- ATK ZERO, ZERO EX, Ghost, PHANTOM, Duckbill, U2, Y9, Z1, Flux 9 và ARC 01
+- VXE R1, R1 S, R1 SE+, R1 Ultra, R1 Pro Max, R2 SE và V3
+- MAD R, MAD R+, MAD R MAJOR và MAD R MAJOR+
 
-```bash
-# Inspect connected ATK HID mice, battery, firmware, and DPI stages
-sh run-local.sh -- --probe
+Hỗ trợ kết nối có dây, 2.4 GHz và NearLink tùy model. Các bản khác revision, màu sắc hoặc kiểu kết nối có thể hiển thị thành biến thể riêng.
 
-# Start silently in the Menu Bar / System Tray
-sh run-local.sh -- --background
-```
+#### Logitech
 
-## Release & Auto-Update
+- Logitech G502 X
+- Logitech G502 X Lightspeed
+- Logitech G502 X Plus
+- Logitech G502 HERO
+- Logitech G502 Lightspeed
+- Logitech G502 Proteus Spectrum
+- Logitech G502 Proteus Core
 
-Push a version tag to build installers for macOS (`.dmg`) and Windows (`setup.exe`) plus auto-updater archives automatically via GitHub Actions:
+### Bàn phím
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+#### Akko và MonsGeek
 
-## macOS Permission Note (Input Monitoring)
+- Akko MOD 007B HE, MOD 007B HE 8K, MOD 007B ISO HE và MOD 007B ISO HE 8K
+- Akko MOD 007B V3 HE, MOD 007S HE, MOD 007 ISO HE, MOD 007 PC HE và MOD 007S V3 HE
+- Akko MOD 007 V5 HE và MOD 007 V5 HE TMR
+- MonsGeek FUN60, FUN60 PRO, FUN60 PRO Tri-Mode, FUN60 MAX, FUN60 Ultra và FUN60 Ultra TMR
 
-ATK 8K dongles expose a composite HID interface (`0xFF04` vendor control + mouse/consumer usages). On macOS, opening that HID interface requires **Input Monitoring** permission (`0xE00002E2` if disabled):
+#### AULA
 
-1. Open **System Settings → Privacy & Security → Input Monitoring** (or click **Grant Input Monitoring** inside GearApp).
-2. Enable **GearApp** (or your Terminal app when running via `cargo run`).
-3. Restart GearApp — your ATK mouse connects automatically.
+- AULA F75 và F75 Pro
+- AULA F87 và F87 Pro
+- AULA F99 và F99 Pro
+- AULA F68
+- AULA S75 Pro
 
-## Architecture
+#### MCHOSE
 
-- `src/main.rs` — GPUI UI, app-level `GearCore` state, square-tile device switcher, and Settings screen.
-- `src/hid_worker.rs` — Non-blocking background HID polling, hot-plug rescan, and command worker.
-- `src/drivers/mod.rs` — Extensible `MouseDriver` trait and discovery registry.
-- `src/drivers/compx.rs` — Real ATK / VXE COMPX HID protocol (`Report ID 0x08`, checksum, EEPROM read-modify-write, `0x0A` live events).
-- `src/models.rs` — 166 ATK / VXE / MAD R CID/MID model specs and per-sensor DPI codecs.
-- `src/settings.rs` — Persistent JSON settings store.
-- `src/autostart.rs` — Native macOS `LaunchAgents` & Windows `HKCU\...\Run` startup registration.
-- `src/tray.rs` — Native Menu Bar (macOS) & System Tray (Windows) icon and menu.
-- `src/updater.rs` — GitHub Releases auto-updater (`Dino-VN/GearApp`).
-- `packaging/` — macOS `.dmg` bundler and Windows Inno Setup `.iss` installer.
+- G75 Pro, G75 V2 (1K), G87 và G87 V2 (1K)
+- G98, G98 Pro, G98 V2, GX87 và GX87 V2
+- K87, K99, K99 V2 và KX75
+- X75, X75 V2, UT98, Z75 và Z75S
+
+#### Royal Kludge
+
+- RK84 Single Backlight
+- RK84 RGB
+- RK84 Pro RGB
+- RK84 RGB Wired
+- RK84 RGB ISO
+
+#### Zuoya
+
+- Zuoya GMK87 (USB-C và 2.4 GHz)
+
+Danh sách trên là các model đã có nhận diện trong phiên bản hiện tại. Mức hỗ trợ có thể khác nhau giữa các revision, VID/PID và firmware.
+
+## Tải và sử dụng
+
+Tải bản mới nhất cho **macOS (Apple Silicon / Intel)** hoặc **Windows 64-bit** tại [GitHub Releases](https://github.com/Dino-VN/GearApp/releases).
+
+Trên macOS, lần đầu sử dụng một số đầu thu HID có thể cần cấp quyền **Input Monitoring** cho GearApp. Vào **System Settings → Privacy & Security → Input Monitoring**, bật quyền cho GearApp rồi mở lại ứng dụng.
+
+## Giới hạn
+
+- GearApp không cập nhật firmware cho thiết bị.
+- Tính năng RGB, macro, keymap, profile, polling rate và Hall Effect phụ thuộc vào firmware của từng model.
+
+Nếu model của bạn chưa có trong danh sách hoặc không được nhận diện, hãy mở [issue trên GitHub](https://github.com/Dino-VN/GearApp/issues) kèm tên in trên thiết bị, kiểu kết nối, hệ điều hành và ảnh chụp màn hình lỗi.
+
+## Giấy phép
+
+GearApp được phát hành theo giấy phép MIT.
