@@ -9,7 +9,19 @@ OUT_DIR="${4:-dist}"
 mkdir -p "$OUT_DIR"
 
 STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+ATTACH_DEV=""
+MOUNT_POINT=""
+cleanup() {
+  if [ -n "$ATTACH_DEV" ]; then
+    hdiutil detach "$ATTACH_DEV" -quiet >/dev/null 2>&1 \
+      || hdiutil detach "$ATTACH_DEV" -force -quiet >/dev/null 2>&1 || true
+  elif [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
+    hdiutil detach "$MOUNT_POINT" -quiet >/dev/null 2>&1 \
+      || hdiutil detach "$MOUNT_POINT" -force -quiet >/dev/null 2>&1 || true
+  fi
+  rm -rf "$STAGE_DIR"
+}
+trap cleanup EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -139,8 +151,8 @@ hdiutil create \
 
 # Give the drag-and-drop disk a predictable, polished Finder layout. This is
 # best-effort because headless macOS runners may not have Finder available.
-MOUNT_POINT=""
 if ATTACH_OUTPUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" 2>/dev/null)"; then
+  ATTACH_DEV="$(printf '%s\n' "$ATTACH_OUTPUT" | awk '/^\/dev\/disk/ {print $1; exit}')"
   MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUTPUT" | sed -n 's#^.*\(/Volumes/.*\)$#\1#p' | tail -1)"
 fi
 if [ -n "$MOUNT_POINT" ] && [ -d "$MOUNT_POINT" ]; then
@@ -170,10 +182,40 @@ tell application "Finder"
 end tell
 OSA
 fi
-if [ -n "$MOUNT_POINT" ]; then
-  hdiutil detach "$MOUNT_POINT" -quiet >/dev/null 2>&1 || true
+DETACH_TARGET="${ATTACH_DEV:-$MOUNT_POINT}"
+if [ -n "$DETACH_TARGET" ]; then
+  sync
+  sleep 1
+  DETACHED=0
+  for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$DETACH_TARGET" -quiet >/dev/null 2>&1; then
+      DETACHED=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$DETACHED" -ne 1 ]; then
+    hdiutil detach "$DETACH_TARGET" -force -quiet >/dev/null 2>&1 || true
+    sleep 2
+  fi
+  ATTACH_DEV=""
+  MOUNT_POINT=""
 fi
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_OUT" >/dev/null
+
+CONVERT_OK=0
+for attempt in 1 2 3; do
+  rm -f "$DMG_OUT"
+  if hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_OUT" >/dev/null; then
+    CONVERT_OK=1
+    break
+  fi
+  echo "hdiutil convert attempt ${attempt} failed; retrying..." >&2
+  sleep 3
+done
+if [ "$CONVERT_OK" -ne 1 ]; then
+  echo "ERROR: hdiutil convert failed after 3 attempts" >&2
+  exit 1
+fi
 
 echo "Built macOS artifacts:"
 ls -lh "$OUT_DIR/GearApp-macos-${ARCH_LABEL}.tar.gz" "$DMG_OUT"
