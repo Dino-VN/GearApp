@@ -15,6 +15,8 @@ mod transport;
 pub use catalog::{default_keyboard_state, demo_devices};
 pub use driver::discover;
 pub use protocol::apply_yc3121_preset_to_keys;
+#[cfg(test)]
+pub(crate) use protocol::{decode_akko_keymap_entry, encode_akko_keymap_entry};
 
 use crate::providers::ProviderSpec;
 

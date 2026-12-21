@@ -47,6 +47,14 @@ pub const RK_MODELS: &[RkModelSpec] = &[
         single_matrix: true,
     },
     RkModelSpec {
+        pid: 0x0059,
+        name: "Royal Kludge RK84 RGB",
+        product_label: "RK84RGB",
+        rgb: true,
+        keymap: true,
+        single_matrix: false,
+    },
+    RkModelSpec {
         pid: 0x00C8,
         name: "Royal Kludge RK84 RGB",
         product_label: "RK84N RGB",

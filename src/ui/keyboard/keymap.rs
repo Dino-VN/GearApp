@@ -13,7 +13,7 @@ use crate::ui::kit::{
 };
 use crate::ui::state::{HelpTopic, StudioDialog};
 
-use super::layout::{is_builtin_fn_entry, keymap_entry_label, remap_options};
+use super::layout::{fn_builtin_options, is_builtin_fn_entry, keymap_entry_label, remap_options};
 use super::{kb_heading_with_help, kb_slot_label};
 
 impl GearAppView {
@@ -178,7 +178,8 @@ impl GearAppView {
             (0x08, "Win"),
         ];
 
-        let cat_defs: Vec<(usize, &str)> =
+        let fn_opts = fn_builtin_options(kb.proto);
+        let mut cat_defs: Vec<(usize, &str)> =
             if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {
                 vec![
                     (0, tr_pair(lang, "Chữ & Số", "Alnum")),
@@ -195,22 +196,31 @@ impl GearAppView {
                     (3, tr_pair(lang, "Media & Hệ thống", "Media & Sys")),
                 ]
             };
+        if !fn_opts.is_empty() {
+            cat_defs.push((5, tr_pair(lang, "Chức năng Fn", "Fn Functions")));
+        }
         let active_cat = if cat_defs.iter().any(|(c, _)| *c == self.kb_remap_category) {
             self.kb_remap_category
         } else {
             0
         };
-        let opts = remap_options(active_cat);
+        let opts = if active_cat == 5 {
+            fn_opts
+        } else {
+            remap_options(active_cat)
+        };
         let cols = if active_cat == 0 { 6 } else { 2 };
 
         let is_builtin_fn = active_layer == 1 && is_builtin_fn_entry(cur_entry);
         let mut assign_items: Vec<AnyElement> = Vec::new();
         if is_builtin_fn {
             let note = if lang.eq_ignore_ascii_case("en") {
-                format!("Built-in firmware Fn shortcut ({cur_lbl}) — keep as-is or remap below.")
+                format!(
+                    "Built-in firmware Fn shortcut ({cur_lbl}) — can be reassigned anytime under \"Fn Functions\"."
+                )
             } else {
                 format!(
-                    "Phím tắt Fn tích hợp firmware ({cur_lbl}) — có thể giữ nguyên hoặc gán lại bên dưới."
+                    "Phím tắt Fn tích hợp firmware ({cur_lbl}) — có thể gán lại bất kỳ lúc nào trong mục «Chức năng Fn»."
                 )
             };
             assign_items.push(

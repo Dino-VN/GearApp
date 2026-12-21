@@ -2,13 +2,16 @@
 //!
 //! Protocol summary (`CDevRKKB::WriteDevice`):
 //! - USB-C wired only; Bluetooth & 2.4G dongle do not expose the config interface.
-//! - HID interface: `usage_page == 0x0001`, `usage == 0x0080` (65-byte Feature Report).
+//! - HID interface: SinoWealth Interface 1 (`MI_01`) exposes multiple Top-Level Collections on
+//!   Windows/macOS (`0xFF00:*`, `0x0001:0x0080`, `0x000C:0x0001`, etc.); Feature Report `0x0A`
+//!   (65 bytes) is routed to the collection that accepts it (vendor `0xFF00+` / descriptor-matched
+//!   first, with automatic fallback across openable collections on `ERROR_INVALID_FUNCTION`).
 //! - Write-only: payload is split into 62-byte chunks wrapped in `[0x0A, total, index_1based, ..62B]`
 //!   sent via `send_feature_report` with an 8 ms inter-packet delay.
 //! - Because hardware has no `GetFeature` readback, GearApp persists the last applied state locally
 //!   in `<config_dir>/rk84_state_<pid>.json`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
@@ -28,14 +31,101 @@ use crate::providers::{
 use crate::settings;
 
 use super::protocol::{
-    chunk_rk_payload, encode_rk_keymap_payload, encode_rk_lighting_payload,
+    RK_REPORT_ID, chunk_rk_payload, encode_rk_keymap_payload, encode_rk_lighting_payload,
     encode_rk_per_key_payload,
 };
 use super::{RK_VENDOR_ID, RkModelSpec, default_rk84_state, lookup_rk_model};
 
-const RK_USAGE_PAGE: u16 = 0x0001;
-const RK_USAGE: u16 = 0x0080;
+const RK_SYSCTL_USAGE_PAGE: u16 = 0x0001;
+const RK_SYSCTL_USAGE: u16 = 0x0080;
 const RK_PACKET_DELAY: Duration = Duration::from_millis(8);
+
+/// Parse a USB HID Report Descriptor and return `true` if it declares a Feature
+/// item (`0xB0`) under `Report ID == target_id`.
+fn descriptor_has_feature_report_id(desc: &[u8], target_id: u8) -> bool {
+    let mut i = 0usize;
+    let mut cur_report_id: Option<u8> = None;
+    while i < desc.len() {
+        let prefix = desc[i];
+        i += 1;
+        // Long item: 0xFE <data_len> <long_tag> <data...>
+        if prefix == 0xFE {
+            if i + 1 >= desc.len() {
+                break;
+            }
+            let len = desc[i] as usize;
+            i = i.saturating_add(2 + len);
+            continue;
+        }
+        let size_code = prefix & 0x03;
+        let data_len = match size_code {
+            0 => 0usize,
+            1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        if i + data_len > desc.len() {
+            break;
+        }
+        let item_type = (prefix >> 2) & 0x03; // 0=Main, 1=Global, 2=Local
+        let item_tag = (prefix >> 4) & 0x0F;
+        match (item_type, item_tag) {
+            // Global: Report ID (tag 8 -> 0x85)
+            (1, 8) if data_len >= 1 => {
+                cur_report_id = Some(desc[i]);
+            }
+            // Main: Feature (tag 11 -> 0xB0..0xB3)
+            (0, 11) if cur_report_id == Some(target_id) => {
+                return true;
+            }
+            _ => {}
+        }
+        i += data_len;
+    }
+    false
+}
+
+/// Return the known Windows `&ColXX` suffix that owns Feature Report `0x0A`
+/// (verified from Rangoli `hid-col.json`: `258A:0057` -> `&Col06`, other RK84 -> `&Col05`).
+fn expected_windows_col(pid: u16) -> &'static str {
+    if pid == 0x0057 { "&col06" } else { "&col05" }
+}
+
+/// Rank candidate HID collections for sending SinoWealth `0x0A` Feature Reports.
+/// Lower value = higher priority.
+fn rk_candidate_priority(
+    pid: u16,
+    path: &str,
+    interface_number: i32,
+    usage_page: u16,
+    usage: u16,
+    has_feature_0a: bool,
+) -> (u8, u8, u8) {
+    let win_col_match = path
+        .to_ascii_lowercase()
+        .contains(expected_windows_col(pid));
+    let win_rank = u8::from(!win_col_match);
+    let desc_rank = u8::from(!has_feature_0a);
+    let collection_rank = if usage_page >= 0xFF00 && interface_number != 0 {
+        0
+    } else if usage_page >= 0xFF00 {
+        1
+    } else if usage_page == RK_SYSCTL_USAGE_PAGE && usage == RK_SYSCTL_USAGE && interface_number != 0
+    {
+        2
+    } else if usage_page == 0x000C && interface_number != 0 {
+        3
+    } else if interface_number == 1 || interface_number < 0 {
+        4
+    } else {
+        5
+    };
+    (win_rank, desc_rank, collection_rank)
+}
+
+fn is_boot_keyboard_collection(interface_number: i32, usage_page: u16, usage: u16) -> bool {
+    interface_number == 0 && usage_page == 0x0001 && usage == 0x0006
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PersistedRkState {
@@ -108,17 +198,71 @@ fn save_persisted_state(pid: u16, kb: &KeyboardState) {
     }
 }
 
-pub struct RoyalKludgeKeyboardDriver {
+struct RkHidHandle {
     dev: HidDevice,
+    interface_number: i32,
+    usage_page: u16,
+    usage: u16,
+    priority: (u8, u8, u8),
+}
+
+pub struct RoyalKludgeKeyboardDriver {
+    handles: Vec<RkHidHandle>,
+    active_idx: usize,
     spec: RkModelSpec,
     state: DeviceState,
 }
 
 impl RoyalKludgeKeyboardDriver {
-    fn send_payload(&self, payload: &[u8]) -> Result<(), String> {
+    fn send_payload(&mut self, payload: &[u8]) -> Result<(), String> {
         let packets = chunk_rk_payload(payload);
-        for pkt in &packets {
-            self.dev
+        let Some((first_pkt, rest_pkts)) = packets.split_first() else {
+            return Ok(());
+        };
+
+        // Try active handle first; on failure (e.g. Windows ERROR_INVALID_FUNCTION on a
+        // non-feature TLC like 0x0001:0x0080), fail over across remaining opened collections
+        // and pin the first one that accepts Report ID 0x0A.
+        let mut order: Vec<usize> = Vec::with_capacity(self.handles.len());
+        if self.active_idx < self.handles.len() {
+            order.push(self.active_idx);
+        }
+        for idx in 0..self.handles.len() {
+            if idx != self.active_idx {
+                order.push(idx);
+            }
+        }
+
+        let mut errors: Vec<String> = Vec::new();
+        let mut chosen_idx: Option<usize> = None;
+        for idx in order {
+            let h = &self.handles[idx];
+            match h.dev.send_feature_report(first_pkt) {
+                Ok(()) => {
+                    chosen_idx = Some(idx);
+                    thread::sleep(RK_PACKET_DELAY);
+                    break;
+                }
+                Err(e) => {
+                    errors.push(format!(
+                        "[if={} {:04X}:{:04X}] {e}",
+                        h.interface_number, h.usage_page, h.usage
+                    ));
+                }
+            }
+        }
+
+        let Some(working_idx) = chosen_idx else {
+            return Err(format!(
+                "RK84 HID feature report failed: {}",
+                errors.join("; ")
+            ));
+        };
+        self.active_idx = working_idx;
+
+        let h = &self.handles[working_idx];
+        for pkt in rest_pkts {
+            h.dev
                 .send_feature_report(pkt)
                 .map_err(|e| format!("RK84 HID feature report failed: {e}"))?;
             thread::sleep(RK_PACKET_DELAY);
@@ -126,18 +270,18 @@ impl RoyalKludgeKeyboardDriver {
         Ok(())
     }
 
-    fn push_lighting(&self, kb: &KeyboardState) -> Result<(), String> {
+    fn push_lighting(&mut self, kb: &KeyboardState) -> Result<(), String> {
         let sleep_code = kb.rk_sleep_code.unwrap_or(1);
         let payload = encode_rk_lighting_payload(kb.rgb, sleep_code, self.spec.rgb);
         self.send_payload(&payload)
     }
 
-    fn push_per_key(&self, kb: &KeyboardState) -> Result<(), String> {
+    fn push_per_key(&mut self, kb: &KeyboardState) -> Result<(), String> {
         let payload = encode_rk_per_key_payload(&kb.per_key_rgb, self.spec.rgb);
         self.send_payload(&payload)
     }
 
-    fn push_keymap(&self, is_fn: bool, table: &[[u8; 4]]) -> Result<(), String> {
+    fn push_keymap(&mut self, is_fn: bool, table: &[[u8; 4]]) -> Result<(), String> {
         if !self.spec.keymap {
             return Err("Keymap remapping is not supported on RK84 Single-LED firmware".into());
         }
@@ -263,8 +407,33 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
     let mut drivers: Vec<Box<dyn DeviceDriver>> = Vec::new();
     let mut blocked: Vec<BlockedDevice> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut seen_pids: HashSet<u16> = HashSet::new();
     let mut opened_vid_pids: Vec<(u16, u16)> = Vec::new();
+
+    struct PendingRkDevice {
+        spec: RkModelSpec,
+        product_name: Option<String>,
+        serial: Option<String>,
+        handles: Vec<RkHidHandle>,
+    }
+
+    let mut grouped: HashMap<u16, PendingRkDevice> = HashMap::new();
+    let mut pid_order: Vec<u16> = Vec::new();
+
+    // First pass: check whether each PID exposes non-boot collections (e.g. MI_01)
+    // so we avoid opening the OS boot keyboard (MI_00 0x0001:0x0006) unnecessarily.
+    let mut has_non_boot: HashMap<u16, bool> = HashMap::new();
+    for info in api.device_list() {
+        if info.vendor_id() != RK_VENDOR_ID {
+            continue;
+        }
+        let pid = info.product_id();
+        if lookup_rk_model(pid).is_none() {
+            continue;
+        }
+        if !is_boot_keyboard_collection(info.interface_number(), info.usage_page(), info.usage()) {
+            has_non_boot.insert(pid, true);
+        }
+    }
 
     for info in api.device_list() {
         if info.vendor_id() != RK_VENDOR_ID {
@@ -274,55 +443,59 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
         let Some(spec) = lookup_rk_model(pid) else {
             continue;
         };
-        if info.usage_page() != RK_USAGE_PAGE || info.usage() != RK_USAGE {
+        if has_non_boot.get(&pid).copied().unwrap_or(false)
+            && is_boot_keyboard_collection(info.interface_number(), info.usage_page(), info.usage())
+        {
             continue;
         }
         let path_str = info.path().to_string_lossy().into_owned();
-        if !seen_paths.insert(path_str) || seen_pids.contains(&pid) {
+        if !seen_paths.insert(path_str.clone()) {
             continue;
         }
 
         match api.open_path(info.path()) {
             Ok(dev) => {
-                seen_pids.insert(pid);
-                opened_vid_pids.push((RK_VENDOR_ID, pid));
-                let mut kb = default_rk84_state(pid);
-                load_persisted_state(pid, &mut kb);
-                let serial = info
-                    .serial_number()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|| format!("RK84-{pid:04X}"));
-                let state = DeviceState {
-                    id: format!("rk-{:04x}-{:04x}", RK_VENDOR_ID, pid),
-                    name: spec.name.to_string(),
-                    product_name: info
+                let mut desc_buf = [0u8; 4096];
+                let has_feature_0a = dev
+                    .get_report_descriptor(&mut desc_buf)
+                    .ok()
+                    .is_some_and(|n| descriptor_has_feature_report_id(&desc_buf[..n], RK_REPORT_ID));
+                let priority = rk_candidate_priority(
+                    pid,
+                    &path_str,
+                    info.interface_number(),
+                    info.usage_page(),
+                    info.usage(),
+                    has_feature_0a,
+                );
+                let entry = grouped.entry(pid).or_insert_with(|| {
+                    pid_order.push(pid);
+                    PendingRkDevice {
+                        spec,
+                        product_name: None,
+                        serial: None,
+                        handles: Vec::new(),
+                    }
+                });
+                if entry.product_name.is_none() {
+                    entry.product_name = info
                         .product_string()
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(spec.product_label)
-                        .to_string(),
-                    vendor_id: RK_VENDOR_ID,
-                    product_id: pid,
-                    protocol: "Royal Kludge HID",
-                    category: DeviceCategory::Keyboard,
-                    sensor: SensorKind::Paw3950,
-                    cid_mid: None,
-                    connection: ConnectionKind::Wired1K,
-                    online: true,
-                    battery: None,
-                    charging: false,
-                    voltage_mv: None,
-                    firmware: "USB-C HID".to_string(),
-                    dongle_firmware: None,
-                    serial,
-                    has_dpi_led: false,
-                    has_long_range: false,
-                    is_demo: false,
-                    settings: MouseSettings::default(),
-                    keyboard: Some(kb),
-                    last_synced_label: "USB-C Ready".to_string(),
-                };
-                drivers.push(Box::new(RoyalKludgeKeyboardDriver { dev, spec, state }));
+                        .map(|s| s.to_string());
+                }
+                if entry.serial.is_none() {
+                    entry.serial = info
+                        .serial_number()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_string());
+                }
+                entry.handles.push(RkHidHandle {
+                    dev,
+                    interface_number: info.interface_number(),
+                    usage_page: info.usage_page(),
+                    usage: info.usage(),
+                    priority,
+                });
             }
             Err(err) => {
                 let reason = err.to_string();
@@ -342,6 +515,55 @@ pub fn discover(api: &HidApi) -> DiscoveryResult {
                 }
             }
         }
+    }
+
+    for pid in pid_order {
+        let Some(mut pending) = grouped.remove(&pid) else {
+            continue;
+        };
+        if pending.handles.is_empty() {
+            continue;
+        }
+        pending.handles.sort_by_key(|h| h.priority);
+        opened_vid_pids.push((RK_VENDOR_ID, pid));
+
+        let mut kb = default_rk84_state(pid);
+        load_persisted_state(pid, &mut kb);
+        let serial = pending.serial.unwrap_or_else(|| format!("RK84-{pid:04X}"));
+        let product_name = pending
+            .product_name
+            .unwrap_or_else(|| pending.spec.product_label.to_string());
+        let state = DeviceState {
+            id: format!("rk-{:04x}-{:04x}", RK_VENDOR_ID, pid),
+            name: pending.spec.name.to_string(),
+            product_name,
+            vendor_id: RK_VENDOR_ID,
+            product_id: pid,
+            protocol: "Royal Kludge HID",
+            category: DeviceCategory::Keyboard,
+            sensor: SensorKind::Paw3950,
+            cid_mid: None,
+            connection: ConnectionKind::Wired1K,
+            online: true,
+            battery: None,
+            charging: false,
+            voltage_mv: None,
+            firmware: "USB-C HID".to_string(),
+            dongle_firmware: None,
+            serial,
+            has_dpi_led: false,
+            has_long_range: false,
+            is_demo: false,
+            settings: MouseSettings::default(),
+            keyboard: Some(kb),
+            last_synced_label: "USB-C Ready".to_string(),
+        };
+        drivers.push(Box::new(RoyalKludgeKeyboardDriver {
+            handles: pending.handles,
+            active_idx: 0,
+            spec: pending.spec,
+            state,
+        }));
     }
 
     retain_unopened_blocked(&mut blocked, &opened_vid_pids);
@@ -424,5 +646,74 @@ impl DeviceDriver for RoyalKludgeKeyboardDriver {
             }
             _ => Ok(CommandOutcome::unchanged()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_detects_feature_report_0a_and_ignores_input_only_collections() {
+        // System Control collection (Report ID 0x02 Input only, no Feature 0x0A)
+        let sys_ctl = [
+            0x05, 0x01, // Usage Page (Generic Desktop)
+            0x09, 0x80, // Usage (System Control)
+            0xA1, 0x01, // Collection (Application)
+            0x85, 0x02, // Report ID (2)
+            0x75, 0x01, // Report Size (1)
+            0x95, 0x03, // Report Count (3)
+            0x81, 0x02, // Input (Data,Var,Abs)
+            0xC0, // End Collection
+        ];
+        assert!(!descriptor_has_feature_report_id(&sys_ctl, RK_REPORT_ID));
+
+        // Vendor config collection with Feature Report ID 0x0A (64 bytes)
+        let vendor_cfg = [
+            0x06, 0x00, 0xFF, // Usage Page (Vendor 0xFF00)
+            0x09, 0x01, // Usage (0x01)
+            0xA1, 0x01, // Collection (Application)
+            0x85, 0x0A, // Report ID (0x0A)
+            0x75, 0x08, // Report Size (8)
+            0x95, 0x40, // Report Count (64)
+            0xB1, 0x02, // Feature (Data,Var,Abs)
+            0xC0, // End Collection
+        ];
+        assert!(descriptor_has_feature_report_id(&vendor_cfg, RK_REPORT_ID));
+        assert!(!descriptor_has_feature_report_id(&vendor_cfg, 0x06));
+    }
+
+    #[test]
+    fn rk_candidate_priority_prefers_windows_col_then_feature_0a_and_vendor_mi01() {
+        let win_col06 = rk_candidate_priority(
+            0x0057,
+            r"\\?\hid#vid_258a&pid_0057&mi_01&col06#7&1234",
+            1,
+            0xFF00,
+            0x0001,
+            false,
+        );
+        let win_col05_other = rk_candidate_priority(
+            0x00C8,
+            r"\\?\hid#vid_258a&pid_00c8&mi_01&col05#7&1234",
+            1,
+            0xFF00,
+            0x0001,
+            false,
+        );
+        let vendor_matched = rk_candidate_priority(0x0057, "macos-path", 1, 0xFF00, 0x0001, true);
+        let sysctl_matched = rk_candidate_priority(0x0057, "macos-path", 1, 0x0001, 0x0080, true);
+        let vendor_unmatched =
+            rk_candidate_priority(0x0057, "macos-path", 1, 0xFF00, 0x0001, false);
+        let sysctl_unmatched =
+            rk_candidate_priority(0x0057, "macos-path", 1, 0x0001, 0x0080, false);
+
+        assert!(win_col06 < vendor_matched);
+        assert!(win_col05_other < vendor_matched);
+        assert!(vendor_matched < sysctl_matched);
+        assert!(sysctl_matched < vendor_unmatched);
+        assert!(vendor_unmatched < sysctl_unmatched);
+        assert!(is_boot_keyboard_collection(0, 0x0001, 0x0006));
+        assert!(!is_boot_keyboard_collection(1, 0x0001, 0x0006));
     }
 }

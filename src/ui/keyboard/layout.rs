@@ -8,6 +8,8 @@
 #[allow(unused_imports)]
 pub use crate::device::layout::*;
 
+use crate::device::KeyboardProtocol;
+
 /// Format a travel value stored in `0.01 mm` units with two decimal places (e.g. `"2.00 mm"`).
 pub fn format_mm(um10: u16) -> String {
     format!("{}.{:02} mm", um10 / 100, um10 % 100)
@@ -196,14 +198,14 @@ pub fn is_builtin_fn_entry(entry: [u8; 4]) -> bool {
 /// and `(3, 0, 0)` triggers wireless pairing.
 fn keyboard_fn_label(entry: [u8; 4]) -> String {
     match (entry[1], entry[2], entry[3]) {
-        (0, 0, 0) => "Bluetooth 1".into(),
-        (0, 1, 0) => "Bluetooth 2".into(),
-        (0, 2, 0) => "Bluetooth 3".into(),
-        (0, 3, 0) => "Bluetooth 4".into(),
-        (0, 4, 0) => "Bluetooth 5".into(),
+        (0, 0, 0) => "BT 1".into(),
+        (0, 1, 0) => "BT 2".into(),
+        (0, 2, 0) => "BT 3".into(),
+        (0, 3, 0) => "BT 4".into(),
+        (0, 4, 0) => "BT 5".into(),
         (0, 5, 0) => "2.4G".into(),
         (0, 6, 0) => "USB".into(),
-        (3, 0, 0) => "Wireless Pair".into(),
+        (3, 0, 0) => "BT Pair".into(),
         _ => format!(
             "Keyboard Function {:02X}{:02X}{:02X}",
             entry[1], entry[2], entry[3]
@@ -443,6 +445,185 @@ pub fn remap_options(cat: usize) -> Vec<(&'static str, [u8; 4])> {
     }
 }
 
+/// Protocol-specific built-in keyboard Fn shortcuts (connectivity, OS/system,
+/// profiles, onboard lighting) that users can reassign or restore if cleared.
+///
+/// Every returned entry is guaranteed to be losslessly encodable by `proto`'s
+/// wire keymap codec. Protocols whose keymap codec cannot encode custom Fn
+/// opcodes (`AulaS75Pro`, `RoyalKludge`) return an empty list.
+pub fn fn_builtin_options(proto: KeyboardProtocol) -> Vec<(&'static str, [u8; 4])> {
+    match proto {
+        KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => vec![
+            // Connectivity
+            ("BT 1", [0x0E, 0, 0, 0]),
+            ("BT 2", [0x0E, 0, 1, 0]),
+            ("BT 3", [0x0E, 0, 2, 0]),
+            ("BT 4", [0x0E, 0, 3, 0]),
+            ("BT 5", [0x0E, 0, 4, 0]),
+            ("2.4G", [0x0E, 0, 5, 0]),
+            ("USB", [0x0E, 0, 6, 0]),
+            ("BT Pair", [0x0E, 3, 0, 0]),
+            // System / OS / Fn modes
+            ("Win Lock", [11, 0, 0, 0x01]),
+            ("Win Mode", [11, 0, 0, 0x20]),
+            ("Mac Mode", [11, 0, 0, 0x21]),
+            ("Android", [11, 0, 0, 0x22]),
+            ("OS Switch", [11, 0x0A, 5, 3]),
+            ("Battery", [11, 0, 0, 0x30]),
+            ("WASD↔Arrows", [11, 0x0A, 10, 0]),
+            ("Fn Layer", [11, 0x0A, 11, 0]),
+            ("Fn Lock", [11, 0x0A, 13, 0]),
+            ("Fn Mode", [11, 0x0A, 23, 0]),
+            ("Vol↔Bri", [11, 0x0A, 14, 0]),
+            ("Mic Mute", [6, 128, 0, 0]),
+            ("Siri", [18, 0, 227, 44]),
+            ("Reset", [11, 0, 0, 0x04]),
+            // Profiles
+            ("Profile 1", [8, 0, 4, 0]),
+            ("Profile 2", [8, 0, 4, 1]),
+            ("Profile 3", [8, 0, 4, 2]),
+            ("Profile 4", [8, 0, 4, 3]),
+            ("Profile 5", [8, 0, 4, 4]),
+            ("Profile Cycle", [8, 0, 3, 0]),
+            // Onboard lighting
+            ("LED On/Off", [11, 0, 0, 0x26]),
+            ("LED Mode", [12, 0x00, 0, 0]),
+            ("LED Color", [12, 0x02, 0, 0]),
+            ("LED +", [12, 0x03, 0x01, 0]),
+            ("LED −", [12, 0x03, 0x02, 0]),
+            ("Spd +", [12, 0x04, 0x01, 0]),
+            ("Spd −", [12, 0x04, 0x02, 0]),
+            ("LED Dir →", [12, 0x05, 0x01, 0]),
+            ("LED Dir ←", [12, 0x05, 0x02, 0]),
+            ("Side LED Mode", [12, 0x00, 0, 2]),
+            ("Side LED Color", [12, 0x02, 0, 2]),
+            ("Side LED +", [12, 0x03, 0x01, 2]),
+            ("Side LED −", [12, 0x03, 0x02, 2]),
+            ("Strip LED Mode", [12, 0x00, 0, 1]),
+            ("Strip LED Color", [12, 0x02, 0, 1]),
+        ],
+        KeyboardProtocol::AulaF75
+        | KeyboardProtocol::AulaF87
+        | KeyboardProtocol::AulaF99
+        | KeyboardProtocol::AulaF99Pro
+        | KeyboardProtocol::AulaF68 => {
+            let mut opts = vec![
+                // Connectivity
+                ("BT 1", [11, 0, 0, 0x05]),
+                ("BT 2", [11, 0, 0, 0x06]),
+                ("BT 3", [11, 0, 0, 0x07]),
+                ("2.4G", [11, 0, 0, 0x08]),
+                // System / OS
+                ("Win Lock", [11, 0, 0, 0x01]),
+                ("Win Mode", [11, 0, 0, 0x0E]),
+                ("Mac Mode", [11, 0, 0, 0x0F]),
+                ("Android", [11, 0, 0, 0x16]),
+                ("iOS", [11, 0, 0, 0x1B]),
+                ("Battery", [11, 0, 0, 0x11]),
+                ("Reset", [11, 0, 0, 0x04]),
+            ];
+            if proto == KeyboardProtocol::AulaF75 {
+                opts.push(("Knob FX", [11, 0, 0, 0x1D]));
+            }
+            opts.extend_from_slice(&[
+                // Onboard lighting
+                ("LED On/Off", [11, 0, 0, 0x0B]),
+                ("LED Status", [11, 0, 0, 0x0C]),
+                ("LED Mode", [12, 0x00, 0x00, 0x00]),
+                ("LED Color", [12, 0x02, 0x00, 0x00]),
+                ("LED +", [12, 0x03, 0x01, 0x00]),
+                ("LED −", [12, 0x03, 0x02, 0x00]),
+                ("Spd +", [12, 0x04, 0x01, 0x00]),
+                ("Spd −", [12, 0x04, 0x02, 0x00]),
+                ("Side LED Mode", [12, 0x00, 0x00, 0x02]),
+                ("Side LED Color", [12, 0x02, 0x00, 0x02]),
+                ("Side LED +", [12, 0x03, 0x01, 0x02]),
+                ("Side LED −", [12, 0x03, 0x02, 0x02]),
+            ]);
+            opts
+        }
+        KeyboardProtocol::MchoseG75Pro | KeyboardProtocol::MchoseRid6 => vec![
+            // Connectivity
+            ("BT 1", [11, 0, 0, 0x05]),
+            ("BT 2", [11, 0, 0, 0x06]),
+            ("BT 3", [11, 0, 0, 0x07]),
+            ("2.4G", [11, 0, 0, 0x08]),
+            // System / OS
+            ("Win Lock", [11, 0, 0, 0x01]),
+            ("Win Mode", [11, 0, 0, 0x18]),
+            ("Mac Mode", [11, 0, 0, 0x1A]),
+            ("Android", [11, 0, 0, 0x19]),
+            ("iOS", [11, 0, 0, 0x1B]),
+            ("Battery", [11, 0, 0, 0x11]),
+            ("Reset", [11, 0, 0, 0x04]),
+            // Onboard lighting
+            ("LED On/Off", [11, 0, 0, 0x0B]),
+            ("LED Status", [11, 0, 0, 0x0C]),
+            ("LED Mode", [12, 0x00, 0x00, 0x00]),
+            ("LED Color", [12, 0x02, 0x00, 0x00]),
+            ("LED +", [12, 0x03, 0x01, 0x00]),
+            ("LED −", [12, 0x03, 0x02, 0x00]),
+            ("Spd +", [12, 0x04, 0x01, 0x00]),
+            ("Spd −", [12, 0x04, 0x02, 0x00]),
+            ("Side LED Mode", [12, 0x00, 0x00, 0x02]),
+            ("Side LED Color", [12, 0x02, 0x00, 0x02]),
+            ("Side LED +", [12, 0x03, 0x01, 0x02]),
+            ("Side LED −", [12, 0x03, 0x02, 0x02]),
+        ],
+        KeyboardProtocol::MchoseRid9 => vec![
+            // Connectivity
+            ("BT 1", [11, 0, 0, 0x05]),
+            ("BT 2", [11, 0, 0, 0x06]),
+            ("BT 3", [11, 0, 0, 0x07]),
+            ("2.4G", [11, 0, 0, 0x08]),
+            // System / OS (RID-9 uses 0x20..0x23 / 0x30 and 0x08 0xFF for Reset)
+            ("Win Lock", [11, 0, 0, 0x01]),
+            ("Win Mode", [11, 0, 0, 0x20]),
+            ("Mac Mode", [11, 0, 0, 0x21]),
+            ("Android", [11, 0, 0, 0x22]),
+            ("iOS", [11, 0, 0, 0x23]),
+            ("Battery", [11, 0, 0, 0x30]),
+            ("Reset", [12, 0xFF, 0x00, 0x00]),
+            // Onboard lighting
+            ("LED On/Off", [11, 0, 0, 0x26]),
+            ("LED Status", [11, 0, 0, 0x2E]),
+            ("LED Mode", [12, 0x00, 0x00, 0x00]),
+            ("LED Color", [12, 0x02, 0x00, 0x00]),
+            ("LED +", [12, 0x03, 0x01, 0x00]),
+            ("LED −", [12, 0x03, 0x02, 0x00]),
+            ("Spd +", [12, 0x04, 0x01, 0x00]),
+            ("Spd −", [12, 0x04, 0x02, 0x00]),
+            ("Side LED Mode", [12, 0x00, 0x00, 0x02]),
+            ("Side LED Color", [12, 0x02, 0x00, 0x02]),
+            ("Side LED +", [12, 0x03, 0x01, 0x02]),
+            ("Side LED −", [12, 0x03, 0x02, 0x02]),
+            ("Strip LED Mode", [12, 0x00, 0x00, 0x01]),
+            ("Strip LED Color", [12, 0x02, 0x00, 0x01]),
+        ],
+        KeyboardProtocol::Zuoya => vec![
+            // Connectivity
+            ("BT 1", [11, 0, 0, 0x05]),
+            ("BT 2", [11, 0, 0, 0x06]),
+            ("BT 3", [11, 0, 0, 0x07]),
+            ("2.4G", [11, 0, 0, 0x08]),
+            // System
+            ("Win Lock", [11, 0, 0, 0x01]),
+            ("Reset", [11, 0, 0, 0x04]),
+            // Onboard lighting
+            ("LED On/Off", [11, 0, 0, 0x0B]),
+            ("LED Mode", [12, 0x00, 0x00, 0]),
+            ("LED Color", [12, 0x02, 0x00, 0]),
+            ("LED +", [12, 0x03, 0x01, 0]),
+            ("LED −", [12, 0x03, 0x02, 0]),
+            ("Spd +", [12, 0x04, 0x01, 0]),
+            ("Spd −", [12, 0x04, 0x02, 0]),
+            ("Side LED Mode", [12, 0x00, 0x00, 2]),
+            ("Side LED Color", [12, 0x02, 0x00, 2]),
+        ],
+        KeyboardProtocol::AulaS75Pro | KeyboardProtocol::RoyalKludge => Vec::new(),
+    }
+}
+
 // ── Layout geometry ──────────────────────────────────────────────────────────
 
 /// Widest row as `(sum of key widths in U, sum of cluster gaps in U)`.
@@ -537,9 +718,9 @@ mod tests {
         assert_eq!(keymap_entry_label([12, 0x04, 0x02, 2], "Off"), "Side Spd −");
         assert_eq!(keymap_entry_label([12, 0x04, 0x00, 1], "Off"), "Strip Spd");
         assert_eq!(keymap_entry_label([12, 0x09, 0x00, 0], "Off"), "LED 09");
-        assert_eq!(keymap_entry_label([0x0E, 0, 0, 0], "Off"), "Bluetooth 1");
-        assert_eq!(keymap_entry_label([0x0E, 0, 1, 0], "Off"), "Bluetooth 2");
-        assert_eq!(keymap_entry_label([0x0E, 0, 2, 0], "Off"), "Bluetooth 3");
+        assert_eq!(keymap_entry_label([0x0E, 0, 0, 0], "Off"), "BT 1");
+        assert_eq!(keymap_entry_label([0x0E, 0, 1, 0], "Off"), "BT 2");
+        assert_eq!(keymap_entry_label([0x0E, 0, 2, 0], "Off"), "BT 3");
         assert_eq!(keymap_entry_label([0x0E, 0, 5, 0], "Off"), "2.4G");
         assert_eq!(keymap_entry_label([0x0E, 0, 6, 0], "Off"), "USB");
         assert_eq!(
@@ -590,20 +771,115 @@ mod tests {
         assert_eq!(keymap_entry_label([11, 0x0B, 0, 0], "Off"), "Fire");
         assert_eq!(keymap_entry_label([11, 0x0B, 10, 1], "Off"), "OLED Font");
 
-        // Extended LED direction / custom / BT 4-5 / Wireless Pair / Siri / Web Driver / DPI
+        // Extended LED direction / custom / BT 4-5 / BT Pair / Siri / Web Driver / DPI
         assert_eq!(keymap_entry_label([12, 0x05, 1, 0], "Off"), "LED Dir →");
         assert_eq!(keymap_entry_label([12, 0x05, 2, 0], "Off"), "LED Dir ←");
         assert_eq!(keymap_entry_label([12, 0x05, 0, 0], "Off"), "LED Dir");
         assert_eq!(keymap_entry_label([12, 0x06, 128, 0], "Off"), "LED Rec");
         assert_eq!(keymap_entry_label([12, 0x06, 1, 0], "Off"), "LED Custom");
-        assert_eq!(keymap_entry_label([0x0E, 0, 3, 0], "Off"), "Bluetooth 4");
-        assert_eq!(keymap_entry_label([0x0E, 0, 4, 0], "Off"), "Bluetooth 5");
-        assert_eq!(keymap_entry_label([0x0E, 3, 0, 0], "Off"), "Wireless Pair");
+        assert_eq!(keymap_entry_label([0x0E, 0, 3, 0], "Off"), "BT 4");
+        assert_eq!(keymap_entry_label([0x0E, 0, 4, 0], "Off"), "BT 5");
+        assert_eq!(keymap_entry_label([0x0E, 3, 0, 0], "Off"), "BT Pair");
         assert!(is_builtin_fn_entry([18, 0, 227, 44]));
         assert_eq!(keymap_entry_label([18, 0, 227, 44], "Off"), "Siri");
         assert_eq!(keymap_entry_label([18, 0, 0, 0], "Off"), "Open Web");
         assert_eq!(keymap_entry_label([19, 0, 0, 0], "Off"), "Web Driver");
         assert_eq!(keymap_entry_label([20, 1, 0, 0], "Off"), "DPI +");
         assert_eq!(keymap_entry_label([24, 0, 225, 4], "Off"), "Mod-Tap");
+    }
+
+    #[test]
+    fn fn_builtin_options_round_trip_and_match_labels_for_every_protocol() {
+        use crate::providers::akko::{decode_akko_keymap_entry, encode_akko_keymap_entry};
+        use crate::providers::aula::protocol::{
+            decode_aula_keymap_entry, encode_aula_keymap_entry,
+        };
+        use crate::providers::mchose::protocol::{
+            decode_mchose_keymap_entry, encode_mchose_keymap_entry,
+        };
+        use crate::providers::zuoya::protocol::{decode_via_keycode, encode_via_keycode};
+
+        // Akko / MonsGeek (RY5088 & YC3121)
+        for proto in [KeyboardProtocol::Ry5088, KeyboardProtocol::Yc3121] {
+            let opts = fn_builtin_options(proto);
+            assert!(!opts.is_empty());
+            for (label, entry) in opts {
+                assert!(is_builtin_fn_entry(entry), "{proto:?} {label}");
+                assert_eq!(keymap_entry_label(entry, "Off"), label);
+                assert!(!label.contains("Bluetooth"), "use BT shorthand: {label}");
+                let wire = encode_akko_keymap_entry(entry);
+                assert_eq!(
+                    decode_akko_keymap_entry(wire),
+                    entry,
+                    "Akko round-trip failed for {label} ({entry:02X?})"
+                );
+            }
+        }
+
+        // AULA Sinowealth F-series
+        for proto in [
+            KeyboardProtocol::AulaF75,
+            KeyboardProtocol::AulaF87,
+            KeyboardProtocol::AulaF99,
+            KeyboardProtocol::AulaF99Pro,
+            KeyboardProtocol::AulaF68,
+        ] {
+            let opts = fn_builtin_options(proto);
+            assert!(!opts.is_empty());
+            for (label, entry) in opts {
+                assert!(is_builtin_fn_entry(entry), "{proto:?} {label}");
+                assert_eq!(keymap_entry_label(entry, "Off"), label);
+                assert!(!label.contains("Bluetooth"), "use BT shorthand: {label}");
+                let wire = encode_aula_keymap_entry(entry);
+                assert_eq!(
+                    decode_aula_keymap_entry(wire),
+                    entry,
+                    "AULA round-trip failed for {label} ({entry:02X?})"
+                );
+            }
+        }
+
+        // MCHOSE RID-6 & RID-9
+        for proto in [
+            KeyboardProtocol::MchoseG75Pro,
+            KeyboardProtocol::MchoseRid6,
+            KeyboardProtocol::MchoseRid9,
+        ] {
+            let opts = fn_builtin_options(proto);
+            assert!(!opts.is_empty());
+            for (label, entry) in opts {
+                assert!(is_builtin_fn_entry(entry), "{proto:?} {label}");
+                assert_eq!(keymap_entry_label(entry, "Off"), label);
+                assert!(!label.contains("Bluetooth"), "use BT shorthand: {label}");
+                let wire = encode_mchose_keymap_entry(entry);
+                assert_eq!(
+                    decode_mchose_keymap_entry(wire),
+                    entry,
+                    "MCHOSE round-trip failed for {label} ({entry:02X?})"
+                );
+            }
+        }
+
+        // Zuoya VIA (v2 & v3)
+        let zuoya_opts = fn_builtin_options(KeyboardProtocol::Zuoya);
+        assert!(!zuoya_opts.is_empty());
+        for (label, entry) in zuoya_opts {
+            assert!(is_builtin_fn_entry(entry), "Zuoya {label}");
+            assert_eq!(keymap_entry_label(entry, "Off"), label);
+            assert!(!label.contains("Bluetooth"), "use BT shorthand: {label}");
+            for via_proto in [0x0009u16, 0x000Cu16] {
+                let kc = encode_via_keycode(entry, via_proto);
+                assert_ne!(kc, 0, "Zuoya encoded to KC_NO for {label}");
+                assert_eq!(
+                    decode_via_keycode(kc, via_proto),
+                    entry,
+                    "Zuoya VIA {via_proto:#X} round-trip failed for {label} ({entry:02X?})"
+                );
+            }
+        }
+
+        // Protocols without custom Fn opcodes expose no fake options
+        assert!(fn_builtin_options(KeyboardProtocol::AulaS75Pro).is_empty());
+        assert!(fn_builtin_options(KeyboardProtocol::RoyalKludge).is_empty());
     }
 }
