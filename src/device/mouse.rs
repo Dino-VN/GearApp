@@ -67,6 +67,8 @@ pub enum SensorKind {
     #[allow(dead_code)]
     Paw3320,
     Core26K,
+    Hero25K,
+    Pmw3366,
 }
 
 impl SensorKind {
@@ -83,6 +85,8 @@ impl SensorKind {
             Self::Paw3311 => "PAW3311",
             Self::Paw3320 => "PAW3320",
             Self::Core26K => "Core 26K",
+            Self::Hero25K => "HERO 25K",
+            Self::Pmw3366 => "PMW3366",
         }
     }
 
@@ -92,14 +96,18 @@ impl SensorKind {
             Self::Paw3950Ultra => 42_000,
             Self::Paw3950 | Self::Paw3950Dm => 30_000,
             Self::Paw3395Ultra | Self::Paw3395 | Self::Core26K => 26_000,
+            Self::Hero25K => 25_600,
             Self::Paw3395Se | Self::Paw3311 => 18_000,
             Self::Paw3315 => 16_000,
+            Self::Pmw3366 => 12_000,
             Self::Paw3320 => 10_000,
         }
     }
 
     pub fn min_dpi(self) -> u32 {
         match self {
+            Self::Hero25K => 100,
+            Self::Pmw3366 => 200,
             Self::Paw3950Ultra | Self::Paw3955Master => 50,
             _ => 50,
         }
@@ -116,7 +124,9 @@ impl SensorKind {
             Self::Paw3395Se | Self::Core26K | Self::Paw3395 | Self::Paw3395Ultra => {
                 LodMode::TwoStep
             }
-            Self::Paw3311 | Self::Paw3315 | Self::Paw3320 => LodMode::None,
+            Self::Paw3311 | Self::Paw3315 | Self::Paw3320 | Self::Hero25K | Self::Pmw3366 => {
+                LodMode::None
+            }
         }
     }
 }
@@ -230,10 +240,24 @@ pub enum ButtonSlot {
     Middle = 2,
     Back = 3,
     Forward = 4,
+    /// On 6-button mice: DPI button. On Logitech G502: G6 Sniper / DPI Shift thumb button.
     Dpi = 5,
+    /// Logitech G502 G7 (rear button on left edge of LMB).
+    DpiDown = 6,
+    /// Logitech G502 G8 (front button on left edge of LMB).
+    DpiUp = 7,
+    /// Logitech G502 G9 (profile cycle button behind scroll wheel).
+    Profile = 8,
+    /// Logitech G502 horizontal scroll wheel tilt left.
+    ScrollLeft = 9,
+    /// Logitech G502 horizontal scroll wheel tilt right.
+    ScrollRight = 10,
 }
 
 impl ButtonSlot {
+    pub const COUNT: usize = 11;
+
+    /// Standard 6-button mouse layout (ATK / VXE / CompX / BitMouse).
     pub const ALL: [Self; 6] = [
         Self::Left,
         Self::Right,
@@ -241,6 +265,21 @@ impl ButtonSlot {
         Self::Back,
         Self::Forward,
         Self::Dpi,
+    ];
+
+    /// Full 11-button Logitech G502 layout (G1–G9 + Scroll Tilt Left/Right).
+    pub const LOGITECH_G502: [Self; 11] = [
+        Self::Left,
+        Self::Right,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+        Self::Dpi,
+        Self::DpiDown,
+        Self::DpiUp,
+        Self::Profile,
+        Self::ScrollLeft,
+        Self::ScrollRight,
     ];
 
     pub const fn index(self) -> usize {
@@ -255,6 +294,19 @@ impl ButtonSlot {
             Self::Back => ButtonBinding::SideBack,
             Self::Forward => ButtonBinding::SideForward,
             Self::Dpi => ButtonBinding::DpiCycle,
+            Self::DpiDown => ButtonBinding::DpiDown,
+            Self::DpiUp => ButtonBinding::DpiUp,
+            Self::Profile => ButtonBinding::ProfileCycle,
+            Self::ScrollLeft => ButtonBinding::ScrollLeft,
+            Self::ScrollRight => ButtonBinding::ScrollRight,
+        }
+    }
+
+    pub const fn default_binding_for(self, is_logitech: bool) -> ButtonBinding {
+        if is_logitech && matches!(self, Self::Dpi) {
+            ButtonBinding::DpiShift
+        } else {
+            self.default_binding()
         }
     }
 }
@@ -269,9 +321,13 @@ pub enum ButtonBinding {
     DoubleClick,
     ScrollUp,
     ScrollDown,
+    ScrollLeft,
+    ScrollRight,
     DpiCycle,
     DpiUp,
     DpiDown,
+    DpiShift,
+    GShift,
     PollingRateCycle,
     ProfileCycle,
     PlayPause,
@@ -289,7 +345,7 @@ pub enum ButtonBinding {
 }
 
 impl ButtonBinding {
-    pub const fn default_six() -> [Self; 6] {
+    pub const fn default_all() -> [Self; ButtonSlot::COUNT] {
         [
             Self::LeftClick,
             Self::RightClick,
@@ -297,6 +353,11 @@ impl ButtonBinding {
             Self::SideBack,
             Self::SideForward,
             Self::DpiCycle,
+            Self::DpiDown,
+            Self::DpiUp,
+            Self::ProfileCycle,
+            Self::ScrollLeft,
+            Self::ScrollRight,
         ]
     }
 }
@@ -308,6 +369,7 @@ pub struct MouseSettings {
     pub active_dpi_index: usize,
     pub max_dpi_stages: usize,
     pub profile_index: u8,
+    pub profile_count: u8,
     /// Lift-off distance protocol value (sensor-dependent: e.g. `1..=11` for 11-step, `3/1/2` for 3-step, `1/2` for 2-step).
     pub lod_level: u8,
     pub debounce_ms: u8,
@@ -328,8 +390,8 @@ pub struct MouseSettings {
     pub dpi_led_brightness: u8,
     /// DPI indicator LED breathing speed (`0 = Slow`, `1 = Medium`, `2 = Fast`).
     pub dpi_led_speed: u8,
-    /// Configured action for each of the 6 physical buttons (Left, Right, Middle, Back, Forward, DPI).
-    pub button_bindings: [ButtonBinding; 6],
+    /// Configured action for each physical button (slots `0..6` standard, `0..11` on G502).
+    pub button_bindings: [ButtonBinding; ButtonSlot::COUNT],
 }
 
 impl Default for MouseSettings {
@@ -345,6 +407,7 @@ impl Default for MouseSettings {
             active_dpi_index: 1,
             max_dpi_stages: 4,
             profile_index: 0,
+            profile_count: 4,
             lod_level: 1,
             debounce_ms: 4,
             motion_sync: true,
@@ -358,7 +421,7 @@ impl Default for MouseSettings {
             dpi_led_mode: 1,
             dpi_led_brightness: 1,
             dpi_led_speed: 1,
-            button_bindings: ButtonBinding::default_six(),
+            button_bindings: ButtonBinding::default_all(),
         }
     }
 }
@@ -373,6 +436,10 @@ impl MouseSettings {
 
     pub fn active_stage_count(&self) -> usize {
         self.max_dpi_stages.clamp(1, self.dpi_stages.len().max(1))
+    }
+
+    pub fn active_profile_count(&self) -> u8 {
+        self.profile_count.clamp(1, 5)
     }
 
     pub fn lod_label(&self) -> &'static str {

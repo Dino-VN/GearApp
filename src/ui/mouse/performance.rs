@@ -88,43 +88,46 @@ impl GearAppView {
             },
         );
 
-        // Debounce
-        let deb_chips: Vec<_> = [0u8, 1, 2, 4, 8, 15]
-            .into_iter()
-            .map(|ms| {
-                let did = dev.id.clone();
-                compact_segment(
-                    ("v2-mdeb", ms as usize),
-                    ms.to_string(),
-                    s.debounce_ms == ms,
-                    p,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(
-                        DeviceCommand::SetDebounceMs {
-                            device_id: did.clone(),
-                            ms,
-                        },
+        // Debounce (ATK / COMPX / BitMouse)
+        let debounce_group: Option<AnyElement> = dev.supports_mouse_debounce().then(|| {
+            let deb_chips: Vec<_> = [0u8, 1, 2, 4, 8, 15]
+                .into_iter()
+                .map(|ms| {
+                    let did = dev.id.clone();
+                    compact_segment(
+                        ("v2-mdeb", ms as usize),
+                        ms.to_string(),
+                        s.debounce_ms == ms,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(
+                            DeviceCommand::SetDebounceMs {
+                                device_id: did.clone(),
+                                ms,
+                            },
+                            cx,
+                        );
+                    }))
+                })
+                .collect();
+            inspector_group(
+                vec![
+                    mouse_section_head(
+                        tr_pair(lang, "Độ trễ chống dội phím", "Debounce time"),
+                        Some(HelpTopic::Debounce),
+                        Some(format!("{} ms", s.debounce_ms)),
+                        p,
                         cx,
-                    );
-                }))
-            })
-            .collect();
-        let debounce_group = inspector_group(
-            vec![
-                mouse_section_head(
-                    tr_pair(lang, "Độ trễ chống dội phím", "Debounce time"),
-                    Some(HelpTopic::Debounce),
-                    Some(format!("{} ms", s.debounce_ms)),
-                    p,
-                    cx,
-                )
-                .into_any_element(),
-                compact_track(p, deb_chips).into_any_element(),
-            ],
-            p,
-            false,
-        );
+                    )
+                    .into_any_element(),
+                    compact_track(p, deb_chips).into_any_element(),
+                ],
+                p,
+                false,
+            )
+            .into_any_element()
+        });
 
         // Sensor sampling mode + LOD
         let supports_max_fps = !matches!(
@@ -330,8 +333,10 @@ impl GearAppView {
                 cx,
             )
             .into_any_element(),
-            sensor_seg.into_any_element(),
         ];
+        if dev.supports_mouse_sensor_mode() {
+            sensor_children.push(sensor_seg.into_any_element());
+        }
         if let Some(lod_el) = lod_section {
             sensor_children.push(lod_el);
         }
@@ -376,7 +381,9 @@ impl GearAppView {
                 cx,
             )
             .into_any_element(),
-            make_motion_row(
+        ];
+        if dev.supports_mouse_motion_sync() {
+            motion_rows.push(make_motion_row(
                 "v2-sw-ms",
                 "Motion Sync",
                 tr_pair(
@@ -396,8 +403,10 @@ impl GearAppView {
                     );
                 }),
                 cx,
-            ),
-            make_motion_row(
+            ));
+        }
+        if dev.supports_mouse_ripple_control() {
+            motion_rows.push(make_motion_row(
                 "v2-sw-rp",
                 tr_pair(lang, "Lọc rung (Ripple Control)", "Ripple Control"),
                 tr_pair(
@@ -417,29 +426,29 @@ impl GearAppView {
                     );
                 }),
                 cx,
+            ));
+        }
+        motion_rows.push(make_motion_row(
+            "v2-sw-as",
+            tr_pair(lang, "Gióng thẳng (Angle Snapping)", "Angle Snapping"),
+            tr_pair(
+                lang,
+                "Làm thẳng đường rê ngang/dọc khi vẽ",
+                "Straighten horizontal/vertical sweeps",
             ),
-            make_motion_row(
-                "v2-sw-as",
-                tr_pair(lang, "Gióng thẳng (Angle Snapping)", "Angle Snapping"),
-                tr_pair(
-                    lang,
-                    "Làm thẳng đường rê ngang/dọc khi vẽ",
-                    "Straighten horizontal/vertical sweeps",
-                ),
-                HelpTopic::Snap,
-                val_as,
-                Box::new(move |this, cx| {
-                    this.send(
-                        DeviceCommand::SetAngleSnapping {
-                            device_id: id_as.clone(),
-                            enabled: !val_as,
-                        },
-                        cx,
-                    );
-                }),
-                cx,
-            ),
-        ];
+            HelpTopic::Snap,
+            val_as,
+            Box::new(move |this, cx| {
+                this.send(
+                    DeviceCommand::SetAngleSnapping {
+                        device_id: id_as.clone(),
+                        enabled: !val_as,
+                    },
+                    cx,
+                );
+            }),
+            cx,
+        ));
         if dev.has_long_range {
             motion_rows.push(make_motion_row(
                 "v2-sw-lr",
@@ -502,49 +511,52 @@ impl GearAppView {
             })
             .collect();
 
-        let sleep_group = inspector_group(
-            vec![
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        s_label(tr_pair(lang, "Ngủ thông minh", "Smart sleep"), 13.5, p.ink)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        s_toggle("v2-sw-sleep", sleep_on, true, p).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.send(
-                                    DeviceCommand::SetSleep {
-                                        device_id: id_sleep_sw.clone(),
-                                        enabled: !sleep_on,
-                                        secs: if sleep_secs >= 30 { sleep_secs } else { 180 },
-                                    },
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                    .into_any_element(),
-                compact_track(p, sleep_chips)
-                    .when(!sleep_on, |d| d.opacity(0.45))
-                    .into_any_element(),
-            ],
-            p,
-            false,
-        );
+        let sleep_group: Option<AnyElement> = dev.supports_mouse_sleep().then(|| {
+            inspector_group(
+                vec![
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            s_label(tr_pair(lang, "Ngủ thông minh", "Smart sleep"), 13.5, p.ink)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            s_toggle("v2-sw-sleep", sleep_on, true, p).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.send(
+                                        DeviceCommand::SetSleep {
+                                            device_id: id_sleep_sw.clone(),
+                                            enabled: !sleep_on,
+                                            secs: if sleep_secs >= 30 { sleep_secs } else { 180 },
+                                        },
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                        .into_any_element(),
+                    compact_track(p, sleep_chips)
+                        .when(!sleep_on, |d| d.opacity(0.45))
+                        .into_any_element(),
+                ],
+                p,
+                false,
+            )
+            .into_any_element()
+        });
 
         div()
             .w_full()
             .flex()
             .flex_col()
             .child(polling_group)
-            .child(debounce_group)
+            .children(debounce_group)
             .child(sensor_group)
             .child(motion_group)
-            .child(sleep_group)
+            .children(sleep_group)
             .into_any_element()
     }
 }

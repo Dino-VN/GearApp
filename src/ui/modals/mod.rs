@@ -139,12 +139,23 @@ impl GearAppView {
                                     this.studio_toast("Đã khôi phục cài đặt gốc", cx);
                                 }
                                 ConfirmAction::ResetMouseButtons(id) => {
-                                    for slot in ButtonSlot::ALL {
+                                    let is_logitech = this
+                                        .core
+                                        .read(cx)
+                                        .selected_device()
+                                        .filter(|d| d.id == *id)
+                                        .is_some_and(|d| d.is_logitech());
+                                    let slots: &[ButtonSlot] = if is_logitech {
+                                        &ButtonSlot::LOGITECH_G502
+                                    } else {
+                                        &ButtonSlot::ALL
+                                    };
+                                    for &slot in slots {
                                         this.send(
                                             DeviceCommand::SetButtonBinding {
                                                 device_id: id.clone(),
                                                 slot,
-                                                binding: slot.default_binding(),
+                                                binding: slot.default_binding_for(is_logitech),
                                             },
                                             cx,
                                         );

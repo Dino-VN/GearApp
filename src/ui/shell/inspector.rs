@@ -42,7 +42,17 @@ impl GearAppView {
                 .as_ref()
                 .map(|k| k.profile_index)
                 .unwrap_or(dev.settings.profile_index);
-            let profile_btns: Vec<_> = (0u8..4)
+            let profile_count = if dev.is_keyboard() {
+                4u8
+            } else {
+                dev.mouse_profile_count()
+            };
+            let track_w = match profile_count {
+                0..=3 => 104.0,
+                4 => 130.0,
+                _ => 158.0,
+            };
+            let profile_btns: Vec<_> = (0u8..profile_count)
                 .map(|idx| {
                     let active = cur_profile == idx;
                     let did = dev.id.clone();
@@ -71,7 +81,7 @@ impl GearAppView {
                 })
                 .collect();
             compact_track(p, profile_btns)
-                .w(px(130.0))
+                .w(px(track_w))
                 .into_any_element()
         };
 

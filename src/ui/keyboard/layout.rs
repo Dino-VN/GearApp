@@ -553,8 +553,14 @@ mod tests {
         // Extended HID keys & modifier combos
         assert_eq!(keymap_entry_label([0, 0, 104, 0], "Off"), "F13");
         assert_eq!(keymap_entry_label([0, 0x01, 82, 0], "Off"), "Ctrl+↑");
-        assert_eq!(keymap_entry_label([0, 0x03, 41, 0], "Off"), "Ctrl+Shift+Esc");
-        assert_eq!(keymap_entry_label([0, 0x0A, 114, 0], "Off"), "Shift+Win+F23");
+        assert_eq!(
+            keymap_entry_label([0, 0x03, 41, 0], "Off"),
+            "Ctrl+Shift+Esc"
+        );
+        assert_eq!(
+            keymap_entry_label([0, 0x0A, 114, 0], "Off"),
+            "Shift+Win+F23"
+        );
         assert_eq!(keymap_entry_label([0, 0, 4, 5], "Off"), "A+B");
 
         // System / Mac consumer / Mic / App / Profile

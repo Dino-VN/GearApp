@@ -2,8 +2,8 @@
 
 use gpui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 
-use crate::app::{GearAppView, TestButton, button_binding_label, button_slot_label};
-use crate::device::{ButtonBinding, ButtonSlot, DeviceState};
+use crate::app::{GearAppView, TestButton, button_binding_label, button_slot_label_for};
+use crate::device::{ButtonBinding, DeviceState};
 use crate::ui::kit::{
     StudioPalette, inspector_group, s_btn, s_btn_danger, s_label, s_notice, s_option, s_seg_item,
     s_seg_track, tr_pair,
@@ -21,16 +21,23 @@ impl GearAppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = &dev.settings;
-        let sel_slot = self.selected_button_slot;
+        let slots = dev.button_slots();
+        let is_logitech = dev.is_logitech();
+        let sel_slot = if slots.contains(&self.selected_button_slot) {
+            self.selected_button_slot
+        } else {
+            slots[0]
+        };
         let cur_bind = s.button_bindings[sel_slot.index()];
         let is_recording = self.recording_key_slot == Some(sel_slot);
 
-        let slot_rows: Vec<AnyElement> = ButtonSlot::ALL
-            .into_iter()
+        let slot_rows: Vec<AnyElement> = slots
+            .iter()
+            .copied()
             .map(|slot| {
                 let active = slot == sel_slot;
                 let bound = s.button_bindings[slot.index()];
-                let is_def = bound == slot.default_binding();
+                let is_def = bound == slot.default_binding_for(is_logitech);
                 div()
                     .id(("v2-mb-slot", slot.index()))
                     .w_full()
@@ -53,7 +60,7 @@ impl GearAppView {
                     }))
                     .child(
                         s_label(
-                            button_slot_label(slot, lang),
+                            button_slot_label_for(slot, is_logitech, lang),
                             12.5,
                             if active { p.deep } else { p.ink },
                         )
@@ -123,25 +130,42 @@ impl GearAppView {
         );
 
         let supports_polling = dev.supports_polling_rate_bind();
+        let supports_double_click = dev.supports_double_click_bind();
+        let supports_tilt = dev.supports_tilt_scroll_bind();
+        let supports_dpi_shift = dev.supports_dpi_shift_bind();
         let options: Vec<(ButtonBinding, bool)> = match active_cat {
-            0 => vec![
-                (ButtonBinding::LeftClick, true),
-                (ButtonBinding::RightClick, true),
-                (ButtonBinding::MiddleClick, true),
-                (ButtonBinding::SideBack, true),
-                (ButtonBinding::SideForward, true),
-                (ButtonBinding::DoubleClick, true),
-                (ButtonBinding::ScrollUp, true),
-                (ButtonBinding::ScrollDown, true),
-                (ButtonBinding::Disabled, true),
-            ],
-            1 => vec![
-                (ButtonBinding::DpiCycle, true),
-                (ButtonBinding::DpiUp, true),
-                (ButtonBinding::DpiDown, true),
-                (ButtonBinding::PollingRateCycle, supports_polling),
-                (ButtonBinding::ProfileCycle, true),
-            ],
+            0 => {
+                let mut opts = vec![
+                    (ButtonBinding::LeftClick, true),
+                    (ButtonBinding::RightClick, true),
+                    (ButtonBinding::MiddleClick, true),
+                    (ButtonBinding::SideBack, true),
+                    (ButtonBinding::SideForward, true),
+                    (ButtonBinding::DoubleClick, supports_double_click),
+                    (ButtonBinding::ScrollUp, true),
+                    (ButtonBinding::ScrollDown, true),
+                ];
+                if supports_tilt {
+                    opts.push((ButtonBinding::ScrollLeft, true));
+                    opts.push((ButtonBinding::ScrollRight, true));
+                }
+                opts.push((ButtonBinding::Disabled, true));
+                opts
+            }
+            1 => {
+                let mut opts = vec![
+                    (ButtonBinding::DpiCycle, true),
+                    (ButtonBinding::DpiUp, true),
+                    (ButtonBinding::DpiDown, true),
+                    (ButtonBinding::PollingRateCycle, supports_polling),
+                    (ButtonBinding::ProfileCycle, true),
+                ];
+                if supports_dpi_shift {
+                    opts.push((ButtonBinding::DpiShift, true));
+                    opts.push((ButtonBinding::GShift, true));
+                }
+                opts
+            }
             2 => vec![
                 (ButtonBinding::PlayPause, true),
                 (ButtonBinding::NextTrack, true),
@@ -244,7 +268,7 @@ impl GearAppView {
                 format!(
                     "{} {}",
                     tr_pair(lang, "Gán cho", "Assign to"),
-                    button_slot_label(sel_slot, lang)
+                    button_slot_label_for(sel_slot, is_logitech, lang)
                 ),
                 None,
                 None,
@@ -316,12 +340,14 @@ impl GearAppView {
             "Reset all mouse buttons?",
         )
         .to_string();
-        let reset_body = tr_pair(
-            lang,
-            "Toàn bộ 6 nút chuột của hồ sơ hiện tại sẽ trở về chức năng gốc.",
-            "All 6 buttons on the current profile will return to factory defaults.",
-        )
-        .to_string();
+        let slot_count = slots.len();
+        let reset_body = if lang == "vi" {
+            format!("Toàn bộ {slot_count} nút chuột của hồ sơ hiện tại sẽ trở về chức năng gốc.")
+        } else {
+            format!(
+                "All {slot_count} buttons on the current profile will return to factory defaults."
+            )
+        };
         let reset_lbl = tr_pair(lang, "Đặt lại", "Reset").to_string();
         let reset_group = inspector_group(
             vec![

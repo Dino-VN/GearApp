@@ -77,7 +77,8 @@ pub const S75PRO_REMAPPABLE_SLOTS: &[u8] = &[
     37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 67, 120, // Row 2: Tab..], \, End
     55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 85, // Row 3: Caps..', Enter
     73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 101, // Row 4: LShift../, RShift, Up
-    91, 92, 93, 94, 95, 98, 99, 100, 102, // Row 5: LCtrl..RAlt, RCtrl, Left, Down, Right (Fn=96 excluded)
+    91, 92, 93, 94, 95, 98, 99, 100,
+    102, // Row 5: LCtrl..RAlt, RCtrl, Left, Down, Right (Fn=96 excluded)
 ];
 
 /// All 80 physical LED/key slots on AULA S75 Pro (including Fn slot 96 which has an LED).
@@ -324,7 +325,7 @@ pub fn encode_s75pro_keymap_entry(entry: [u8; 4], is_default: bool) -> [u8; 4] {
         1 => {
             if entry[1] == 0 && entry[2] == 245 {
                 return match entry[3] {
-                    1 => [0x01, 0x03, 0x01, 0x00],  // Wheel up
+                    1 => [0x01, 0x03, 0x01, 0x00],    // Wheel up
                     0xFF => [0x01, 0x03, 0xFF, 0x00], // Wheel down
                     _ => [0x00, 0x00, 0x00, 0x00],
                 };
@@ -1249,10 +1250,7 @@ mod tests {
             dazzle: true,
             option: 1,
         });
-        assert_eq!(
-            lp,
-            [10, 0xFF, 0x80, 0x00, 0, 0, 0, 0, 1, 5, 3, 1, 0, 0]
-        );
+        assert_eq!(lp, [10, 0xFF, 0x80, 0x00, 0, 0, 0, 0, 1, 5, 3, 1, 0, 0]);
         let short = dongle_short(DONGLE_CMD_LIGHT, &lp);
         assert_eq!(short[0], 0x05);
         assert_eq!(short[1], 0x10);
@@ -1376,8 +1374,14 @@ mod tests {
         assert!(is_compatible_s75pro_product("SONiX USB DEVICE", true));
         assert!(!is_compatible_s75pro_product("AULA F108 Pro", true));
         assert!(!is_compatible_s75pro_product("AULA L99", true));
-        assert!(is_compatible_s75pro_product("2.4G Wireless Receiver", false));
-        assert!(!is_compatible_s75pro_product("Apple Internal Keyboard", false));
+        assert!(is_compatible_s75pro_product(
+            "2.4G Wireless Receiver",
+            false
+        ));
+        assert!(!is_compatible_s75pro_product(
+            "Apple Internal Keyboard",
+            false
+        ));
     }
 
     #[test]

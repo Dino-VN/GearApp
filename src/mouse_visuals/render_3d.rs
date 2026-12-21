@@ -30,8 +30,9 @@ use zeroize::Zeroizing;
 
 use super::fetch::{cache_dir, fetch_bytes, write_file_atomic};
 use super::parts::{
-    PART_BOTTOM_BASE, PART_LEFT_CLICK, PART_RIGHT_CLICK, PART_SCROLL_WHEEL, PART_SIDE_BACK,
-    PART_SIDE_FORWARD, Shape, reference_point, reference_scale,
+    PART_BOTTOM_BASE, PART_COUNT, PART_DPI_DOWN, PART_DPI_UP, PART_LEFT_CLICK, PART_PROFILE_BTN,
+    PART_RIGHT_CLICK, PART_SCROLL_WHEEL, PART_SIDE_BACK, PART_SIDE_FORWARD, PART_SNIPER, Shape,
+    reference_point, reference_scale,
 };
 
 mod vault {
@@ -62,7 +63,15 @@ pub fn resolve_model_slug(model_name: &str) -> Option<&'static str> {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| word == token)
     };
-    if has("a9") {
+    if lower.contains("g502") || lower.contains("g502x") {
+        if lower.contains("hero")
+            || (has("g502") && !lower.contains("g502 x") && !lower.contains("g502x"))
+        {
+            Some("g502-hero")
+        } else {
+            Some("g502-x")
+        }
+    } else if has("a9") {
         Some("a9")
     } else if has("f1") || has("f1s") {
         Some(if has("v3") || lower.contains("3.0") {
@@ -129,7 +138,9 @@ impl RenderedMouse3D {
 }
 
 fn disk_cache_path(slug: &str) -> Option<PathBuf> {
-    Some(cache_dir("mouse-models")?.join(format!("{slug}-v2.gm3d.enc")))
+    // Bump when a packed mesh's handedness or pick regions change. Keeping a
+    // stale cached blob here would make a bundled model fix appear ineffective.
+    Some(cache_dir("mouse-models")?.join(format!("{slug}-v4.gm3d.enc")))
 }
 
 /// Also check local repo/bundle `assets/models/<slug>.gm3d.enc` for local dev & offline bundles.
@@ -534,18 +545,18 @@ impl Finish {
         }
     }
 
-    fn palette(shape: Shape, color: u32, hover: Option<u8>, pressed: u8) -> [Self; 7] {
+    fn palette(shape: Shape, color: u32, hover: Option<u8>, pressed: u8) -> [Self; PART_COUNT] {
         use super::images::{paint, x1};
         let shell = match color {
             x1::BLACK => Self::new(color, 0.48, 0.024, 0.0),
-            x1::WHITE => Self::new(color, 0.65, 0.095, 0.0),
+            x1::WHITE | paint::G502_WHITE => Self::new(color, 0.65, 0.095, 0.0),
             x1::RED | x1::PURPLE | x1::V1_RED | x1::V1_PURPLE => {
                 Self::new(color, 0.52, 0.047, 1.42)
             }
             x1::SILVER => Self::new(color, 0.56, 0.10, 0.81),
             _ => Self::new(color, 0.64, 0.043, 0.0),
         };
-        let mut finishes = [shell; 7];
+        let mut finishes = [shell; PART_COUNT];
         finishes[PART_BOTTOM_BASE as usize] = Self::new(0x151515, 0.66, 0.016, 0.0);
         finishes[PART_SCROLL_WHEEL as usize] = Self::new(0x141414, 0.55, 0.032, 0.0);
         // Match the shell unless the product view shows separate button trim.
@@ -566,10 +577,35 @@ impl Finish {
             }
             (Shape::X1, x1::RED) => Self::new(0x371414, 0.52, 0.04, 0.12),
             (Shape::X1, x1::PURPLE) => Self::new(0x241c32, 0.52, 0.04, 0.12),
+            (Shape::G502X | Shape::G502Hero, _) => Self::new(color, 0.58, 0.032, 0.0),
             _ => shell,
         };
-        finishes[PART_SIDE_FORWARD as usize] = thumb;
-        finishes[PART_SIDE_BACK as usize] = thumb;
+        if matches!(shape, Shape::G502X | Shape::G502Hero) {
+            let is_white = matches!(color, x1::WHITE | paint::G502_WHITE);
+            let trim = if is_white {
+                Self::new(0xc8cdd4, 0.54, 0.06, 0.0)
+            } else {
+                Self::new(0x23262a, 0.48, 0.036, 0.0)
+            };
+            let wheel = if shape == Shape::G502Hero {
+                Self::new(0x2a2d32, 0.36, 0.09, 0.45)
+            } else if is_white {
+                Self::new(0x26292e, 0.46, 0.06, 0.15)
+            } else {
+                Self::new(0x1b1e22, 0.44, 0.055, 0.18)
+            };
+            finishes[PART_BOTTOM_BASE as usize] = Self::new(0x101214, 0.7, 0.012, 0.0);
+            finishes[PART_SCROLL_WHEEL as usize] = wheel;
+            finishes[PART_SIDE_FORWARD as usize] = trim;
+            finishes[PART_SIDE_BACK as usize] = trim;
+            finishes[PART_SNIPER as usize] = trim;
+            finishes[PART_DPI_DOWN as usize] = trim;
+            finishes[PART_DPI_UP as usize] = trim;
+            finishes[PART_PROFILE_BTN as usize] = trim;
+        } else {
+            finishes[PART_SIDE_FORWARD as usize] = thumb;
+            finishes[PART_SIDE_BACK as usize] = thumb;
+        }
         for (bit, id) in [
             PART_LEFT_CLICK,
             PART_RIGHT_CLICK,
@@ -580,10 +616,23 @@ impl Finish {
         .into_iter()
         .enumerate()
         {
-            let f = &mut finishes[id as usize];
             if pressed & (1 << bit) != 0 {
-                *f = Self::new(0xfc7c5e, 0.56, 0.14, 0.0);
-            } else if hover == Some(id) {
+                finishes[id as usize] = Self::new(0xfc7c5e, 0.56, 0.14, 0.0);
+            }
+        }
+        if let Some(id) = hover
+            && (id as usize) < PART_COUNT
+            && !matches!(id, PART_BOTTOM_BASE | super::parts::PART_TOP_SHELL)
+        {
+            let is_pressed = matches!(
+                (id, pressed),
+                (PART_LEFT_CLICK, m) if m & 1 != 0
+            ) || matches!((id, pressed), (PART_RIGHT_CLICK, m) if m & 2 != 0)
+                || matches!((id, pressed), (PART_SCROLL_WHEEL, m) if m & 4 != 0)
+                || matches!((id, pressed), (PART_SIDE_BACK, m) if m & 8 != 0)
+                || matches!((id, pressed), (PART_SIDE_FORWARD, m) if m & 16 != 0);
+            if !is_pressed {
+                let f = &mut finishes[id as usize];
                 let coral = Self::new(0xff9478, 0.58, 0.1, 0.0);
                 for (c, b) in f.diffuse.iter_mut().zip(coral.diffuse) {
                     *c = 0.45 * *c + 0.55 * b;
@@ -882,7 +931,8 @@ pub fn render_mouse_3d_quality(
 
             let (part, ao) = shape.surface(p, n);
             let v = normalize3([center - x, y - center, focal]);
-            (part, materials[part as usize].shade(rotate(n), v, ao))
+            let rgb = materials[part as usize].shade(rotate(n), v, ao);
+            (part, rgb)
         };
 
         if high_quality {
@@ -1052,6 +1102,13 @@ mod tests {
         );
         assert_eq!(resolve_model_slug("ATK Z1"), None);
         assert_eq!(resolve_model_slug("Other R10"), None);
+        assert_eq!(resolve_model_slug("Logitech G502 X"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("G502 X Lightspeed"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("G502 X Plus"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("G502X"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("G502 HERO"), Some("g502-hero"));
+        assert_eq!(resolve_model_slug("G502 Lightspeed"), Some("g502-hero"));
+        assert_eq!(resolve_model_slug("G502"), Some("g502-hero"));
     }
 
     #[test]
@@ -1146,6 +1203,125 @@ mod tests {
         }
         if let Some(sheet) = gallery {
             sheet.save("/tmp/gearapp-mice-3d.png").unwrap();
+        }
+    }
+
+    #[test]
+    fn logitech_models_verify_and_dump_quality_views() {
+        if !is_3d_vault_available() {
+            return;
+        }
+        let dump_dir =
+            std::env::var_os("GEARAPP_DUMP_3D").map(|_| PathBuf::from("/tmp/g502-check"));
+        if let Some(out) = &dump_dir {
+            fs::create_dir_all(out).unwrap();
+        }
+        for (slug, color) in [("g502-x", 0x1b1d1f), ("g502-hero", 0x1b1d1f)] {
+            let bytes = fs::read(format!("assets/models/{slug}.gm3d.enc")).unwrap();
+            let mesh = open_encrypted_model(&bytes, slug).expect("Logitech asset decrypts");
+            assert!((24_000..=32_000).contains(&(mesh.indices.len() / 3)));
+            let mut total_part_hits = [0usize; PART_COUNT];
+            for (label, yaw, pitch) in [
+                ("three-quarter", THREE_QUARTER.0, THREE_QUARTER.1),
+                ("top", TOP.0, TOP.1),
+                ("side", SIDE.0, SIDE.1),
+            ] {
+                let rendered =
+                    render_mouse_3d_quality(&mesh, yaw, pitch, color, None, 0, 512, true);
+                assert!(rendered.pick_map.iter().filter(|&&p| p != 0xff).count() > 8_000);
+                for &part in rendered.pick_map.iter() {
+                    if (part as usize) < PART_COUNT {
+                        total_part_hits[part as usize] += 1;
+                    }
+                }
+                if label == "three-quarter" {
+                    let mut wheel = (0usize, 0usize, 0usize);
+                    for (i, &part) in rendered.pick_map.iter().enumerate() {
+                        if part == PART_SCROLL_WHEEL {
+                            wheel.0 += i % 512;
+                            wheel.1 += i / 512;
+                            wheel.2 += 1;
+                        }
+                    }
+                    assert!(
+                        wheel.2 > 100 && wheel.0 < 256 * wheel.2 && wheel.1 < 256 * wheel.2,
+                        "{slug}: default 3/4 view should put scroll wheel in upper-left"
+                    );
+                }
+                if let Some(out) = &dump_dir {
+                    let rgba = rendered.image.as_bytes(0).unwrap();
+                    let mut image = RgbaImage::from_pixel(512, 512, image::Rgba([18, 21, 27, 255]));
+                    for (dst, src) in image.pixels_mut().zip(rgba.as_chunks::<4>().0) {
+                        *dst = image::Rgba([src[2], src[1], src[0], src[3]]);
+                    }
+                    image.save(out.join(format!("{slug}-{label}.png"))).unwrap();
+                    let mut map = RgbaImage::from_pixel(512, 512, image::Rgba([12, 14, 18, 255]));
+                    for (dst, &part) in map.pixels_mut().zip(rendered.pick_map.iter()) {
+                        *dst = match part {
+                            PART_BOTTOM_BASE => image::Rgba([70, 70, 78, 255]),
+                            PART_TOP_SHELL => image::Rgba([180, 180, 190, 255]),
+                            PART_SCROLL_WHEEL => image::Rgba([255, 210, 50, 255]),
+                            PART_LEFT_CLICK => image::Rgba([70, 140, 255, 255]),
+                            PART_RIGHT_CLICK => image::Rgba([90, 220, 120, 255]),
+                            PART_SIDE_FORWARD => image::Rgba([255, 100, 100, 255]),
+                            PART_SIDE_BACK => image::Rgba([220, 90, 220, 255]),
+                            PART_SNIPER => image::Rgba([255, 165, 50, 255]),
+                            PART_DPI_DOWN => image::Rgba([80, 220, 230, 255]),
+                            PART_DPI_UP => image::Rgba([140, 110, 255, 255]),
+                            PART_PROFILE_BTN => image::Rgba([255, 255, 120, 255]),
+                            _ => image::Rgba([12, 14, 18, 255]),
+                        };
+                    }
+                    map.save(out.join(format!("{slug}-{label}-pick-map.png"))).unwrap();
+                }
+            }
+            for part in [
+                PART_SCROLL_WHEEL,
+                PART_LEFT_CLICK,
+                PART_RIGHT_CLICK,
+                PART_SIDE_FORWARD,
+                PART_SIDE_BACK,
+                PART_SNIPER,
+                PART_DPI_DOWN,
+                PART_DPI_UP,
+                PART_PROFILE_BTN,
+            ] {
+                assert!(
+                    total_part_hits[part as usize] > 150,
+                    "{slug} missing pick region for part {part}: {} pixels",
+                    total_part_hits[part as usize]
+                );
+            }
+            if let Some(out) = &dump_dir {
+                let pick = render_mouse_3d_quality(
+                    &mesh,
+                    THREE_QUARTER.0,
+                    THREE_QUARTER.1,
+                    color,
+                    None,
+                    0,
+                    512,
+                    true,
+                );
+                let mut map = RgbaImage::from_pixel(512, 512, image::Rgba([12, 14, 18, 255]));
+                for (dst, &part) in map.pixels_mut().zip(pick.pick_map.iter()) {
+                    *dst = match part {
+                        PART_BOTTOM_BASE => image::Rgba([70, 70, 78, 255]),
+                        PART_TOP_SHELL => image::Rgba([180, 180, 190, 255]),
+                        PART_SCROLL_WHEEL => image::Rgba([255, 210, 50, 255]),
+                        PART_LEFT_CLICK => image::Rgba([70, 140, 255, 255]),
+                        PART_RIGHT_CLICK => image::Rgba([90, 220, 120, 255]),
+                        PART_SIDE_FORWARD => image::Rgba([255, 100, 100, 255]),
+                        PART_SIDE_BACK => image::Rgba([220, 90, 220, 255]),
+                        PART_SNIPER => image::Rgba([255, 165, 50, 255]),
+                        PART_DPI_DOWN => image::Rgba([80, 220, 230, 255]),
+                        PART_DPI_UP => image::Rgba([140, 110, 255, 255]),
+                        PART_PROFILE_BTN => image::Rgba([255, 255, 120, 255]),
+                        _ => image::Rgba([12, 14, 18, 255]),
+                    };
+                }
+                map.save(out.join(format!("{slug}-pick-map.png"))).unwrap();
+            }
         }
     }
 

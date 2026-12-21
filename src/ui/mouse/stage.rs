@@ -8,9 +8,9 @@ use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px, rgb};
 use crate::app::{GearAppView, Snapshot, TestButton, display_name, stage_led};
 use crate::device::{ButtonSlot, DeviceState};
 use crate::mouse_visuals::{
-    MouseMesh3D, PART_LEFT_CLICK, PART_RIGHT_CLICK, PART_SCROLL_WHEEL, PART_SIDE_BACK,
-    PART_SIDE_FORWARD, RenderedMouse3D, SIDE, THREE_QUARTER, TOP, color_variants,
-    render_mouse_3d_quality, x1,
+    MouseMesh3D, PART_DPI_DOWN, PART_DPI_UP, PART_LEFT_CLICK, PART_PROFILE_BTN, PART_RIGHT_CLICK,
+    PART_SCROLL_WHEEL, PART_SIDE_BACK, PART_SIDE_FORWARD, PART_SNIPER, RenderedMouse3D, SIDE,
+    THREE_QUARTER, TOP, color_variants, render_mouse_3d_quality, x1,
 };
 use crate::ui::kit::{StudioStyle, choice_row, s_label, s_seg_item, swatch_dot, tr_pair};
 use crate::ui::state::{StudioTool, TourTarget};
@@ -208,6 +208,10 @@ impl GearAppView {
                             PART_SCROLL_WHEEL => Some(ButtonSlot::Middle),
                             PART_SIDE_BACK => Some(ButtonSlot::Back),
                             PART_SIDE_FORWARD => Some(ButtonSlot::Forward),
+                            PART_SNIPER => Some(ButtonSlot::Dpi),
+                            PART_DPI_DOWN => Some(ButtonSlot::DpiDown),
+                            PART_DPI_UP => Some(ButtonSlot::DpiUp),
+                            PART_PROFILE_BTN => Some(ButtonSlot::Profile),
                             _ => None,
                         }) {
                             this.selected_button_slot = slot;
@@ -287,10 +291,16 @@ impl GearAppView {
             match self.selected_button_slot {
                 ButtonSlot::Left => Some(PART_LEFT_CLICK),
                 ButtonSlot::Right => Some(PART_RIGHT_CLICK),
-                ButtonSlot::Middle => Some(PART_SCROLL_WHEEL),
+                ButtonSlot::Middle | ButtonSlot::ScrollLeft | ButtonSlot::ScrollRight => {
+                    Some(PART_SCROLL_WHEEL)
+                }
                 ButtonSlot::Back => Some(PART_SIDE_BACK),
                 ButtonSlot::Forward => Some(PART_SIDE_FORWARD),
+                ButtonSlot::Dpi if dev.is_logitech() => Some(PART_SNIPER),
                 ButtonSlot::Dpi => None,
+                ButtonSlot::DpiDown => Some(PART_DPI_DOWN),
+                ButtonSlot::DpiUp => Some(PART_DPI_UP),
+                ButtonSlot::Profile => Some(PART_PROFILE_BTN),
             }
         } else {
             None

@@ -101,7 +101,9 @@ pub fn build_config_packet(cmd: u8, data: &[u8], position: u32) -> [u8; CONFIG_O
     buf[7] = ((position >> 16) & 0xFF) as u8;
     buf[8..8 + len].copy_from_slice(&data[..len]);
 
-    let sum: u16 = buf[3..].iter().fold(0u16, |acc, &b| acc.wrapping_add(b as u16));
+    let sum: u16 = buf[3..]
+        .iter()
+        .fold(0u16, |acc, &b| acc.wrapping_add(b as u16));
     buf[1] = (sum & 0xFF) as u8;
     buf[2] = (sum >> 8) as u8;
     buf
@@ -885,7 +887,16 @@ mod tests {
 
     #[test]
     fn config_reply_parser_supports_report_id_and_stripped_frames() {
-        let with_id = [0x04, 0x00, 0x00, CFG_CMD_READ_CONFIG, 0xAA, 0xBB, 0xCC, 0xDD];
+        let with_id = [
+            0x04,
+            0x00,
+            0x00,
+            CFG_CMD_READ_CONFIG,
+            0xAA,
+            0xBB,
+            0xCC,
+            0xDD,
+        ];
         assert_eq!(
             parse_config_reply(&with_id, CFG_CMD_READ_CONFIG),
             Some([0xAA, 0xBB, 0xCC, 0xDD])

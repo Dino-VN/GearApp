@@ -182,7 +182,7 @@ impl GearAppView {
             .read(cx)
             .selected_device()
             .map(|d| d.settings.button_bindings)
-            .unwrap_or_else(ButtonBinding::default_six);
+            .unwrap_or_else(ButtonBinding::default_all);
         let current = bindings[slot.index()];
         if current == binding {
             self.pending_left_click_warn = None;

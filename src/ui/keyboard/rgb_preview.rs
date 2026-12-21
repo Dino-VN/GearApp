@@ -375,9 +375,7 @@ pub fn key_rgb_for(kb: &KeyboardState, x: f32, y: f32, slot: u8) -> Option<(Rgba
         KeyboardProtocol::AulaS75Pro => {
             key_rgb_aula_s75_pro_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0)
         }
-        KeyboardProtocol::Zuoya => {
-            key_rgb_gmk87_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0)
-        }
+        KeyboardProtocol::Zuoya => key_rgb_gmk87_at(&kb.rgb, kb.max_brightness, x, y, slot, 0.0),
         KeyboardProtocol::Ry5088 | KeyboardProtocol::Yc3121 => key_rgb(&kb.rgb, x, y, slot),
     }
 }
@@ -583,7 +581,7 @@ pub fn key_rgb_gmk87_at(
             let pulse = 0.5 - 0.5 * (p * TAU).cos();
             (pick(x * 0.85 + p), 0.14 + 0.86 * pulse)
         } // Breathing
-        6 => (pick(x * 0.85), 1.0), // Light / Static
+        6 => (pick(x * 0.85), 1.0),                   // Light / Static
         7 => {
             let pulse = 0.5 - 0.5 * (p * TAU).cos();
             (

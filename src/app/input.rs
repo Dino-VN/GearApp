@@ -6,7 +6,73 @@ use std::time::{Duration, Instant};
 use crate::device::{ButtonBinding, ButtonSlot};
 use crate::i18n;
 
-pub fn button_slot_label(slot: ButtonSlot, lang: &str) -> String {
+pub fn button_slot_label_for(slot: ButtonSlot, is_logitech: bool, lang: &str) -> String {
+    let vi = lang == "vi";
+    if is_logitech {
+        return match slot {
+            ButtonSlot::Left => if vi {
+                "Chuột trái (G1)"
+            } else {
+                "Left Click (G1)"
+            }
+            .into(),
+            ButtonSlot::Right => if vi {
+                "Chuột phải (G2)"
+            } else {
+                "Right Click (G2)"
+            }
+            .into(),
+            ButtonSlot::Middle => if vi {
+                "Nhấn con lăn (G3)"
+            } else {
+                "Middle Click (G3)"
+            }
+            .into(),
+            ButtonSlot::Back => if vi {
+                "Nút hông lùi (G4)"
+            } else {
+                "Back (G4)"
+            }
+            .into(),
+            ButtonSlot::Forward => if vi {
+                "Nút hông tiến (G5)"
+            } else {
+                "Forward (G5)"
+            }
+            .into(),
+            ButtonSlot::Dpi => if vi {
+                "Sniper / DPI Shift (G6)"
+            } else {
+                "Sniper / DPI Shift (G6)"
+            }
+            .into(),
+            ButtonSlot::DpiDown => if vi {
+                "Giảm DPI (G7)"
+            } else {
+                "DPI Down (G7)"
+            }
+            .into(),
+            ButtonSlot::DpiUp => if vi { "Tăng DPI (G8)" } else { "DPI Up (G8)" }.into(),
+            ButtonSlot::Profile => if vi {
+                "Đổi hồ sơ (G9)"
+            } else {
+                "Profile Cycle (G9)"
+            }
+            .into(),
+            ButtonSlot::ScrollLeft => if vi {
+                "Gạt con lăn trái"
+            } else {
+                "Wheel Tilt Left"
+            }
+            .into(),
+            ButtonSlot::ScrollRight => if vi {
+                "Gạt con lăn phải"
+            } else {
+                "Wheel Tilt Right"
+            }
+            .into(),
+        };
+    }
     match slot {
         ButtonSlot::Left => i18n::tr(lang, "buttons.slot_left"),
         ButtonSlot::Right => i18n::tr(lang, "buttons.slot_right"),
@@ -14,6 +80,26 @@ pub fn button_slot_label(slot: ButtonSlot, lang: &str) -> String {
         ButtonSlot::Back => i18n::tr(lang, "buttons.slot_back"),
         ButtonSlot::Forward => i18n::tr(lang, "buttons.slot_forward"),
         ButtonSlot::Dpi => i18n::tr(lang, "buttons.slot_dpi"),
+        ButtonSlot::DpiDown => if vi { "Giảm DPI" } else { "DPI Down" }.into(),
+        ButtonSlot::DpiUp => if vi { "Tăng DPI" } else { "DPI Up" }.into(),
+        ButtonSlot::Profile => if vi {
+            "Đổi hồ sơ"
+        } else {
+            "Profile Cycle"
+        }
+        .into(),
+        ButtonSlot::ScrollLeft => if vi {
+            "Gạt con lăn trái"
+        } else {
+            "Wheel Tilt Left"
+        }
+        .into(),
+        ButtonSlot::ScrollRight => if vi {
+            "Gạt con lăn phải"
+        } else {
+            "Wheel Tilt Right"
+        }
+        .into(),
     }
 }
 
@@ -171,9 +257,28 @@ pub fn button_binding_label(binding: ButtonBinding, lang: &str) -> String {
         ButtonBinding::DoubleClick => i18n::tr(lang, "buttons.bind_double_click"),
         ButtonBinding::ScrollUp => i18n::tr(lang, "buttons.bind_scroll_up"),
         ButtonBinding::ScrollDown => i18n::tr(lang, "buttons.bind_scroll_down"),
+        ButtonBinding::ScrollLeft => if lang == "vi" {
+            "Cuộn ngang trái"
+        } else {
+            "Scroll Left"
+        }
+        .into(),
+        ButtonBinding::ScrollRight => if lang == "vi" {
+            "Cuộn ngang phải"
+        } else {
+            "Scroll Right"
+        }
+        .into(),
         ButtonBinding::DpiCycle => i18n::tr(lang, "buttons.bind_dpi_cycle"),
         ButtonBinding::DpiUp => i18n::tr(lang, "buttons.bind_dpi_up"),
         ButtonBinding::DpiDown => i18n::tr(lang, "buttons.bind_dpi_down"),
+        ButtonBinding::DpiShift => if lang == "vi" {
+            "Giữ DPI Shift (Sniper)"
+        } else {
+            "DPI Shift (Sniper)"
+        }
+        .into(),
+        ButtonBinding::GShift => "G-Shift".into(),
         ButtonBinding::PollingRateCycle => i18n::tr(lang, "buttons.bind_polling_cycle"),
         ButtonBinding::ProfileCycle => i18n::tr(lang, "buttons.bind_profile_cycle"),
         ButtonBinding::PlayPause => i18n::tr(lang, "buttons.bind_play_pause"),

@@ -171,8 +171,62 @@ impl DeviceState {
         )
     }
 
+    pub fn is_logitech(&self) -> bool {
+        self.vendor_id == 0x046D || self.protocol.contains("HID++")
+    }
+
     pub fn supports_polling_rate_bind(&self) -> bool {
-        !(self.protocol.contains("BitMouse") || self.protocol.contains("NearLink"))
+        !(self.protocol.contains("BitMouse")
+            || self.protocol.contains("NearLink")
+            || self.is_logitech())
+    }
+
+    pub fn supports_double_click_bind(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_tilt_scroll_bind(&self) -> bool {
+        self.is_logitech()
+    }
+
+    pub fn supports_dpi_shift_bind(&self) -> bool {
+        self.is_logitech()
+    }
+
+    pub fn button_slots(&self) -> &'static [ButtonSlot] {
+        if self.is_logitech() {
+            &ButtonSlot::LOGITECH_G502
+        } else {
+            &ButtonSlot::ALL
+        }
+    }
+
+    pub fn supports_mouse_debounce(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_mouse_sensor_mode(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_mouse_motion_sync(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_mouse_ripple_control(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_mouse_stage_colors(&self) -> bool {
+        !self.is_logitech()
+    }
+
+    pub fn supports_mouse_sleep(&self) -> bool {
+        !self.is_logitech() || !self.connection.is_wired()
+    }
+
+    pub fn mouse_profile_count(&self) -> u8 {
+        self.settings.active_profile_count()
     }
 }
 

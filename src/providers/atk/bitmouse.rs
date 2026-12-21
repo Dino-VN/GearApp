@@ -948,6 +948,9 @@ impl BitMouseDriver {
         slot: ButtonSlot,
         binding: ButtonBinding,
     ) -> Result<(), String> {
+        if slot.index() >= ButtonSlot::ALL.len() {
+            return Err("This button slot is not present on this mouse".into());
+        }
         let enc = encode_bitmouse_binding(binding)?;
         let payload = [slot.index() as u8, enc[0], enc[1], enc[2], enc[3]];
         let pkt = build_packet(CMD_SET_BUTTON_KEY, 8, 5, self.mouse_target(), &payload);
@@ -1248,6 +1251,12 @@ fn encode_bitmouse_binding(binding: ButtonBinding) -> Result<[u8; 4], String> {
         ButtonBinding::DoubleClick => [5, 2, 30, 0],
         ButtonBinding::ScrollUp => [13, 0, 0, 0],
         ButtonBinding::ScrollDown => [14, 0, 0, 0],
+        ButtonBinding::ScrollLeft
+        | ButtonBinding::ScrollRight
+        | ButtonBinding::DpiShift
+        | ButtonBinding::GShift => {
+            return Err("This binding is only supported on Logitech G502 mice".into());
+        }
         ButtonBinding::DpiCycle => [10, 0, 0, 0],
         ButtonBinding::DpiUp => [11, 0, 0, 0],
         ButtonBinding::DpiDown => [12, 0, 0, 0],

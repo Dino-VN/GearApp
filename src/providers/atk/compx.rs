@@ -897,6 +897,18 @@ impl CompxDriver {
         slot: ButtonSlot,
         binding: ButtonBinding,
     ) -> Result<(), String> {
+        if slot.index() >= ButtonSlot::ALL.len() {
+            return Err("This button slot is not present on this mouse".into());
+        }
+        if matches!(
+            binding,
+            ButtonBinding::ScrollLeft
+                | ButtonBinding::ScrollRight
+                | ButtonBinding::DpiShift
+                | ButtonBinding::GShift
+        ) {
+            return Err("This binding is only supported on Logitech G502 mice".into());
+        }
         let (entry, shortcut) = encode_compx_binding(binding);
         if let Some(events) = shortcut {
             let count = events.len().min(6) as u8;
@@ -1191,6 +1203,10 @@ fn encode_compx_binding(binding: ButtonBinding) -> ([u8; 3], Option<Vec<[u8; 3]>
         ButtonBinding::DoubleClick => ([4, 30, 2], None),
         ButtonBinding::ScrollUp => ([11, 1, 0], None),
         ButtonBinding::ScrollDown => ([11, 2, 0], None),
+        ButtonBinding::ScrollLeft
+        | ButtonBinding::ScrollRight
+        | ButtonBinding::DpiShift
+        | ButtonBinding::GShift => ([1, 0, 0], None),
         ButtonBinding::DpiCycle => ([2, 1, 0], None),
         ButtonBinding::DpiUp => ([2, 2, 0], None),
         ButtonBinding::DpiDown => ([2, 3, 0], None),

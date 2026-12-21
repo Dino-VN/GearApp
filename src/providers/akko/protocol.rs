@@ -834,17 +834,17 @@ pub fn decode_akko_keymap_entry(raw: [u8; 4]) -> [u8; 4] {
         }
         6 | 8 | 9 | 0x0E | 19..=24 => raw,
         10 => match (raw[1], raw[2]) {
-            (1, 0) => [10, 1, 0, 0],      // Fn
-            (1, 1) | (36, _) => [10, 1, 1, 0], // RFn
-            (2, 0) => [11, 0, 0, 0x04],   // Factory Reset
-            (3, 0) | (3, 1) => [11, 0, 0, 0x01], // Win Lock
-            (5, 0) => [11, 0, 0, 0x20],   // Win Mode
-            (5, 1) => [11, 0, 0, 0x21],   // Mac Mode
-            (5, 2) => [11, 0, 0, 0x22],   // Android Mode
-            (8, 0) => [11, 0, 0, 0x30],   // Battery Check
+            (1, 0) => [10, 1, 0, 0],              // Fn
+            (1, 1) | (36, _) => [10, 1, 1, 0],    // RFn
+            (2, 0) => [11, 0, 0, 0x04],           // Factory Reset
+            (3, 0) | (3, 1) => [11, 0, 0, 0x01],  // Win Lock
+            (5, 0) => [11, 0, 0, 0x20],           // Win Mode
+            (5, 1) => [11, 0, 0, 0x21],           // Mac Mode
+            (5, 2) => [11, 0, 0, 0x22],           // Android Mode
+            (8, 0) => [11, 0, 0, 0x30],           // Battery Check
             (9, 0) | (12, 0) => [11, 0, 0, 0x26], // LED On/Off (LEDONOFF / Powersave)
-            (32, 0) => [6, 128, 0, 0],    // Mic Mute
-            (b1, b2) => [11, 0x0A, b1, b2], // Akko 0x0A system sub-functions (lossless)
+            (32, 0) => [6, 128, 0, 0],            // Mic Mute
+            (b1, b2) => [11, 0x0A, b1, b2],       // Akko 0x0A system sub-functions (lossless)
         },
         11 => [11, 0x0B, raw[1], raw[2]], // Akko Fire / OLED (isolated from Sinowealth tag 11)
         13 => match raw[1] {
@@ -1446,8 +1446,14 @@ mod tests {
     fn akko_keymap_entry_decodes_and_roundtrips_all_fn_action_types() {
         // Tag 0x00: forbidden, reserved, standard key, F13, 2-key & 3-key HID modifier combos
         assert_eq!(decode_akko_keymap_entry([0, 0, 3, 0]), [0, 0, 0, 0]);
-        assert_eq!(decode_akko_keymap_entry([0, 0, 1, 0]), [11, 0x0A, 0x00, 0x01]);
-        assert_eq!(encode_akko_keymap_entry([11, 0x0A, 0x00, 0x01]), [0, 0, 1, 0]);
+        assert_eq!(
+            decode_akko_keymap_entry([0, 0, 1, 0]),
+            [11, 0x0A, 0x00, 0x01]
+        );
+        assert_eq!(
+            encode_akko_keymap_entry([11, 0x0A, 0x00, 0x01]),
+            [0, 0, 1, 0]
+        );
         assert_eq!(decode_akko_keymap_entry([0, 0, 58, 0]), [0, 0, 58, 0]);
         assert_eq!(decode_akko_keymap_entry([0, 104, 0, 0]), [0, 0, 104, 0]); // F13 in b1
 
@@ -1455,7 +1461,10 @@ mod tests {
         let ctrl_up = decode_akko_keymap_entry([0, 0, 224, 82]);
         assert_eq!(ctrl_up, [0, 0x01, 82, 0]);
         assert_eq!(encode_akko_keymap_entry(ctrl_up), [0, 224, 82, 0]);
-        assert_eq!(decode_akko_keymap_entry(encode_akko_keymap_entry(ctrl_up)), ctrl_up);
+        assert_eq!(
+            decode_akko_keymap_entry(encode_akko_keymap_entry(ctrl_up)),
+            ctrl_up
+        );
 
         // Win+D ([0, 227, 7, 0])
         let win_d = decode_akko_keymap_entry([0, 227, 7, 0]);
@@ -1524,7 +1533,12 @@ mod tests {
         }
 
         // Tag 0x0B Akko Fire / OLED (isolated under [11, 0x0B, ...])
-        for wire in [[11, 0, 0, 0], [11, 10, 1, 0], [11, 10, 2, 0], [11, 10, 3, 0]] {
+        for wire in [
+            [11, 0, 0, 0],
+            [11, 10, 1, 0],
+            [11, 10, 2, 0],
+            [11, 10, 3, 0],
+        ] {
             let dec = decode_akko_keymap_entry(wire);
             assert_eq!(dec[0], 11);
             assert_eq!(dec[1], 0x0B);
@@ -1540,7 +1554,10 @@ mod tests {
         assert_eq!(decode_akko_keymap_entry([13, 5, 1, 0]), [12, 0x02, 0, 0]);
         assert_eq!(decode_akko_keymap_entry([13, 5, 0, 1]), [12, 0x05, 1, 0]);
         assert_eq!(decode_akko_keymap_entry([13, 5, 0, 2]), [12, 0x05, 2, 0]);
-        assert_eq!(decode_akko_keymap_entry([13, 6, 128, 0]), [12, 0x06, 128, 0]);
+        assert_eq!(
+            decode_akko_keymap_entry([13, 6, 128, 0]),
+            [12, 0x06, 128, 0]
+        );
         assert_eq!(decode_akko_keymap_entry([13, 8, 0, 0]), [12, 0x00, 0, 2]);
         assert_eq!(decode_akko_keymap_entry([13, 8, 1, 1]), [12, 0x03, 1, 2]);
         assert_eq!(decode_akko_keymap_entry([13, 8, 2, 2]), [12, 0x04, 2, 2]);
@@ -1558,7 +1575,10 @@ mod tests {
             [13, 8, 1, 1],
             [13, 9, 2, 2],
         ] {
-            assert_eq!(encode_akko_keymap_entry(decode_akko_keymap_entry(wire)), wire);
+            assert_eq!(
+                encode_akko_keymap_entry(decode_akko_keymap_entry(wire)),
+                wire
+            );
         }
 
         // Tag 0x0E wireless/USB, 0x12 Siri/OpenWeb/Mac combo, 0x13..=0x18
@@ -1585,9 +1605,8 @@ mod tests {
             1637,
             false,
         );
-        let mod007_base: Vec<[u8; 4]> = (0..128u8)
-            .map(|s| default_slot_entry(&mod007, s))
-            .collect();
+        let mod007_base: Vec<[u8; 4]> =
+            (0..128u8).map(|s| default_slot_entry(&mod007, s)).collect();
         let mut raw_mod007 = vec![0u8; 512];
         for &(slot, wire) in &[
             (48usize, [3u8, 0, 182, 0]), // F7 -> Prev
@@ -1620,18 +1639,16 @@ mod tests {
             2304,
             false,
         );
-        let fun60_base: Vec<[u8; 4]> = (0..128u8)
-            .map(|s| default_slot_entry(&fun60, s))
-            .collect();
+        let fun60_base: Vec<[u8; 4]> = (0..128u8).map(|s| default_slot_entry(&fun60, s)).collect();
         let mut raw_fun60_mac = vec![0u8; 512];
         for &(slot, wire) in &[
-            (1usize, [0u8, 0, 53, 0]),  // Esc -> `
-            (7, [3, 0, 112, 0]),        // 1 -> Bright -
-            (19, [0, 0, 224, 82]),      // 3 -> Ctrl+Up
-            (25, [18, 0, 227, 44]),     // 4 -> Siri
-            (56, [10, 5, 3, 0]),        // O -> OS Switch
-            (71, [0, 0, 3, 0]),         // Fn slot forbidden sentinel
-            (81, [13, 1, 0, 0]),        // Enter -> LED Mode
+            (1usize, [0u8, 0, 53, 0]), // Esc -> `
+            (7, [3, 0, 112, 0]),       // 1 -> Bright -
+            (19, [0, 0, 224, 82]),     // 3 -> Ctrl+Up
+            (25, [18, 0, 227, 44]),    // 4 -> Siri
+            (56, [10, 5, 3, 0]),       // O -> OS Switch
+            (71, [0, 0, 3, 0]),        // Fn slot forbidden sentinel
+            (81, [13, 1, 0, 0]),       // Enter -> LED Mode
         ] {
             raw_fun60_mac[slot * 4..slot * 4 + 4].copy_from_slice(&wire);
         }

@@ -393,27 +393,16 @@ impl GearAppView {
                         s_label(tr_pair(lang, "Hướng hiệu ứng", "Direction"), 12.0, p.sub)
                             .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap(px(5.0))
-                            .children(dirs.iter().map(|&(d_id, lbl)| {
-                                s_option(
-                                    ("v2-s75-dir", d_id as usize),
-                                    lbl,
-                                    kb.rgb.option == d_id,
-                                    p,
-                                )
+                    .child(div().w_full().flex().gap(px(5.0)).children(dirs.iter().map(
+                        |&(d_id, lbl)| {
+                            s_option(("v2-s75-dir", d_id as usize), lbl, kb.rgb.option == d_id, p)
                                 .flex_1()
                                 .h(px(28.0))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.kb_set_rgb(|r| r.option = d_id, cx);
-                                    },
-                                ))
-                            })),
-                    )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.kb_set_rgb(|r| r.option = d_id, cx);
+                                }))
+                        },
+                    )))
                     .into_any_element(),
             );
         }

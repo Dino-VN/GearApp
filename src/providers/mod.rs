@@ -14,6 +14,7 @@ pub mod atk;
 pub mod aula;
 pub mod hid;
 pub mod hotplug;
+pub mod logitech;
 pub mod mchose;
 pub mod royalkludge;
 pub mod worker;
@@ -158,6 +159,7 @@ pub struct ProviderSpec {
 /// Single source of truth for all active hardware providers.
 pub const REGISTERED_PROVIDERS: &[ProviderSpec] = &[
     atk::PROVIDER,
+    logitech::PROVIDER,
     akko::PROVIDER,
     royalkludge::PROVIDER,
     aula::PROVIDER,
@@ -242,12 +244,12 @@ pub fn default_keyboard_state(
 
 /// Look up provider-specific full-charge battery life endurance estimate for `dev`.
 pub fn battery_life_estimate(dev: &DeviceState) -> Option<BatteryLifeEstimate> {
-    atk::battery_life_estimate(dev)
+    logitech::battery_life_estimate(dev).or_else(|| atk::battery_life_estimate(dev))
 }
 
 /// Compute remaining battery runtime for `dev` at its current charge percentage & polling rate.
 pub fn remaining_battery_estimate(dev: &DeviceState) -> Option<RemainingBatteryEstimate> {
-    atk::remaining_battery_estimate(dev)
+    logitech::remaining_battery_estimate(dev).or_else(|| atk::remaining_battery_estimate(dev))
 }
 
 /// Canonical identity key for matching a wired mouse with its paired 2.4GHz dongle.

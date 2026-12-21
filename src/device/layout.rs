@@ -1130,9 +1130,18 @@ mod tests {
         );
         assert_eq!(slot_for_hid(&gmk87, 41), Some(0)); // Esc (0,0)
         assert_eq!(slot_for_hid(&gmk87, 26), Some(32)); // W (2,2)
-        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CCW), [3, 0, 234, 0]);
-        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_PRESS), [3, 0, 226, 0]);
-        assert_eq!(default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CW), [3, 0, 233, 0]);
+        assert_eq!(
+            default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CCW),
+            [3, 0, 234, 0]
+        );
+        assert_eq!(
+            default_slot_entry(&gmk87, GMK87_SLOT_KNOB_PRESS),
+            [3, 0, 226, 0]
+        );
+        assert_eq!(
+            default_slot_entry(&gmk87, GMK87_SLOT_KNOB_CW),
+            [3, 0, 233, 0]
+        );
         assert_eq!(layout_slots(&gmk87).len(), 88);
     }
 

@@ -26,7 +26,7 @@ pub use core::request_macos_notification_permission;
 pub use core::{CoreGlobal, GearCore};
 #[allow(unused_imports)]
 pub use input::{
-    ButtonTesterState, TestButton, button_binding_label, button_slot_label,
+    ButtonTesterState, TestButton, button_binding_label, button_slot_label_for,
     hid_code_from_keystroke, hid_keycode_name, keystroke_to_hid_binding,
 };
 #[allow(unused_imports)]

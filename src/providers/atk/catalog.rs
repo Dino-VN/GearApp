@@ -72,7 +72,9 @@ pub fn decode_classic_dpi(sensor: SensorKind, x_raw: u8, y_raw: u8, dpi_ex: u8) 
             let y = (((38 * y_raw as u32) + 100) / 200) * 200;
             (x.max(200), y.max(200))
         }
-        SensorKind::Paw3955Master => (x_raw as u32, y_raw as u32),
+        SensorKind::Paw3955Master | SensorKind::Hero25K | SensorKind::Pmw3366 => {
+            (x_raw as u32, y_raw as u32)
+        }
     }
 }
 
@@ -144,7 +146,9 @@ pub fn encode_classic_dpi(sensor: SensorKind, x_dpi: u32, y_dpi: u32) -> (u8, u8
             ((y + 19) / 38).min(255) as u8,
             0,
         ),
-        SensorKind::Paw3955Master => ((x & 0xFF) as u8, (y & 0xFF) as u8, 0),
+        SensorKind::Paw3955Master | SensorKind::Hero25K | SensorKind::Pmw3366 => {
+            ((x & 0xFF) as u8, (y & 0xFF) as u8, 0)
+        }
     }
 }
 

@@ -120,6 +120,7 @@ pub fn display_name(dev: &DeviceState) -> String {
         || clean.starts_with("VXE ")
         || clean.starts_with("Akko ")
         || clean.starts_with("MonsGeek ")
+        || clean.starts_with("Logitech ")
     {
         clean.to_string()
     } else {

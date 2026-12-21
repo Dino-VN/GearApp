@@ -99,9 +99,11 @@ impl GearAppView {
                 KeyboardLayoutKind::Layout75MchoseZ75 => {
                     tr_pair(lang, "75% · 80 phím", "75% · 80 keys")
                 }
-                KeyboardLayoutKind::LayoutTklGmk87 => {
-                    tr_pair(lang, "TKL · 87 phím + núm xoay + LCD", "TKL · 87 keys + knob + LCD")
-                }
+                KeyboardLayoutKind::LayoutTklGmk87 => tr_pair(
+                    lang,
+                    "TKL · 87 phím + núm xoay + LCD",
+                    "TKL · 87 keys + knob + LCD",
+                ),
             };
             rows.push((tr_pair(lang, "Bố cục", "Layout").into(), layout_s.into()));
             if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {

@@ -199,9 +199,7 @@ impl ZuoyaKeyboardDriver {
             return Ok(());
         }
 
-        Err(
-            "RGB configuration requires USB-C cable (0xFF1C) or firmware V0112 (VIA v3)".into(),
-        )
+        Err("RGB configuration requires USB-C cable (0xFF1C) or firmware V0112 (VIA v3)".into())
     }
 
     fn set_side_rgb(&mut self, side: KeyboardRgbState) -> Result<(), String> {
@@ -237,7 +235,12 @@ impl ZuoyaKeyboardDriver {
         Ok(())
     }
 
-    fn set_key_binding(&mut self, layer: u8, matrix_index: u8, entry: [u8; 4]) -> Result<(), String> {
+    fn set_key_binding(
+        &mut self,
+        layer: u8,
+        matrix_index: u8,
+        entry: [u8; 4],
+    ) -> Result<(), String> {
         if !self.transport.has_via() {
             return Err("Keymap remapping requires Zuoya VIA interface (0xFF60)".into());
         }
@@ -261,11 +264,7 @@ impl ZuoyaKeyboardDriver {
                 .copied()
                 .unwrap_or([0; 4]);
             let base_kc = encode_via_keycode(base, via_proto);
-            if base_kc == 0 {
-                ZUOYA_KC_TRNS
-            } else {
-                base_kc
-            }
+            if base_kc == 0 { ZUOYA_KC_TRNS } else { base_kc }
         } else {
             encode_via_keycode(entry, via_proto)
         };
@@ -349,11 +348,7 @@ impl ZuoyaKeyboardDriver {
                             encode_via_keycode(def_l1, via_proto)
                         } else {
                             let base_kc = encode_via_keycode(def_l0, via_proto);
-                            if base_kc == 0 {
-                                ZUOYA_KC_TRNS
-                            } else {
-                                base_kc
-                            }
+                            if base_kc == 0 { ZUOYA_KC_TRNS } else { base_kc }
                         };
                         if let Err(e) = self.transport.set_via_keycode(1, r, c, kc1) {
                             let _ = self.sync_from_hardware();
@@ -471,7 +466,8 @@ struct ZuoyaCandidateGroup<'a> {
 pub fn discover(api: &HidApi) -> DiscoveryResult {
     let mut drivers: Vec<Box<dyn DeviceDriver>> = Vec::new();
     let mut blocked: Vec<BlockedDevice> = Vec::new();
-    let mut groups: BTreeMap<(&'static str, u16, String), ZuoyaCandidateGroup<'_>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&'static str, u16, String), ZuoyaCandidateGroup<'_>> =
+        BTreeMap::new();
 
     for info in api.device_list() {
         let vid = info.vendor_id();

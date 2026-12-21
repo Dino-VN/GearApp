@@ -50,7 +50,31 @@ pub mod paint {
     pub const R1_PURPLE: u32 = 0xc1b5e0;
     pub const R1_PINK: u32 = 0xecd2c9;
     pub const R1_YELLOW: u32 = 0xe6e63b;
+    pub const G502_BLACK: u32 = 0x1b1d1f;
+    pub const G502_WHITE: u32 = 0xe5e7e9;
 }
+
+const G502_X_VARIANTS: &[MouseColorVariant] = &[
+    MouseColorVariant {
+        id: "black",
+        label: "Black",
+        swatch: paint::G502_BLACK,
+        url: "",
+    },
+    MouseColorVariant {
+        id: "white",
+        label: "White",
+        swatch: paint::G502_WHITE,
+        url: "",
+    },
+];
+
+const G502_HERO_VARIANTS: &[MouseColorVariant] = &[MouseColorVariant {
+    id: "black",
+    label: "Black",
+    swatch: paint::G502_BLACK,
+    url: "",
+}];
 
 const A9_VARIANTS: &[MouseColorVariant] = &[
     MouseColorVariant {
@@ -651,7 +675,13 @@ fn series_info(model_name: &str) -> Option<(&'static str, &'static [MouseColorVa
     let lower = model_name.to_ascii_lowercase();
     let is_v2 = lower.contains("2.0") || lower.contains("v2") || lower.contains("v3");
 
-    if lower.contains("a9") {
+    if lower.contains("g502") || lower.contains("g502x") {
+        if lower.contains("hero") || (!lower.contains("g502 x") && !lower.contains("g502x")) {
+            Some(("g502-hero", G502_HERO_VARIANTS))
+        } else {
+            Some(("g502-x", G502_X_VARIANTS))
+        }
+    } else if lower.contains("a9") {
         if lower.contains("mag") {
             Some(("a9-mag", A9_MAG_VARIANTS))
         } else if lower.contains("sprigatito") {
@@ -1035,6 +1065,9 @@ impl MouseImageCache {
         let Some((key, variant)) = resolve_variant(model_name, preferred_color) else {
             return;
         };
+        if variant.url.is_empty() {
+            return;
+        }
         if let Some((_, seq)) = self.loaded.get_mut(&key) {
             self.access_seq = self.access_seq.wrapping_add(1);
             *seq = self.access_seq;
@@ -1122,6 +1155,8 @@ mod tests {
         );
         assert!(color_variants("ATK A9 Pro Max 2.0 NK").len() >= 3);
         assert!(color_variants("ATK X1 Ultra Max 2.0").len() >= 3);
+        assert_eq!(color_variants("Logitech G502 X").len(), 2);
+        assert_eq!(color_variants("Logitech G502 HERO").len(), 1);
     }
 
     #[test]

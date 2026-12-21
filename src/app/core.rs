@@ -1352,7 +1352,8 @@ impl GearCore {
                 }
                 DeviceCommand::SetPollingRate { hz, .. } => d.settings.polling_rate_hz = hz,
                 DeviceCommand::SetProfile { profile, .. } => {
-                    d.settings.profile_index = profile.min(3)
+                    let max_idx = d.settings.active_profile_count().saturating_sub(1);
+                    d.settings.profile_index = profile.min(max_idx);
                 }
                 DeviceCommand::SetMotionSync { enabled, .. } => d.settings.motion_sync = enabled,
                 DeviceCommand::SetRippleControl { enabled, .. } => {

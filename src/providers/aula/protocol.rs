@@ -1506,7 +1506,10 @@ mod tests {
     #[test]
     fn bytech_rgb_mode_support_matches_hub_aulacn_catalog() {
         for m in [1u8, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 15, 16, 17] {
-            assert!(is_supported_bytech_rgb_mode(m), "mode {m} should be supported");
+            assert!(
+                is_supported_bytech_rgb_mode(m),
+                "mode {m} should be supported"
+            );
             assert_eq!(normalize_bytech_rgb_mode(m), m);
         }
         // Modes 6 (Wave), 9 (Shadow Disappear), 14 (Retinue Scanning), 18 (Rotating Storm)

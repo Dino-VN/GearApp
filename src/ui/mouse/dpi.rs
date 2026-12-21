@@ -133,9 +133,18 @@ impl GearAppView {
             }),
         );
 
-        let ticks = [min_dpi, 200, 800, 3200, 12800, max_dpi]
+        let mut tick_vals = vec![min_dpi, 200, 800, 3200, 12800, max_dpi];
+        tick_vals.sort_unstable();
+        tick_vals.dedup();
+        let ticks = tick_vals
             .into_iter()
-            .filter(|&value| value == max_dpi || dpi_log_ratio(value, min_dpi, max_dpi) < 0.87)
+            .filter(|&value| value >= min_dpi && value <= max_dpi)
+            .filter(|&value| {
+                value == min_dpi
+                    || value == max_dpi
+                    || (dpi_log_ratio(value, min_dpi, max_dpi) > 0.12
+                        && dpi_log_ratio(value, min_dpi, max_dpi) < 0.87)
+            })
             .map(|value| {
                 let ratio = dpi_log_ratio(value, min_dpi, max_dpi);
                 let label = if value >= 10_000 {
@@ -260,12 +269,13 @@ impl GearAppView {
         );
 
         // Stage list
+        let supports_stage_colors = dev.supports_mouse_stage_colors();
         let mut stage_rows: Vec<AnyElement> = Vec::new();
         for (i, st) in s.dpi_stages.iter().take(stage_count).enumerate() {
             let active = i == active_idx;
             let did = dev.id.clone();
             let col = stage_rgb(st.color);
-            let show_palette = self.studio.color_picker_stage == Some(i);
+            let show_palette = supports_stage_colors && self.studio.color_picker_stage == Some(i);
 
             let row = div()
                 .id(("v2-dpi-stage", i))
@@ -309,17 +319,21 @@ impl GearAppView {
                                 .bg(col)
                                 .border_1()
                                 .border_color(p.ctrl_edge)
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.studio.color_picker_stage =
-                                        if this.studio.color_picker_stage == Some(i) {
-                                            None
-                                        } else {
-                                            Some(i)
-                                        };
-                                    cx.notify();
-                                })),
+                                .when(supports_stage_colors, |d| {
+                                    d.cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.studio.color_picker_stage =
+                                                if this.studio.color_picker_stage == Some(i) {
+                                                    None
+                                                } else {
+                                                    Some(i)
+                                                };
+                                            cx.notify();
+                                        }))
+                                }),
                         )
                         .child(
                             s_label(

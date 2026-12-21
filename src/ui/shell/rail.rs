@@ -162,9 +162,7 @@ fn device_rail_thumb(
                                     rgb(0xd9e4ee)
                                 } else if row_i == 2 && col_i == 10 {
                                     rgb(0x3898ff)
-                                } else if (row_i == 0 && col_i == 0)
-                                    || (row_i == 4 && col_i >= 9)
-                                {
+                                } else if (row_i == 0 && col_i == 0) || (row_i == 4 && col_i >= 9) {
                                     rgb(0x4db6ac)
                                 } else if col_i == 0 || col_i == 11 || row_i == 0 || row_i == 4 {
                                     rgb(0x5d6774)

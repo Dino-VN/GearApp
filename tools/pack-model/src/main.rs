@@ -376,7 +376,11 @@ fn compute_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
 /// - `Y`: up (`-Y` = bottom base, `+Y` = top hump)
 /// - `Z`: front nose = `+Z`, rear palm = `-Z`
 /// - `X`: mouse's LEFT flank (thumb buttons & LMB) = `+X`, RIGHT flank (RMB) = `-X`
-fn canonicalize_orientation(positions: &mut [[f32; 3]], normals: &mut [[f32; 3]]) {
+fn canonicalize_orientation(
+    shape: mouse_parts::Shape,
+    positions: &mut [[f32; 3]],
+    normals: &mut [[f32; 3]],
+) {
     let (mn, mx) = compute_bounds(positions);
     let cx = (mn[0] + mx[0]) * 0.5;
     let cy = (mn[1] + mx[1]) * 0.5;
@@ -388,13 +392,32 @@ fn canonicalize_orientation(positions: &mut [[f32; 3]], normals: &mut [[f32; 3]]
     }
 
     // The highest point is on the rear palm rest for all supported shapes.
-    // Vertex density varies with wheel detail and bottom engraving, so the
-    // average height at each end can flip even between two F1 revisions.
-    let peak = positions
-        .iter()
-        .max_by(|a, b| a[1].total_cmp(&b[1]))
-        .expect("empty GLB");
-    if peak[2] > 0.0 {
+    // On G502 X, the tall spine sits near z=0 so compare the rear palm band
+    // against the lower front nose band to decide whether a 180° Y rotation is needed.
+    let needs_rotate = if matches!(
+        shape,
+        mouse_parts::Shape::G502X | mouse_parts::Shape::G502Hero
+    ) {
+        // On G502, the front nose tip (|z| > 45) sits lower than the rear palm tail.
+        let pos_z_end = positions
+            .iter()
+            .filter(|p| p[2] > 45.0)
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let neg_z_end = positions
+            .iter()
+            .filter(|p| p[2] < -45.0)
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        pos_z_end > neg_z_end
+    } else {
+        let peak = positions
+            .iter()
+            .max_by(|a, b| a[1].total_cmp(&b[1]))
+            .expect("empty GLB");
+        peak[2] > 0.0
+    };
+    if needs_rotate {
         eprintln!("Rotating 180° around Y so front nose points toward +Z");
         for p in positions.iter_mut().chain(normals) {
             p[0] = -p[0];
@@ -704,15 +727,23 @@ fn main() {
     );
 
     let shape = mouse_parts::Shape::from_slug(&slug).expect("missing shape profile");
-    if shape == mouse_parts::Shape::R1 {
-        // The R1 GLB stores per-face corner normals with over a million
+    if matches!(
+        shape,
+        mouse_parts::Shape::R1 | mouse_parts::Shape::G502X | mouse_parts::Shape::G502Hero
+    ) {
+        // These GLB scans store per-face corner normals with over a million
         // disconnected vertices. Weld identical positions before simplification.
         let (count, remap) = meshopt::generate_vertex_remap(&positions, Some(&indices));
         positions = meshopt::remap_vertex_buffer(&positions, count, &remap);
         indices = meshopt::remap_index_buffer(Some(&indices), count, &remap);
         normals = compute_smooth_normals(&positions, &indices);
+        eprintln!(
+            "Welded mesh: {} verts, {} tris",
+            positions.len(),
+            indices.len() / 3
+        );
     }
-    canonicalize_orientation(&mut positions, &mut normals);
+    canonicalize_orientation(shape, &mut positions, &mut normals);
 
     // Decimate with meshopt::simplify to target triangle budget while keeping clean silhouettes.
     let target_index_count = (target_tris * 3).min(indices.len());
@@ -760,12 +791,12 @@ fn main() {
         .map(|(&p, &n)| shape.surface(mouse_parts::reference_point(p, scale), n).0)
         .collect();
 
-    let mut part_counts = [0usize; 7];
+    let mut part_counts = [0usize; mouse_parts::PART_COUNT];
     for &pt in &parts {
         part_counts[pt as usize] += 1;
     }
     eprintln!(
-        "Simplified mesh: {} verts, {} tris | parts: base={} top={} wheel={} lmb={} rmb={} fwd={} back={}",
+        "Simplified mesh: {} verts, {} tris | parts: base={} top={} wheel={} lmb={} rmb={} fwd={} back={} sniper={} dpi-={} dpi+={} prof={}",
         final_positions.len(),
         simp_indices.len() / 3,
         part_counts[0],
@@ -775,6 +806,10 @@ fn main() {
         part_counts[4],
         part_counts[5],
         part_counts[6],
+        part_counts[7],
+        part_counts[8],
+        part_counts[9],
+        part_counts[10],
     );
 
     let compressed = pack_gm3d_plaintext(&final_positions, &normals, &parts, &simp_indices, mn, mx);

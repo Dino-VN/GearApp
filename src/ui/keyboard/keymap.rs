@@ -180,21 +180,21 @@ impl GearAppView {
 
         let cat_defs: Vec<(usize, &str)> =
             if kb.has_hall_effect || kb.proto.is_sinowealth_bidir() || kb.proto.is_zuoya() {
-            vec![
-                (0, tr_pair(lang, "Chữ & Số", "Alnum")),
-                (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
-                (2, "F1–F12"),
-                (3, tr_pair(lang, "Media & Hệ thống", "Media & Sys")),
-                (4, tr_pair(lang, "Chuột", "Mouse")),
-            ]
-        } else {
-            vec![
-                (0, tr_pair(lang, "Chữ & Số", "Alnum")),
-                (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
-                (2, "F1–F12"),
-                (3, tr_pair(lang, "Media & Hệ thống", "Media & Sys")),
-            ]
-        };
+                vec![
+                    (0, tr_pair(lang, "Chữ & Số", "Alnum")),
+                    (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
+                    (2, "F1–F12"),
+                    (3, tr_pair(lang, "Media & Hệ thống", "Media & Sys")),
+                    (4, tr_pair(lang, "Chuột", "Mouse")),
+                ]
+            } else {
+                vec![
+                    (0, tr_pair(lang, "Chữ & Số", "Alnum")),
+                    (1, tr_pair(lang, "Điều hướng", "Nav & Edit")),
+                    (2, "F1–F12"),
+                    (3, tr_pair(lang, "Media & Hệ thống", "Media & Sys")),
+                ]
+            };
         let active_cat = if cat_defs.iter().any(|(c, _)| *c == self.kb_remap_category) {
             self.kb_remap_category
         } else {
