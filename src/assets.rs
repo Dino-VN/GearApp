@@ -31,6 +31,18 @@ impl AssetSource for EmbeddedAssets {
             "icons/info.svg" => Some(ICON_INFO.as_bytes()),
             "icons/play.svg" => Some(ICON_PLAY.as_bytes()),
             "icons/close.svg" => Some(ICON_CLOSE.as_bytes()),
+            "icons/window-minimize.svg" => {
+                Some(include_bytes!("../assets/icons/ui/window-minimize.svg"))
+            }
+            "icons/window-maximize.svg" => {
+                Some(include_bytes!("../assets/icons/ui/window-maximize.svg"))
+            }
+            "icons/window-restore.svg" => {
+                Some(include_bytes!("../assets/icons/ui/window-restore.svg"))
+            }
+            "icons/window-close.svg" => {
+                Some(include_bytes!("../assets/icons/ui/window-close.svg"))
+            }
             "icons/check.svg" => Some(ICON_CHECK.as_bytes()),
             "icons/exit.svg" => Some(ICON_EXIT.as_bytes()),
             "icons/dpi.svg" => Some(include_bytes!("../assets/icons/ui/dpi.svg")),

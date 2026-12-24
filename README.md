@@ -80,6 +80,16 @@ Danh sách trên là các model đã có nhận diện trong phiên bản hiện
 
 Tải bản mới nhất cho **macOS (Apple Silicon / Intel)** hoặc **Windows 64-bit** tại [GitHub Releases](https://github.com/Dino-VN/GearApp/releases).
 
+### Build nhanh khi phát triển
+
+```sh
+cargo build-fast
+cargo run-fast
+```
+
+Hoặc chạy qua script có sẵn với `GEARAPP_FAST_RELEASE=1 ./run-local.sh` trên macOS/Linux, hoặc
+`$env:GEARAPP_FAST_RELEASE = "1"; .\run-local.ps1` trên PowerShell Windows. Profile này tắt ThinLTO và bật incremental để vòng lặp build nhanh hơn. Bản phát hành vẫn dùng profile `release` để giữ tối ưu ThinLTO.
+
 Trên macOS, lần đầu sử dụng một số đầu thu HID có thể cần cấp quyền **Input Monitoring** cho GearApp. Vào **System Settings → Privacy & Security → Input Monitoring**, bật quyền cho GearApp rồi mở lại ứng dụng.
 
 ## Giới hạn

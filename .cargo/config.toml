@@ -1,0 +1,4 @@
+[alias]
+build-fast = "build --profile release-fast"
+run-fast = "run --profile release-fast"
+test-fast = "test --profile release-fast"

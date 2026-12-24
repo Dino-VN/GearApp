@@ -58,18 +58,20 @@ const GITHUB_MODEL_BASE: &str =
 /// Models without a packed 3D asset return `None` and fall back seamlessly to 2D renders.
 pub fn resolve_model_slug(model_name: &str) -> Option<&'static str> {
     let lower = model_name.to_ascii_lowercase();
+    let compact: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     let has = |token: &str| {
         lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| word == token)
     };
-    if lower.contains("g502") || lower.contains("g502x") {
-        if lower.contains("hero")
-            || (has("g502") && !lower.contains("g502 x") && !lower.contains("g502x"))
-        {
-            Some("g502-hero")
-        } else {
+    if compact.contains("g502") {
+        if compact.contains("g502x") {
             Some("g502-x")
+        } else {
+            Some("g502-hero")
         }
     } else if has("a9") {
         Some("a9")
@@ -1106,6 +1108,8 @@ mod tests {
         assert_eq!(resolve_model_slug("G502 X Lightspeed"), Some("g502-x"));
         assert_eq!(resolve_model_slug("G502 X Plus"), Some("g502-x"));
         assert_eq!(resolve_model_slug("G502X"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("Logitech G502-X"), Some("g502-x"));
+        assert_eq!(resolve_model_slug("Logitech G502_X Lightspeed"), Some("g502-x"));
         assert_eq!(resolve_model_slug("G502 HERO"), Some("g502-hero"));
         assert_eq!(resolve_model_slug("G502 Lightspeed"), Some("g502-hero"));
         assert_eq!(resolve_model_slug("G502"), Some("g502-hero"));

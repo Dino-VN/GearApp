@@ -673,13 +673,17 @@ const V3_VARIANTS: &[MouseColorVariant] = &[
 
 fn series_info(model_name: &str) -> Option<(&'static str, &'static [MouseColorVariant])> {
     let lower = model_name.to_ascii_lowercase();
+    let compact: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     let is_v2 = lower.contains("2.0") || lower.contains("v2") || lower.contains("v3");
 
-    if lower.contains("g502") || lower.contains("g502x") {
-        if lower.contains("hero") || (!lower.contains("g502 x") && !lower.contains("g502x")) {
-            Some(("g502-hero", G502_HERO_VARIANTS))
-        } else {
+    if compact.contains("g502") {
+        if compact.contains("g502x") {
             Some(("g502-x", G502_X_VARIANTS))
+        } else {
+            Some(("g502-hero", G502_HERO_VARIANTS))
         }
     } else if lower.contains("a9") {
         if lower.contains("mag") {

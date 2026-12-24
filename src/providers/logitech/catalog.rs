@@ -132,16 +132,23 @@ pub fn spec_by_wpid(wpid: u16) -> Option<&'static LogitechMouseSpec> {
 
 pub fn spec_by_name(raw_name: &str) -> Option<&'static LogitechMouseSpec> {
     let lower = raw_name.to_ascii_lowercase();
-    if !lower.contains("g502") {
+    let compact: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if !compact.contains("g502") {
         return None;
     }
-    if lower.contains("g502 x plus") || lower.contains("g502x plus") || lower.contains("g502 x+") {
+    if compact.contains("g502xplus")
+        || lower.contains("g502 x+")
+        || lower.contains("g502x+")
+    {
         return spec_by_wired_pid(0xC095);
     }
-    if lower.contains("g502 x lightspeed") || lower.contains("g502x lightspeed") {
+    if compact.contains("g502xlightspeed") {
         return spec_by_wired_pid(0xC098);
     }
-    if lower.contains("g502 x") || lower.contains("g502x") {
+    if compact.contains("g502x") {
         return spec_by_wired_pid(0xC099);
     }
     if lower.contains("lightspeed") {
@@ -229,6 +236,12 @@ mod tests {
                 .wired_pid,
             0xC098
         );
+        assert_eq!(spec_by_name("Logitech G502-X").unwrap().wired_pid, 0xC099);
+        assert_eq!(
+            spec_by_name("G502_X PLUS LIGHTSPEED").unwrap().wired_pid,
+            0xC095
+        );
+        assert_eq!(spec_by_name("G502 X+").unwrap().wired_pid, 0xC095);
         assert_eq!(
             spec_by_name("G502 HERO Gaming Mouse").unwrap().wired_pid,
             0xC08B

@@ -26,18 +26,18 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             shared_key: macos-aarch64-apple-darwin
-            test_cmd: cargo test --release --target aarch64-apple-darwin
-            build_cmd: cargo build --release --target aarch64-apple-darwin
+            test_cmd: cargo test --profile release-fast --target aarch64-apple-darwin
+            build_cmd: cargo build --profile release-fast --target aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
             shared_key: macos-x86_64-apple-darwin
             test_cmd: ""
-            build_cmd: cargo build --release --target x86_64-apple-darwin
+            build_cmd: cargo build --profile release-fast --target x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             shared_key: windows-x64
-            test_cmd: cargo test --release
-            build_cmd: cargo build --release
+            test_cmd: cargo test --profile release-fast
+            build_cmd: cargo build --profile release-fast
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -63,9 +63,9 @@ jobs:
           shared-key: ${{ matrix.shared_key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run unit tests (release profile to share cache)
+      - name: Run unit tests (fast optimized profile to share cache)
         if: ${{ matrix.test_cmd != '' }}
         run: ${{ matrix.test_cmd }}
 
-      - name: Warm release build & verify
+      - name: Warm fast optimized build & verify
         run: ${{ matrix.build_cmd }}

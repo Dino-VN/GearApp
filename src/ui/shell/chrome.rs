@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, Window, WindowControlArea, div,
-    prelude::*, px, rgb,
+    prelude::*, px, rgb, svg,
 };
 
 use crate::app::{GearAppView, Snapshot, display_name};
@@ -354,10 +354,10 @@ impl GearAppView {
     ) -> impl IntoElement {
         let maximized = window.is_maximized();
         let _ = run_in_bg;
-        let mk = |id: &'static str, area: WindowControlArea, glyph: &'static str, close: bool| {
+        let mk = |id: &'static str, area: WindowControlArea, icon: &'static str, close: bool| {
             div()
                 .id(id)
-                .w(px(44.0))
+                .w(px(46.0))
                 .h_full()
                 .window_control_area(area)
                 .cursor_pointer()
@@ -373,7 +373,14 @@ impl GearAppView {
                         s.bg(p.hover).text_color(p.ink)
                     }
                 })
-                .child(glyph)
+                .active(move |s| {
+                    if close {
+                        s.bg(rgb(0xc50f1f)).text_color(rgb(0xffffff))
+                    } else {
+                        s.bg(p.pressed).text_color(p.ink)
+                    }
+                })
+                .child(svg().path(icon).size(px(13.0)).flex_none())
         };
         div()
             .h_full()
@@ -381,13 +388,27 @@ impl GearAppView {
             .flex()
             .flex_none()
             .items_center()
-            .child(mk("v2-win-min", WindowControlArea::Min, "—", false))
+            .child(mk(
+                "v2-win-min",
+                WindowControlArea::Min,
+                "icons/window-minimize.svg",
+                false,
+            ))
             .child(mk(
                 "v2-win-max",
                 WindowControlArea::Max,
-                if maximized { "❐" } else { "□" },
+                if maximized {
+                    "icons/window-restore.svg"
+                } else {
+                    "icons/window-maximize.svg"
+                },
                 false,
             ))
-            .child(mk("v2-win-close", WindowControlArea::Close, "✕", true))
+            .child(mk(
+                "v2-win-close",
+                WindowControlArea::Close,
+                "icons/window-close.svg",
+                true,
+            ))
     }
 }

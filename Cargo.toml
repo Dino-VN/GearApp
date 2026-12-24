@@ -50,3 +50,11 @@ opt-level = 3
 lto = "thin"
 # Leave codegen-units at default (16) so ThinLTO compiles in parallel across CI cores.
 strip = "symbols"
+
+# Faster optimized checks for local profiling and pull requests. Keep the
+# release profile above for signed distribution builds where ThinLTO is useful.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
