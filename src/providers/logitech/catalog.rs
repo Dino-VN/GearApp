@@ -163,7 +163,10 @@ pub fn spec_by_name(raw_name: &str) -> Option<&'static LogitechMouseSpec> {
     if lower.contains("hero") {
         return spec_by_wired_pid(0xC08B);
     }
-    None
+    // Some HID++ firmwares expose only the family name. Prefer the current
+    // HERO profile as the safe name-only fallback; an explicit USB/WPID match
+    // above always wins for older Proteus hardware.
+    spec_by_wired_pid(0xC08B)
 }
 
 /// Look up full-charge battery life endurance estimate for a Logitech wireless mouse.
@@ -246,6 +249,7 @@ mod tests {
             spec_by_name("G502 HERO Gaming Mouse").unwrap().wired_pid,
             0xC08B
         );
+        assert_eq!(spec_by_name("Logitech G502").unwrap().wired_pid, 0xC08B);
         assert!(spec_by_name("MX Master 3S").is_none());
     }
 
