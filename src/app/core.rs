@@ -270,11 +270,13 @@ impl GearCore {
                     })
                     .unwrap_or(Duration::from_millis(100));
                 cx.background_executor().timer(interval).await;
-                let keep_going = this.update(cx, |core, cx| {
-                    core.tick(cx);
-                });
-                if keep_going.is_err() {
-                    break;
+                match this.update(cx, |core, cx| core.tick(cx)) {
+                    Ok(should_open_window) => {
+                        if should_open_window {
+                            cx.update(|cx| open_or_focus_main_window(cx));
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         })
@@ -379,8 +381,9 @@ impl GearCore {
         self.instance_guard.take();
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut should_open_window = false;
         let now = Instant::now();
 
         if self
@@ -762,7 +765,7 @@ impl GearCore {
         if let Some(tray) = &self.tray {
             for action in tray.drain_actions() {
                 match action {
-                    TrayAction::OpenWindow => open_or_focus_main_window(cx),
+                    TrayAction::OpenWindow => should_open_window = true,
                     TrayAction::RescanDevices => {
                         self.scanning = true;
                         self.worker.send(DeviceCommand::RescanAll);
@@ -771,6 +774,7 @@ impl GearCore {
                     TrayAction::Quit => {
                         self.shutdown();
                         cx.quit();
+                        return false;
                     }
                 }
             }
@@ -781,12 +785,13 @@ impl GearCore {
             .as_ref()
             .is_some_and(|g| g.drain_activate_requests())
         {
-            open_or_focus_main_window(cx);
+            should_open_window = true;
         }
 
         if changed {
             cx.notify();
         }
+        should_open_window
     }
 
     pub(crate) fn refresh_tray_tooltip(&mut self) {
