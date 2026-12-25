@@ -678,6 +678,27 @@ static void keep_lights(void) {
     for (NSWindow *w in NSApp.windows) centre_lights(w);
 }
 
+// ---- The icon in the Dock
+
+static NSTimeInterval g_seen;  // When a window was last there, or about to come.
+
+static void in_dock(BOOL on) {
+    NSApplicationActivationPolicy to = on ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+    if (NSApp.activationPolicy != to) [NSApp setActivationPolicy:to];
+}
+
+// With its window closed the app is only in the menu bar. A window in the Dock or hidden with Command-H still counts.
+static void keep_dock(void) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL there = NSApp.hidden;
+    for (NSWindow *w in NSApp.windows) {
+        if ([w.title hasPrefix:@"GearApp"] && ![g_tray owns:w] && (w.visible || w.miniaturized)) there = YES;
+    }
+    if (there || g_seen == 0) g_seen = now;
+    if (there) in_dock(YES);
+    else if (g_tray.item && now - g_seen > 0.5) in_dock(NO);
+}
+
 // `text` as tray_win.c takes it. Returns 1 when the item is there.
 int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
     @autoreleasepool {
@@ -686,6 +707,7 @@ int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
         if (!g_tray) g_tray = [GearTray new];
         NSString *s = [[NSString alloc] initWithBytes:text length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         if (s) [g_tray take:s];
+        keep_dock();
         return g_tray.item != nil;
     }
 }
@@ -711,6 +733,8 @@ void gearapp_tray_rest(void) { malloc_zone_pressure_relief(NULL, 0); }
 // Brings the window of the app before those of others.
 void gearapp_tray_front(void) {
     @autoreleasepool {
+        g_seen = NSProcessInfo.processInfo.systemUptime;
+        in_dock(YES);
         [NSApp activateIgnoringOtherApps:YES];
         for (NSWindow *w in NSApp.windows) {
             if (!w.canBecomeMainWindow || [g_tray owns:w]) continue;

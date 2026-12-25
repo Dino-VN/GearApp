@@ -46,8 +46,8 @@ try() { # name, seconds, demo or empty, clicks
   tail -20 "$log"
 }
 
-# The gear, back, the same gear near the upper edge, the item in the menu bar, and the yellow button.
-try demo 12 yes "966 27" "160 27" "966 15" "item" "item" "43 27"
+# The gear, the item in the menu bar twice, the red button, which leaves only that item, and "Open GearApp" in its panel.
+try demo 12 yes "966 27" item item "23 27" item "69 467"
 # The start of the setup.
 try first-start 10 "" "125 402"
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
