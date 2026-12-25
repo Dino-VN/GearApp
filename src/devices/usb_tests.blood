@@ -192,7 +192,9 @@ test "sensor limits and lift-off steps" {
 test "interfaces map to the right protocol" {
     assert usb_roles(0x373b, 0x11e4, 0xff04, 2)[0].rank == 0
     assert usb_roles(0x3554, 0xf58f, 0xff02, 2)[0].kind == "COMPX"
-    assert usb_roles(0x373b, 0x11dc, 0xff05, 1)[0].rank == 10
+    let shared = usb_roles(0x373b, 0x11dc, 0xff05, 1)
+    assert shared[shared.len() - 1].kind == "BitMouse" && shared[shared.len() - 1].rank == 10
+    assert shared.len() == (if std.os.macos() { 2 } else { 1 })
     assert usb_roles(0x046d, 0xc08b, 0xff00, 2)[0].rank < usb_roles(0x046d, 0xc08b, 0xff00, 1)[0].rank
     // AULA and MCHOSE receivers sit under the ID of a mouse vendor and must never see a mouse probe.
     assert usb_roles(0x3554, 0xfa09, 0xff04, 2)[0].kind == "keyboard"

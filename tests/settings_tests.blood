@@ -39,7 +39,7 @@ test "save then load in a fake home" {
             assert AppSettings.load() == AppSettings {}
             let s = AppSettings { language: "en", ..AppSettings {} }
             s.save()?
-            let file = if std.os.target() is .Windows { "$home/GearApp/settings.json" } else { "$home/.config/gearapp/settings.json" }
+            let file = if std.os.target() is .Windows { "$home/GearApp/settings.json" } else if std.os.target() is .MacOs { "$home/Library/Application Support/GearApp/settings.json" } else { "$home/.config/gearapp/settings.json" }
             assert std.sys.Fs.exists(file)?
             assert AppSettings.load().language == "en"
         }

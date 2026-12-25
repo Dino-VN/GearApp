@@ -5,9 +5,11 @@ const HEADER_H: f32 = 55.0
 
 fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(p.paper) })
+    // Room for the three buttons of macOS.
+    let left = if std.os.target() is .MacOs { 78.0 } else { 20.0 }
     v.stack("header", ui.Box { style: bar, h: px(HEADER_H) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEADER_H - 1.0, 8000.0, 1.0), fill: p.edge })
-        v.row("in", ui.Box { h: px(HEADER_H - 1.0), align: .Center, gap: 14.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("in", ui.Box { h: px(HEADER_H - 1.0), align: .Center, gap: 14.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.row("brand", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 icon(mut v, "logo", .Logo, 28.0, p.accent)
                 say(mut v, "name", "GearApp", 17.0, F_BOLD, p.ink)
