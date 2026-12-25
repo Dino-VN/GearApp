@@ -74,7 +74,7 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
             btn(mut v, "plus", "+", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.min(hi, current + 50)))
         }
         v.col("scale", ui.Box { gap: 2.0 }) { mut v =>
-            slider(mut v, "dpi", w, dpi_ratio(current, lo, hi), pick(s, "dpi-drag") == 1, p) { pos, _held => dpi_msg(d, stage, dpi_at(pos, lo, hi)) }
+            slider(mut v, "dpi", w, dpi_ratio(current, lo, hi), pick(s, "dpi-drag") == 1, p) { pos, held => .DpiSlide { id: d.id.clone(), stage, dpi: dpi_at(pos, lo, hi), held } }
             let labels: Vec<str> = []
             let at: Vec<f32> = []
             for value in [lo, 200u64, 800, 3200, 12800, hi] {
@@ -106,11 +106,8 @@ fn dpi_number(s: State, d: Device, stage: u64, current: u64, lo: u64, hi: u64, s
         v.key(.Escape, ui.Mods {}, .DpiEdit { text: .None })
         return
     }
-    let st = v.style(ui.Style { font: font(size, F_BOLD), color: .Some(p.ink), text_align: .Some(.Center) })
-    // Counts to a new value in steps of 50, except under the finger.
-    let at = v.spring("count", current.to_f32(), if pick(s, "dpi-drag") == 1 { ui.motion.INSTANT } else { crit(260.0) })
-    let shown = if std.f32.abs(at - current.to_f32()) < 25.0 { current } else { std.f32.round(std.f32.max(at, 0.0) / 50.0).to_u64() * 50 }
-    v.row("number", ui.Box { h: px(h), align: .Center }) { mut v => v.text_box("t", "$shown", .Fill, px(line_h(size)), st) }
+    let shown = rolled(s, ROLL_DPI, current, pick(s, "dpi-drag") == 1) { n => "$n" }
+    v.row("number", ui.Box { h: px(h), align: .Center, justify: .Center }) { mut v => roll_say(mut v, "t", shown, size, F_BOLD, p.ink) }
     v.on_click(.DpiEdit { text: .Some("$current") })
 }
 
@@ -128,7 +125,8 @@ fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: P
         v.row("row", ui.Box { style: st, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
             v.spacer("dot", px(16.0), px(16.0))
             say_fill(mut v, "name", "${tr(s, "Mức", "Stage")} ${i + 1}", size, if active { F_SEMI } else { F_MED }, mix(p.mut_text, p.deep, t))
-            say(mut v, "value", "${num(d, "dpi_$i")} DPI", size, F_SEMI, mix(p.ink, p.deep, t))
+            let shown = rolled(s, ROLL_STAGE + i, num(d, "dpi_$i"), pick(s, "dpi-drag") == 1) { n => "$n DPI" }
+            roll_say(mut v, "value", shown, size, F_SEMI, mix(p.ink, p.deep, t))
             if active { icon(mut v, "check", .Check, 14.0, p.deep) } else { v.spacer("check", px(14.0), px(14.0)) }
         }
         v.on_click(write(d, "SetActiveDpiStage", "{\"stage_index\":$i}"))

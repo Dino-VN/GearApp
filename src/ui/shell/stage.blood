@@ -29,7 +29,8 @@ fn stage(s: State, d: Device, wide: bool, p: Palette, x: f32, w: f32, h: f32, mu
                     if d.kind == "mouse" { mouse_stage(s, d, mut v) } else { keyboard_stage(s, d, mut v, w) }
                 }
             }
-            v.row("tools", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if wide { 28.0 } else { 17.0 } } }) { mut v =>
+            let dock = v.style(ui.Style { opacity: view_fade(s) })
+            v.row("tools", ui.Box { style: dock, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if wide { 28.0 } else { 17.0 } } }) { mut v =>
                 tool_dock(s, d, wide && w >= 710.0, p, mut v)
             }
         }

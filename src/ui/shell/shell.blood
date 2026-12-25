@@ -7,6 +7,10 @@ const PAGE_RISE: f32 = 9.0
 const PAGE_FROM: f32 = 0.45
 const PAGE_TIME: u64 = 170
 
+// Changing between the devices and the settings: the left side comes from the left, the right side from the right.
+const VIEW_SLIDE: f32 = 20.0
+const VIEW_TIME: u64 = 380
+
 // Which content an area shows and since when; `at` is 0 once it has arrived.
 struct Arrival { key: str = "", at: u64 = 0 }
 
@@ -22,25 +26,41 @@ fn panel_page(s: State) -> str {
 
 fn page_style(s: State, a: Arrival, key: str) -> ui.Style {
     let t = if a.key != key { 0.0f32 } else if a.at == 0 { 1.0 } else { std.f32.min(minus(s.now_ms, a.at).to_f32() / PAGE_TIME.to_f32(), 1.0) }
-    ui.Style { opacity: PAGE_FROM + (1.0 - PAGE_FROM) * t * (2.0 - t), enter_dy: PAGE_RISE }
+    ui.Style { opacity: std.f32.min(PAGE_FROM + (1.0 - PAGE_FROM) * t * (2.0 - t), view_fade(s)), enter_dy: PAGE_RISE }
 }
+
+fn view_key(s: State) -> str { if s.settings { "settings" } else { "devices" } }
+
+// 0 when the settings or the devices were just opened, 1 once they stand still.
+fn view_t(s: State) -> f32 {
+    if s.view_in.key != view_key(s) { return 0.0 }
+    if s.view_in.at == 0 { return 1.0 }
+    settle(minus(s.now_ms, s.view_in.at).to_f32() / VIEW_TIME.to_f32())
+}
+
+fn view_fade(s: State) -> f32 { std.f32.min(0.15 + view_t(s) * 1.1, 1.0) }
+
+// How far a side of the window still is from its place.
+fn view_off(s: State) -> f32 { VIEW_SLIDE * (1.0 - view_t(s)) }
 
 // One turn of the main loop: whether one of the areas still lights up.
 fn pages_turn(mut s: State) -> bool {
     let (stage, panel) = (stage_page(s), panel_page(s))
-    let a = arrival_turn(mut s.stage_in, stage, s.now_ms)
-    let b = arrival_turn(mut s.panel_in, panel, s.now_ms)
-    a || b
+    let view = view_key(s)
+    let a = arrival_turn(mut s.stage_in, stage, s.now_ms, PAGE_TIME)
+    let b = arrival_turn(mut s.panel_in, panel, s.now_ms, PAGE_TIME)
+    let c = arrival_turn(mut s.view_in, view, s.now_ms, VIEW_TIME)
+    a || b || c
 }
 
-fn arrival_turn(mut a: Arrival, key: str, now: u64) -> bool {
+fn arrival_turn(mut a: Arrival, key: str, now: u64, time: u64) -> bool {
     if a.key != key {
         a.key = key.clone()
         a.at = std.num.max(now, 1)
         return true
     }
     if a.at == 0 { return false }
-    if minus(now, a.at) >= PAGE_TIME { a.at = 0 }
+    if minus(now, a.at) >= time { a.at = 0 }
     true
 }
 

@@ -84,6 +84,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         // Short movements the engine does not run itself: the theme, the camera and the refresh icons.
         let gliding = theme_turn(mut s)
         if pages_turn(mut s) { gliding = true }
+        if rolls_turn(mut s) { gliding = true }
         if !s.hidden && !s.settings && glide_model(mut s.model, s.now_ms) { gliding = true }
         if s.reload_at == AT_NEXT_TURN { s.reload_at = std.num.max(s.now_ms, 1) }
         if s.scan_at == AT_NEXT_TURN { s.scan_at = std.num.max(s.now_ms, 1) }

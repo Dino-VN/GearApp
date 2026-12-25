@@ -201,10 +201,10 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         kb_group(mut v, "light", p) { mut v =>
             let most = std.num.max(num(d, "max_brightness", 4), 1)
             let level = num(d, "rgb.brightness")
-            if !no_level { kb_slider(mut v, "level", s, tr(s, "Độ sáng", "Brightness"), "${(level * 100 + most / 2) / most}%", KbSlide { which: .Brightness, value: level, lo: 0, hi: most, step: 1 }, w, p) }
+            if !no_level { kb_slider(mut v, "level", s, d, tr(s, "Độ sáng", "Brightness"), KbSlide { which: .Brightness, value: level, lo: 0, hi: most, step: 1 }, w, p) }
             let speed = num(d, "rgb.speed")
             let fast = num(d, "max_speed", 4)
-            if !no_speed { kb_slider(mut v, "speed", s, tr(s, "Tốc độ", "Speed"), "$speed/$fast", KbSlide { which: .Speed, value: speed, lo: num(d, "min_speed"), hi: fast, step: 1 }, w, p) }
+            if !no_speed { kb_slider(mut v, "speed", s, d, tr(s, "Tốc độ", "Speed"), KbSlide { which: .Speed, value: speed, lo: num(d, "min_speed"), hi: fast, step: 1 }, w, p) }
             if s75 && (mode is 10 | 11 | 12 | 16 | 18) {
                 let ways = [tr(s, "Trái", "Left"), tr(s, "Phải", "Right"), tr(s, "Lên", "Up"), tr(s, "Xuống", "Down")]
                 let n: u64 = if mode == 10 { 4 } else { 2 }
@@ -267,7 +267,7 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             kb_title(mut v, tr(s, "Đèn viền cạnh", "Side RGB"), p)
             chip_flow(mut v, "modes", 5.0, w, [tr(s, "Tắt", "Off"), tr(s, "Tĩnh", "Static"), tr(s, "Nhịp thở", "Breath"), "Neon", tr(s, "Sóng", "Wave")], num(d, "side_rgb.mode"), p) { i => kb_light(d, "side_rgb", "mode", i) }
             let level = num(d, "side_rgb.brightness")
-            kb_slider(mut v, "level", s, tr(s, "Độ sáng viền", "Side brightness"), "${std.num.min(level * 25, 100)}%", KbSlide { which: .SideBrightness, value: level, lo: 0, hi: 4, step: 1 }, w, p)
+            kb_slider(mut v, "level", s, d, tr(s, "Độ sáng viền", "Side brightness"), KbSlide { which: .SideBrightness, value: level, lo: 0, hi: 4, step: 1 }, w, p)
         }
     }
     if rk {

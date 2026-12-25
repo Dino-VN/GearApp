@@ -372,3 +372,40 @@ test "memory goes back once after a quiet start and again while hidden" {
     for _i in 0..400u64 { if rest_due(mut r, false, false) { count += 1 } }
     assert count == 4
 }
+
+test "a new number rolls from the old one, but not under the finger or on another page" {
+    let s = State { selected: "m", demo: true, now_ms: 100 }
+    s.snapshot.devices.push(mouse("m"))
+    assert !rolls_turn(mut s)
+    s.snapshot.devices[0].n.insert("dpi_0", 1600)
+    // Drawn before the next turn: still the old value.
+    let first = rolled(s, ROLL_DPI, 1600, false) { n => "$n" }
+    assert first.from == "400" && first.to == "1600" && first.up && first.ms == 0.0
+    assert rolls_turn(mut s)
+    s.now_ms = 150
+    assert rolls_turn(mut s)
+    let half = rolled(s, ROLL_DPI, 1600, false) { n => "$n" }
+    assert half.from == "400" && half.ms == 50.0
+    assert rolled(s, ROLL_STAGE + 1, 800, false) { n => "$n" }.from == "800"
+    s.now_ms = 1000
+    assert rolls_turn(mut s) && !rolls_turn(mut s)
+    s.picks.insert("dpi-drag", 1)
+    s.snapshot.devices[0].n.insert("dpi_0", 900)
+    assert rolled(s, ROLL_DPI, 900, true) { n => "$n" }.from == "900" && !rolls_turn(mut s)
+    s.picks.insert("dpi-drag", 0)
+    s.picks.insert("mouse", 1)
+    s.snapshot.devices[0].n.insert("dpi_0", 500)
+    assert rolled(s, ROLL_DPI, 500, false) { n => "$n" }.from == "500" && !rolls_turn(mut s)
+}
+
+test "the settings and the devices slide in" {
+    let s = State { now_ms: 100 }
+    assert pages_turn(mut s)
+    s.now_ms = 1000
+    let _ = pages_turn(mut s)
+    assert view_t(s) == 1.0 && !pages_turn(mut s)
+    s.settings = true
+    assert view_t(s) == 0.0 && view_off(s) == VIEW_SLIDE && pages_turn(mut s)
+    s.now_ms = 1100
+    assert view_t(s) > 0.3 && view_t(s) < 0.95
+}

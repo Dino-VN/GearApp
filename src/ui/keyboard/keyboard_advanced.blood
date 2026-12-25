@@ -225,7 +225,7 @@ fn socd_editor(s: State, d: Device, a: u64, b: u64, w: f32, p: Palette, mut v: u
 fn dks_editor(s: State, d: Device, slot: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let c = kb_dks_of(d, slot)
     dks_plot(s, mut v, c.travel, kb_mm(d, c.travel), w, p)
-    kb_slider(mut v, "deep", s, tr(s, "Điểm nhấn sâu", "Deep press"), kb_mm(d, c.travel), KbSlide { which: .Dks, value: c.travel, lo: kb_travel_min(d), hi: kb_travel_max(d), step: kb_step_of(d) }, w, p)
+    kb_slider(mut v, "deep", s, d, tr(s, "Điểm nhấn sâu", "Deep press"), KbSlide { which: .Dks, value: c.travel, lo: kb_travel_min(d), hi: kb_travel_max(d), step: kb_step_of(d) }, w, p)
     kb_hint(mut v, "t", tr(s, "Chọn hành động theo số trên hình. Bỏ trống mốc không dùng.", "Assign actions matching the numbered points. Leave unused points empty."), 11.5, w, p)
     let names = [tr(s, "Nhấn nông", "Light press"), tr(s, "Nhấn sâu", "Deep press"), tr(s, "Nhả sâu", "Deep release"), tr(s, "Nhả nông", "Light release")]
     for i in 0..4u64 {
@@ -244,7 +244,7 @@ fn tap_editor(s: State, d: Device, slot: u64, w: f32, p: Palette, mut v: ui.View
     pair_figure(mut v, w, 78.0, tap, short, hold, long, false, p)
     action_row(mut v, "tap", 0, short, tap, false, p, open_picker(d, slot, 4, short, c.tap))
     action_row(mut v, "hold", 0, long, hold, false, p, open_picker(d, slot, 5, long, c.hold))
-    kb_slider(mut v, "ms", s, tr(s, "Ngưỡng giữ", "Hold threshold"), "${c.ms} ms", KbSlide { which: .Hold, value: c.ms, lo: 50, hi: 1000, step: 10 }, w, p)
+    kb_slider(mut v, "ms", s, d, tr(s, "Ngưỡng giữ", "Hold threshold"), KbSlide { which: .Hold, value: c.ms, lo: 50, hi: 1000, step: 10 }, w, p)
     kb_hint(mut v, "t", tr(s, "Thả trước ${c.ms} ms để gửi $tap. Giữ từ ${c.ms} ms để gửi $hold.", "Release before ${c.ms} ms for $tap. Hold for ${c.ms} ms or more for $hold."), 11.5, w, p)
 }
 

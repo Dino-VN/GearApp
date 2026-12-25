@@ -39,7 +39,7 @@ fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
 
 fn px(pt: f32) -> ui.Sizing { .Fixed { pt } }
 
-// `.absolute().left(x).top(y)`: a stack child whose padding is the offset (negative works too).
+// `.absolute().left(x).top(y)`: a stack child whose padding is the offset; a negative one counts as 0.
 // `v.col("k", pos(x, y)) { mut v => .. }` holds one child.
 fn pos(x: f32, y: f32) -> ui.Box {
     ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }
@@ -199,6 +199,7 @@ fn toggle<Msg>(mut v: ui.View<Msg>, key: str, is_on: bool, p: Palette, move msg:
 }
 
 // `s_slider_bar`, `w` points wide: 5 pt track, 17 pt thumb, 22 pt hit area. `direct` while dragging.
+// `send` gets true while the finger moves; a mere press glides there.
 fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, p: Palette, send: |f32, bool| -> Msg) {
     v.stack(key, ui.Box { w: px(w), h: px(22.0) }) { mut v =>
         let t = v.spring("t", ratio, if direct { ui.motion.INSTANT } else { crit(540.0) })
@@ -207,7 +208,7 @@ fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, 
         let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(p.thumb), border_w: 2.0, border: .Some(p.accent), transition: .Snap }))
         v.col("th", pos(w * t - 8.5, 2.5)) { mut v => v.rect("r", ui.Box { style: th, w: px(17.0), h: px(17.0) }) }
     }
-    v.on_drag({ ev => .Some(send(ev.ratio_x(), !(ev.kind is .End || ev.kind is .Cancel))) })
+    v.on_drag({ ev => .Some(send(ev.ratio_x(), ev.kind is .Move)) })
 }
 
 // Round color swatch with a selection ring.

@@ -13,7 +13,9 @@ fn settings_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
         let clip = v.style(ui.Style { clip_children: true })
         v.stack("pane", ui.Box { w: px(room), h: .Fill, style: clip }) { mut v =>
             let turn = v.style(page_style(s, s.panel_in, panel_page(s)))
-            v.scroll("scroll$tab", ui.Box { h: .Fill, style: turn, align: .Center, pad: ui.Insets.xy(side, if wide { 44.0 } else { 26.0 }) }) { mut v =>
+            let dx = view_off(s)
+            let edge = if wide { 44.0f32 } else { 26.0f32 }
+            v.scroll("scroll$tab", ui.Box { h: .Fill, style: turn, align: .Center, pad: ui.Insets { left: side + dx, top: edge, right: side - dx, bottom: edge } }) { mut v =>
                 v.col("body", ui.Box { w: px(w) }) { mut v =>
                     let size = if wide { 32.0f32 } else { 25.0f32 }
                     say(mut v, "title", settings_tab_name(s, tab), size, F_BOLD, p.ink)
@@ -41,28 +43,31 @@ fn settings_tab_name(s: State, tab: u64) -> str {
 fn settings_nav(s: State, tab: u64, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(p.rail_bg) })
     let side = if wide { 22.0f32 } else { 14.0f32 }
-    v.col("nav", ui.Box { style: st, w: px(w), h: .Fill, gap: if wide { 7.0 } else { 5.0 }, pad: ui.Insets { left: side, top: if wide { 40.0 } else { 26.0 }, right: side + 1.0, bottom: if wide { 26.0 } else { 18.0 } } }) { mut v =>
+    v.col("nav", ui.Box { style: st, w: px(w), h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: view_off(s), bottom: 0.0 } }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 1.0, 0.0, 1.0, 8000.0), fill: p.edge })
-        v.row("title", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
-            say(mut v, "t", tr(s, "Cài đặt", "Settings"), if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
-        }
-        let icons = [Icon.Sliders, Icon.Bell, Icon.Download]
-        for i in 0u64..3u64 {
-            let active = i == tab
-            let t = lit(mut v, "on$i", active)
-            let color = mix(p.sub, p.deep, t)
-            let item = v.style(ui.Style { radius: 9.0, bg: if t > 0.002 { .Some(mix(p.rail_bg, p.pale, t)) } else { .None }, hover_bg: .Some(mix(blend(p.rail_bg, p.hover, p.hover_a), p.pale, t)), transition: .Snap })
-            v.row_ix(i, ui.Box { style: item, h: px(if wide { 48.0 } else { 42.0 }), gap: 11.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                icon(mut v, "i", icons[i], 18.0, color)
-                say_fill(mut v, "t", settings_tab_name(s, i), if wide { 15.0 } else { 13.5 }, if active { F_SEMI } else { F_MED }, color)
-                if i == 2 && s.update is .Available { .. } { status_dot(mut v, 7.0, p) }
+        let come = v.style(ui.Style { opacity: view_fade(s) })
+        v.col("in", ui.Box { style: come, w: px(w), h: .Fill, gap: if wide { 7.0 } else { 5.0 }, pad: ui.Insets { left: side, top: if wide { 40.0 } else { 26.0 }, right: side + 1.0, bottom: if wide { 26.0 } else { 18.0 } } }) { mut v =>
+            v.row("title", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
+                say(mut v, "t", tr(s, "Cài đặt", "Settings"), if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
             }
-            v.on_click(.Pick { key: "settings", value: i })
-        }
-        v.spacer("fill", px(1.0), .Fill)
-        hline(mut v, "line", p.edge)
-        v.row("version", ui.Box { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-            say(mut v, "t", "GearApp v${gearapp.updater.CURRENT_VERSION}${if s.demo { " · Demo" } else { "" }}", 12.0, F_REG, p.mut_text)
+            let icons = [Icon.Sliders, Icon.Bell, Icon.Download]
+            for i in 0u64..3u64 {
+                let active = i == tab
+                let t = lit(mut v, "on$i", active)
+                let color = mix(p.sub, p.deep, t)
+                let item = v.style(ui.Style { radius: 9.0, bg: if t > 0.002 { .Some(mix(p.rail_bg, p.pale, t)) } else { .None }, hover_bg: .Some(mix(blend(p.rail_bg, p.hover, p.hover_a), p.pale, t)), transition: .Snap })
+                v.row_ix(i, ui.Box { style: item, h: px(if wide { 48.0 } else { 42.0 }), gap: 11.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    icon(mut v, "i", icons[i], 18.0, color)
+                    say_fill(mut v, "t", settings_tab_name(s, i), if wide { 15.0 } else { 13.5 }, if active { F_SEMI } else { F_MED }, color)
+                    if i == 2 && s.update is .Available { .. } { status_dot(mut v, 7.0, p) }
+                }
+                v.on_click(.Pick { key: "settings", value: i })
+            }
+            v.spacer("fill", px(1.0), .Fill)
+            hline(mut v, "line", p.edge)
+            v.row("version", ui.Box { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                say(mut v, "t", "GearApp v${gearapp.updater.CURRENT_VERSION}${if s.demo { " · Demo" } else { "" }}", 12.0, F_REG, p.mut_text)
+            }
         }
     }
 }

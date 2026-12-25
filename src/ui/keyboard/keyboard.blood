@@ -120,22 +120,35 @@ fn chip_flow(mut v: ui.View<Msg>, key: str, gap: f32, w: f32, labels: [str], sel
     }
 }
 
+// The value `n` of a slider with its unit.
+fn kb_value(d: Device, which: KbParam, n: u64) -> str {
+    match which {
+        .Hold => "$n ms"
+        .Brightness => { let most = std.num.max(num(d, "max_brightness", 4), 1); "${(n * 100 + most / 2) / most}%" }
+        .Speed => "$n/${num(d, "max_speed", 4)}"
+        .SideBrightness => "${std.num.min(n * 25, 100)}%"
+        _ => kb_mm(d, n)
+    }
+}
+
 struct KbSlide { which: KbParam, value: u64, lo: u64, hi: u64, step: u64 }
 
 // Label, −/value/+ and the slider below.
-fn kb_slider(mut v: ui.View<Msg>, key: str, s: State, title: str, value: str, g: KbSlide, w: f32, p: Palette) {
+fn kb_slider(mut v: ui.View<Msg>, key: str, s: State, d: Device, title: str, g: KbSlide, w: f32, p: Palette) {
     let span = std.num.max(g.hi, g.lo + 1) - g.lo
     let at = std.f32.clamp(minus(g.value, g.lo).to_f32() / span.to_f32(), 0.0, 1.0)
     let down = std.num.clamp(minus(g.value, g.step), g.lo, g.hi)
     let up = std.num.clamp(g.value + g.step, g.lo, g.hi)
     // Light has only a few levels: glide between them even during a drag.
     let stepped = g.which == .Brightness || g.which == .Speed || g.which == .SideBrightness
+    let held = !stepped && pick(s, "kb.drag") == g.which.index() + 1
+    let value = rolled(s, g.which.index(), g.value, held) { n => kb_value(d, g.which, n) }
     v.col(key, ui.Box { gap: 5.0 }) { mut v =>
         v.row("top", ui.Box { align: .Center }) { mut v =>
             say_fill(mut v, "t", title, 12.5, F_MED, p.ink)
             stepper(mut v, "n", value, 52.0, p, kb_send(.Param { which: g.which, value: down, drag: false }), kb_send(.Param { which: g.which, value: up, drag: false }))
         }
-        slider(mut v, "bar", w, at, !stepped && pick(s, "kb.drag") == g.which.index() + 1, p) { ratio, held =>
+        slider(mut v, "bar", w, at, held, p) { ratio, held =>
             let raw = g.lo.to_f32() + std.f32.clamp(ratio, 0.0, 1.0) * span.to_f32()
             let step = g.step.to_f32()
             kb_send(.Param { which: g.which, value: std.num.clamp(std.f32.round(std.f32.round(raw / step) * step).to_u64(), g.lo, g.hi), drag: held })

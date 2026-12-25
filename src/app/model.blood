@@ -69,6 +69,11 @@ struct State {
     /// When the middle and the right side of the window last changed their content.
     stage_in: Arrival = Arrival {}
     panel_in: Arrival = Arrival {}
+    /// Likewise when the window last changed between the devices and the settings.
+    view_in: Arrival = Arrival {}
+    /// The numbers on the page `rolls_page` and how far they have rolled, see ui/kit/roller.blood.
+    rolls: Vec<Roll> = []
+    rolls_page: str = ""
     /// Height of the switch simulator, see `probe`.
     lab_h: f32 = 190.0
     /// Milliseconds since the start, for the animations the interface computes itself.
@@ -106,6 +111,8 @@ enum Msg {
     /// The typed DPI value; `.None` leaves the text field.
     DpiEdit { text: Option<str> }
     DpiCommit { id: str, stage: u64, dpi: u64 }
+    /// The DPI slider; `held` while the finger moves it.
+    DpiSlide { id: str, stage: u64, dpi: u64, held: bool }
     Orbit { event: OrbitEvent }
     Desktop { op: u32 }
     Window { op: u64 }

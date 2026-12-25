@@ -79,14 +79,14 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     kb_group(mut v, "act", p) { mut v =>
         kb_head_pill(mut v, tr(s, "Điểm nhận", "Actuation"), kb_help(HELP_ACT), kb_scope(s, d), p)
         kb_hint(mut v, "t", tr(s, "Số càng nhỏ, phím càng nhạy. Nếu hay gõ nhầm, hãy tăng lên.", "Smaller values trigger earlier. Raise it if you mistype."), 11.5, w, p)
-        kb_slider(mut v, "depth", s, tr(s, "Độ sâu cần nhấn", "Trigger depth"), kb_mm(d, k.actuation_um10), KbSlide { which: .Actuation, value: k.actuation_um10, lo, hi, step }, w, p)
+        kb_slider(mut v, "depth", s, d, tr(s, "Độ sâu cần nhấn", "Trigger depth"), KbSlide { which: .Actuation, value: k.actuation_um10, lo, hi, step }, w, p)
         let dim = v.style(ui.Style { opacity: if free { 1.0 } else { 0.45 } })
         v.col("split", ui.Box { style: dim }) { mut v =>
             toggle_row(mut v, "row", tr(s, "Đặt khoảng cách nhấn và nhả riêng biệt", "Set press and release travel separately"), "", .None, apart, w, p, kb_send(.SplitRelease))
         }
         if apart && free {
             let most = std.num.max(minus(num(d, "max_travel_um10", 400), k.bottom_deadzone_um10), num(d, "min_travel_um10", 10))
-            kb_slider(mut v, "release", s, tr(s, "Độ sâu nhả phím", "Release travel"), kb_mm(d, k.release_um10), KbSlide { which: .Release, value: k.release_um10, lo, hi: most, step }, w, p)
+            kb_slider(mut v, "release", s, d, tr(s, "Độ sâu nhả phím", "Release travel"), KbSlide { which: .Release, value: k.release_um10, lo, hi: most, step }, w, p)
         }
         let at = [20u64, 50, 100, 200]
         let sel: u64 = 4
@@ -105,16 +105,16 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         if k.rapid_trigger {
             let floor = std.num.max(step, 10)
             toggle_row(mut v, "link", tr(s, "Dùng chung hai ngưỡng", "Link press & release"), "", .None, pick(s, "kb.unlinked") == 0, w, p, kb_send(.LinkRapid))
-            kb_slider(mut v, "down", s, tr(s, "↓ Nhấn lại", "↓ Press again"), kb_mm(d, k.rt_press_um10), KbSlide { which: .RtPress, value: k.rt_press_um10, lo: floor, hi: 250, step }, w, p)
-            kb_slider(mut v, "up", s, tr(s, "↑ Nhả phím", "↑ Release"), kb_mm(d, k.rt_release_um10), KbSlide { which: .RtRelease, value: k.rt_release_um10, lo: floor, hi: 250, step }, w, p)
+            kb_slider(mut v, "down", s, d, tr(s, "↓ Nhấn lại", "↓ Press again"), KbSlide { which: .RtPress, value: k.rt_press_um10, lo: floor, hi: 250, step }, w, p)
+            kb_slider(mut v, "up", s, d, tr(s, "↑ Nhả phím", "↑ Release"), KbSlide { which: .RtRelease, value: k.rt_release_um10, lo: floor, hi: 250, step }, w, p)
         }
     }
     kb_group(mut v, "dead", p) { mut v =>
         section_head(mut v, "head", tr(s, "Vùng chết", "Dead zones"), kb_help(HELP_DEAD), "", p)
         kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động nhỏ ở cuối hành trình để tránh tín hiệu chập chờn.", "Ignore tiny jitter near the end of key travel."), 11.5, w, p)
-        kb_slider(mut v, "bottom", s, tr(s, "Đáy", "Bottom"), kb_mm(d, k.bottom_deadzone_um10), KbSlide { which: .Bottom, value: k.bottom_deadzone_um10, lo: 0, hi: 100, step }, w, p)
+        kb_slider(mut v, "bottom", s, d, tr(s, "Đáy", "Bottom"), KbSlide { which: .Bottom, value: k.bottom_deadzone_um10, lo: 0, hi: 100, step }, w, p)
         if flag(d, "supports_top_deadzone") {
-            kb_slider(mut v, "top", s, tr(s, "Đỉnh", "Top"), kb_mm(d, k.top_deadzone_um10), KbSlide { which: .Top, value: k.top_deadzone_um10, lo: 0, hi: 100, step }, w, p)
+            kb_slider(mut v, "top", s, d, tr(s, "Đỉnh", "Top"), KbSlide { which: .Top, value: k.top_deadzone_um10, lo: 0, hi: 100, step }, w, p)
         }
     }
 }

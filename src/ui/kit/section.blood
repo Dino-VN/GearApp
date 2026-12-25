@@ -17,12 +17,17 @@ fn btn_help(mut v: ui.View<Msg>, key: str, p: Palette, move msg: Msg) {
 
 // Section title, optional "?" button and optional readout on the right.
 fn section_head(mut v: ui.View<Msg>, key: str, title: str, help: Option<Msg>, right: str, p: Palette) {
+    section_head_with(mut v, key, title, help, p) { mut v => if !right.is_empty() { say(mut v, "r", right, 12.5, F_SEMI, p.sub) } }
+}
+
+@inline
+fn section_head_with(mut v: ui.View<Msg>, key: str, title: str, help: Option<Msg>, p: Palette, right: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { h: px(22.0), align: .Center, gap: 8.0 }) { mut v =>
         v.row("l", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
             say(mut v, "t", title, 13.5, F_SEMI, p.ink)
             if help is .Some(msg) { btn_help(mut v, "h", p, msg.clone()) }
         }
-        if !right.is_empty() { say(mut v, "r", right, 12.5, F_SEMI, p.sub) }
+        right(mut v)
     }
 }
 
@@ -98,11 +103,10 @@ fn option_h(mut v: ui.View<Msg>, key: str, label: str, sel: bool, enabled: bool,
 }
 
 // "-  value  +"
-fn stepper(mut v: ui.View<Msg>, key: str, value: str, value_w: f32, p: Palette, move dec: Msg, move inc: Msg) {
+fn stepper(mut v: ui.View<Msg>, key: str, value: Rolled, value_w: f32, p: Palette, move dec: Msg, move inc: Msg) {
     v.row(key, ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
         step_button(mut v, "dec", "−", p, move dec)
-        let st = v.style(ui.Style { font: font(12.5, F_SEMI), color: .Some(p.deep), text_align: .Some(.Center) })
-        v.text_box("n", value, px(value_w), px(line_h(12.5)), st)
+        v.row("n", ui.Box { w: px(value_w), align: .Center, justify: .Center }) { mut v => roll_say(mut v, "t", value, 12.5, F_SEMI, p.deep) }
         step_button(mut v, "inc", "+", p, move inc)
     }
 }

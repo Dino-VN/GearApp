@@ -102,16 +102,25 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
     }
 }
 
+// The step of the lift-off distance in use, and its tenths of a millimetre.
+fn lod_step(d: Device) -> u64 {
+    let count = num(d, "lod_count")
+    let at = if count > 3 { 3u64 } else { 0u64 }
+    for i in 0..count { if num(d, "lod_$i") == num(d, "lod_level") { at = i } }
+    at
+}
+
+fn lod_mm(d: Device) -> u64 { num(d, "lod_mm_${lod_step(d)}") }
+
 // Lift-off distance: notches for eleven-step sensors, segments for two or three steps.
 // Firmware codes aren't ordered by distance.
 fn mouse_lod(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let count = num(d, "lod_count")
     let many = count > 3
-    let at = if many { 3u64 } else { 0u64 }
-    for i in 0..count { if num(d, "lod_$i") == num(d, "lod_level") { at = i } }
-    let mm = num(d, "lod_mm_$at")
+    let at = lod_step(d)
+    let shown = rolled(s, ROLL_LOD, lod_mm(d), false) { mm => "${mm / 10}.${mm % 10} mm" }
     v.col("lod", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        section_head(mut v, "head", tr(s, "Độ cao nhấc chuột (LOD)", "Lift-off distance (LOD)"), .Some(help_msg(HELP_LOD)), "${mm / 10}.${mm % 10} mm", p)
+        section_head_with(mut v, "head", tr(s, "Độ cao nhấc chuột (LOD)", "Lift-off distance (LOD)"), .Some(help_msg(HELP_LOD)), p) { mut v => roll_say(mut v, "r", shown, 12.5, F_SEMI, p.sub) }
         if !many {
             let labels: Vec<str> = []
             for i in 0..count { labels.push("${num(d, "lod_mm_$i") / 10}.${num(d, "lod_mm_$i") % 10} mm") }

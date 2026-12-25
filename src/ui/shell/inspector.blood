@@ -29,7 +29,8 @@ fn inspector(s: State, d: Device, wide: bool, w: f32, p: Palette, mut v: ui.View
         let clip = v.style(ui.Style { clip_children: true })
         v.stack("body", ui.Box { h: .Fill, style: clip }) { mut v =>
             let turn = v.style(page_style(s, s.panel_in, panel_page(s)))
-            v.scroll(panel_key(s, d), ui.Box { h: .Fill, style: turn, pad: ui.Insets { left: side + 1.0, top: 0.0, right: side, bottom: 20.0 } }) { mut v =>
+            let dx = view_off(s)
+            v.scroll(panel_key(s, d), ui.Box { h: .Fill, style: turn, pad: ui.Insets { left: side + 1.0 + dx, top: 0.0, right: side - dx, bottom: 20.0 } }) { mut v =>
                 if d.kind == "mouse" { mouse_panel(s, d, mut v) } else { keyboard_panel(s, d, mut v) }
             }
             scrollbar(s, w, p, mut v)

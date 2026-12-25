@@ -52,6 +52,11 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dpi_edit = .None
             enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
         }
+        .DpiSlide { id, stage, dpi, held } => {
+            s.dpi_edit = .None
+            s.picks.insert("dpi-drag", if held { 1 } else { 0 })
+            enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
+        }
         .Orbit { event } => orbit(mut s, event)
         .MouseTest { action, time_ns } => mouse_event(mut s, action, time_ns)
         .Quit => cmds.quit()
@@ -136,7 +141,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Write { id, op, args } => {
             s.picks.insert("record", 0)
             if op == "SetStageColor" { s.picks.insert("stage-colors", 0) }
-            if op == "SetStageDpi" { s.dpi_edit = .None }
+            if op == "SetStageDpi" { s.dpi_edit = .None; s.picks.insert("dpi-drag", 0) }
             let waiting = draft_count(s.drafts, id)
             if op == "SetProfile" && waiting > 0 && id == s.selected {
                 s.ask = .Some(Ask {
