@@ -1,0 +1,77 @@
+name: macOS build
+# Builds the .dmg for Apple silicon and Intel, and starts each on a Mac of its kind. Publishes nothing:
+# the files are kept with the run.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, rust-to-blood]
+    paths-ignore: ["**.md", "packaging/windows/**"]
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
+      - name: Check
+        run: blood check
+      - name: Test
+        run: |
+          bash packaging/macos/libs.sh arm64 "$RUNNER_TEMP/libs"
+          export LIBRARY_PATH="$RUNNER_TEMP/libs"
+          bash scripts/test-all.sh
+
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
+      - name: Build and package
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+        run: bash packaging/macos/build-dmg.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GearApp-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/GearApp-*-macos-${{ matrix.arch }}.dmg
+            dist/GearApp-macos-${{ matrix.arch }}.tar.gz
+
+  start:
+    needs: build
+    if: ${{ !cancelled() }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GearApp-macos-${{ matrix.arch }}
+          path: app
+      - name: Start the app
+        run: bash packaging/macos/smoke.sh app/GearApp-*-macos-${{ matrix.arch }}.dmg shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.arch }}
+          path: shots

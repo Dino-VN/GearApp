@@ -35,6 +35,8 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/gearapp"
 chmod +x "$APP_DIR/Contents/MacOS/gearapp"
+mkdir -p "$APP_DIR/Contents/Resources/models"
+cp "$REPO_ROOT"/assets/models/*.gm3d.enc "$APP_DIR/Contents/Resources/models/"
 
 # Prefer compiling GearApp.icon with Xcode actool for macOS 26 Tahoe Liquid Glass & Tinted icons;
 # fall back to the precompiled Assets.car + transparent GearApp.icns checked into assets/icons/.
@@ -89,7 +91,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSUserNotificationAlertStyle</key>

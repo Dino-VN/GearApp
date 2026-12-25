@@ -1,13 +1,14 @@
 name: Blood CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   blood-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: anomalyco/blood
-          path: .blood-toolchain
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
       - name: Check Blood package
         run: blood check
