@@ -1,0 +1,557 @@
+namespace gearapp
+
+// The AULA and MCHOSE drivers against simulated keyboards: no HID library and no hardware involved.
+
+/// A keyboard that keeps its tables the way the firmware does and checks every packet it gets.
+struct FakeSino {
+    dongle: bool = true
+    awake: bool = true
+    psd: Vec<u8> = []
+    rid: u8 = 6
+    block: Vec<u8> = Vec.filled<u8>(128, 0)
+    tab: Vec<u8> = Vec.filled<u8>(512, 0)
+    colors: Vec<u8> = Vec.filled<u8>(384, 0)
+    keys: Vec<Vec<u8>> = [Vec.filled<u8>(504, 0), Vec.filled<u8>(504, 0)]
+    battery: u8 = 80
+    flags: u8 = 0x10
+    /// What the next reads of the input report return.
+    queue: Vec<Vec<u8>> = []
+    reply: Vec<u8> = []
+    /// Write packets still to be refused.
+    refuse: u64 = 0
+    /// Reads that lose their first part.
+    lose: u64 = 0
+    parts: Vec<u8> = []
+    /// Command, layer and data of every completed write.
+    writes: Vec<(u8, u8, Vec<u8>)> = []
+    /// Length bytes of the last packet of each receiver write.
+    lengths: Vec<u8> = []
+    bad: u64 = 0
+    sent: u64 = 0
+    reset: bool = false
+}
+
+priv fn fake_store(mut k: FakeSino, cmd: u8, sub: u8, move data: Vec<u8>) {
+    if cmd == 4 { for i in 0..128u64 { k.block[i] = data[i] } }
+    if cmd == 10 { for i in 0..483u64 { k.tab[i] = data[i] } }
+    if cmd == 6 { for i in 0..378u64 { k.colors[i] = data[i] } }
+    if cmd == 3 { for i in 0..std.num.min(data.len(), 504) { k.keys[sub.to_u64()][i] = data[i] } }
+    k.writes.push((cmd, sub, move data))
+}
+
+priv fn fake_table(k: FakeSino, cmd: u8, sub: u8) -> Vec<u8> {
+    match cmd { 4 => k.block.clone(), 10 => k.tab.clone(), 6 => k.colors.clone(), 3 => k.keys[(sub % 2).to_u64()].clone(), 2 => k.psd.clone(), 7 => [k.battery, k.flags], _ => [] }
+}
+
+priv layer FakeSinoKb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeSino>(state)
+        defer std.hot.box_put<FakeSino>(state, move k)
+        k.sent += 1
+        if k.dongle || b.len() != 520 || b[0] != k.rid { return -1 }
+        let size = b[6].to_u64() + b[7].to_u64() * 256
+        if b[1] == 0x11 { k.reset = true; return 520 }
+        if b[1] < 128 {
+            // The key table ends after the length its header states.
+            let data: Vec<u8> = []
+            for i in 8..(if b[1] == 3 { 520 } else { 8 + size }) { data.push(b[i]) }
+            fake_store(mut k, b[1], b[2], move data)
+            return 520
+        }
+        let r = Vec.filled<u8>(520, 0)
+        for i in 0..8u64 { r[i] = b[i] }
+        let table = fake_table(k, b[1] - 128, b[2])
+        for i in 0..std.num.min(size, table.len()) { r[8 + i] = table[i] }
+        k.reply = move r
+        520
+    }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeSino>(state)
+        defer std.hot.box_put<FakeSino>(state, move k)
+        if k.reply.len() != 520 { return -1 }
+        for i in 0..520u64 { b[i] = k.reply[i] }
+        520
+    }
+    fn write(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeSino>(state)
+        defer std.hot.box_put<FakeSino>(state, move k)
+        k.sent += 1
+        if !k.dongle { return -1 }
+        if b.len() != 20 || b[0] != 0x13 || b[19] != sino_sum(b, 19) { k.bad += 1; return 20 }
+        let cmd = b[1]
+        if cmd == 7 {
+            if k.psd[5] == 0x15 { k.bad += 1 } else { k.queue.push(sino_frame(7, 1, 0, 1, [if k.awake { 1 } else { 0 }])) }
+            return 20
+        }
+        if !k.awake { return 20 }
+        if cmd == 5 {
+            k.queue.push(sino_frame(5, 1, 0, 6, k.psd))
+            k.queue.push(sino_frame(10, 1, 0, 3, [5, k.battery, k.flags]))
+            return 20
+        }
+        if cmd == 6 { k.reset = true; return 20 }
+        let table: u8 = match cmd & 0x0f { 1 => 3, 2 => 6, 9 => 10, 10 => 7, _ => 4 }
+        if cmd >= 0x40 {
+            let frames = sino_frames(cmd, 0, fake_table(k, table, b[4] / 16), .Full)
+            // Last part first, an event in the middle, and an old answer to something else.
+            k.queue.push(sino_frame(1, 1, 0, 0, []))
+            for i in 0..frames.len() {
+                if i == 1 { k.queue.push(sino_frame(10, 1, 0, 3, [5, 42, 0])) }
+                let at = frames.len() - 1 - i
+                if at == 0 && k.lose > 0 { k.lose -= 1; continue }
+                k.queue.push(frames[at].clone())
+            }
+            return 20
+        }
+        let answer = sino_frame(cmd, b[2].to_u64(), b[3].to_u64(), 0, [])
+        if k.refuse > 0 {
+            k.refuse -= 1
+            answer[2] = answer[2] | 0x80
+            k.queue.push(move answer)
+            return 20
+        }
+        k.queue.push(move answer)
+        if b[3] == 0 { k.parts = [] }
+        for i in 5..19u64 { k.parts.push(b[i]) }
+        if b[3] + 1 == b[2] {
+            k.lengths.push(b[4])
+            let data = std.mem.take(mut k.parts)
+            fake_store(mut k, table, b[4] / 16, move data)
+        }
+        20
+    }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let k = std.hot.box_take<FakeSino>(state)
+        defer std.hot.box_put<FakeSino>(state, move k)
+        if k.queue.is_empty() { return 0 }
+        let r = k.queue.remove(0) ?? return 0
+        for i in 0..r.len() { b[i] = r[i] }
+        r.len().to_i32()
+    }
+    fn wait(ms: i64) {}
+}
+
+/// A byte pattern in everything the driver does not know, to see that it survives.
+priv fn fake_sino(id: u64, dongle: bool) -> FakeSino {
+    let k = FakeSino { dongle }
+    for i in 0..6u64 { k.psd.push(((id >> ((5 - i) * 8)) % 256).to_u8()) }
+    let model = sino_model(id)
+    k.rid = model.rid
+    for i in 0..126u64 { k.block[i] = (i % 90 + 3).to_u8() }
+    k.block[126] = 0x5a
+    k.block[127] = 0xa5
+    let nine = model.rid == 9
+    k.block[if nine { 32u64 } else { 9 }] = 0
+    k.block[if nine { 33u64 } else { 10 }] = 1
+    let at = sino_offset(model, k.block, 1)
+    k.block[at] = if nine { 15 } else { 3 }
+    k.block[at + 1] = 0x20
+    for i in 0..483u64 { k.tab[i] = (i % 251).to_u8() }
+    for i in 0..378u64 { k.colors[i] = (i % 241).to_u8() }
+    // A on slot 9, Shift on slot 4, volume up on slot 20 and something the app has no name for on slot 30.
+    for (slot, wire) in [(9u64, [0u8, 0, 0, 4]), (4, [0, 2, 0, 0]), (20, [2, 0, 0, 0xe9]), (30, [0x55, 1, 2, 3])] { for i in 0..4u64 { k.keys[0][slot * 4 + i] = wire[i] } }
+    k.keys[1][9 * 4] = 7
+    k.keys[1][9 * 4 + 3] = 0x18
+    move k
+}
+
+priv fn sino_unit(vid: u64, pid: u64, page: u64, product: str) -> Device {
+    let d = Device { id: "test" }
+    for (key, value) in [("vendor_id", vid), ("product_id", pid), ("usb_pid", pid), ("usage_page", page), ("usage", 2)] { d.n.insert(key.clone(), value) }
+    d.t.insert("product_name", product.clone())
+    move d
+}
+
+priv fn sino_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
+    let next = d.clone()
+    if !(op is "PollStatus") && !apply_command(mut next, op, args) { return false }
+    let slot = arg(std.json.Value.parse(args) ?? return false, "matrix_index", 255)
+    if !sino_send(1, mut d, next, op, slot) { return false }
+    op == "PollStatus" || apply_command(mut d, op, args)
+}
+
+const LIGHT_ON: str = r#"{"rgb":{"mode":2,"brightness":2,"speed":3,"dazzle":false,"option":0,"color":[1,2,3]}}"#
+const BIND_B: str = r#"{"matrix_index":9,"entry":[0,1,5,0]}"#
+
+test "AULA and MCHOSE interfaces and names" {
+    for (vid, pid, page) in [(0x3554u64, 0xfa09u64, 0xff02u64), (0x3554, 0xfa09, 0xff04), (0x258a, 0x150, 0xff02), (0x41e4, 0x2001, 0xff04), (0x3837, 0x201b, 0xff02), (0x258a, 0x1bb, 0xff00), (0x41e4, 0x2004, 0xff00), (0x5ac, 0x24f, 0xff04)] {
+        assert kb_usb_match(vid, pid, page, 2) && sino_dongle(vid, pid, page) && !sino_cable(vid, pid, page)
+        assert kb_rank(vid, pid, page, 2) > 40
+    }
+    assert kb_usb_match(0x5ac, 0x24f, 0xff60, 0x61) && !kb_usb_match(0x5ac, 0x24f, 0xff60, 1) && !kb_usb_match(0x5ac, 0x24f, 1, 6)
+    assert kb_rank(0x3837, 0x3016, 0xff00, 1) == 40
+    // Nothing is ever sent to a keyboard by Apple.
+    assert !kb_product(0x5ac, 0xff00, "") && !kb_product(0x5ac, 0xff00, "Apple Internal Keyboard") && !kb_product(0x5ac, 0xff04, "Magic Keyboard")
+    assert kb_product(0x5ac, 0xff04, "MCHOSE K99") && kb_product(0x5ac, 0xff04, "2.4G Wireless Receiver") && !kb_product(0x5ac, 0xff60, "Apple Keyboard")
+    assert !kb_product(0xc45, 0xff13, "AULA F108 Pro") && kb_product(0xc45, 0xff13, "SONiX USB DEVICE")
+}
+
+test "every AULA and MCHOSE model has its keys" {
+    for (id, count) in [("F87", 87u64), ("F99_PRO", 100), ("F68", 67), ("G75_V2", 81), ("G87", 88), ("G87_V2", 88), ("G98", 99), ("G98_PRO", 99), ("G98_V2", 101), ("GX87", 88), ("K87", 87), ("KX75", 81), ("X75", 82), ("X75_V2", 83), ("Z75", 80)] {
+        let (label, keys) = sino_layout(id)
+        let rows = sino_rows(keys)
+        let slots = Set.new<u64>()
+        let total = 0u64
+        for row in rows { for cap in row { let _ = slots.insert(cap.slot); total += 1 } }
+        assert rows.len() is 5 | 6
+        assert total == count && slots.len() == count && !label.is_empty()
+    }
+    let first = sino_rows(sino_layout("F87").1)[0][1]
+    assert first.legend == "F1" && first.slot == 12 && first.code == 58 && first.gap == 100
+    assert sino_factory_fn("MCHOSE K99").split(" ").len() >= 25 && sino_factory_fn("AULA F75").is_empty()
+}
+
+test "receiver packets state their length the way each table wants it" {
+    let g75 = sino_model(0x030000000115)
+    let z75 = sino_model(0x0a0000000001)
+    let six = sino_tab(g75, Vec.filled<u8>(490, 0), true)
+    assert six.len() == 518 && six[483..490] == [3u8, 0, 0, 0, 1, 0x15, 1] && six[506] == 0x5a && six[507] == 0xa5
+    let frames = sino_frames(9, 0, six, .Trim)
+    assert frames.len() == 37 && frames[0][4] == 14 && frames[36][4] == 4
+    let nine = sino_tab(z75, Vec.filled<u8>(483, 9), true)
+    assert nine[482] == 9 && nine[483..490] == [3u8, 0, 0, 0, 1, 50, 1] && nine[506..510] == [0x5au8, 0xa5, 0, 16]
+    assert sino_frames(9, 0, nine, .Trim)[36][4] == 6
+    let keys = sino_frames(1, 1, sino_keys(g75, Vec.filled<u8>(384, 0), true), .Trim)
+    assert keys.len() == 37 && keys[0][4] == 30 && keys[36][4] == 30
+    let block = sino_frames(4, 0, Vec.filled<u8>(128, 0), .Bytes)
+    assert block.len() == 10 && block[0][4] == 14 && block[9][4] == 2
+    assert sino_frames(6, 0, Vec.filled<u8>(14, 0), .Trim)[0][4] == 0
+    let colors = sino_frames(2, 0, Vec.filled<u8>(378, 0), .Full)
+    assert colors.len() == 27 && colors[26][4] == 14
+    let k87 = sino_keys(sino_model(0x030000000135), Vec.filled<u8>(408, 0xaa), false)
+    assert k87.len() == 504 && k87[407] == 0xaa && k87[408] == 0 && k87[502] == 0x5a && k87[503] == 0xa5
+}
+
+test "key bindings survive the way to the keyboard and back" {
+    let g75 = sino_model(0x030000000115)
+    let f75 = sino_model(0x0300000000cd)
+    for (e, w) in [([1u8, 0, 240, 0], [1u8, 1, 1, 0]), ([1, 0, 244, 0], [1, 5, 1, 0]), ([1, 0, 245, 1], [1, 8, 1, 0]), ([1, 0, 245, 255], [1, 9, 1, 0])
+        ([3, 0, 0x8a, 1], [2, 0, 1, 0x8a]), ([9, 4, 2, 3], [3, 4, 3, 2]), ([11, 0, 0, 0x18], [7, 0, 0, 0x18]), ([12, 255, 0, 0], [8, 255, 0, 0])
+        ([10, 1, 0, 0], [13, 0, 0, 0]), ([10, 2, 0, 0], [13, 1, 0, 0]), ([0, 0, 225, 0], [0, 2, 0, 0]), ([0, 1, 6, 0], [0, 1, 0, 6]), ([0, 0, 0, 0], [0, 0, 0, 0])] {
+        for spec in [g75.clone(), f75.clone()] {
+            assert sino_encode_key(spec, 5, e) == w
+            assert sino_decode_key(spec, 5, w) == e
+        }
+    }
+    assert sino_encode_key(f75, 84, [3, 0, 226, 0]) == [7u8, 0, 0, 0x1d] && sino_decode_key(f75, 84, [7, 0, 0, 0x1d]) == [3u8, 0, 226, 0]
+    // The low byte first, as some AULA keyboards hold it.
+    assert sino_decode_key(f75, 5, [2, 0, 0xe9, 0]) == [3u8, 0, 0xe9, 0] && sino_decode_key(g75, 5, [2, 0, 0xe9, 0]) == [3u8, 0, 0, 0xe9]
+}
+
+test "MCHOSE behind a shared receiver is found, read and written" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x030000000115, true))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+        assert sino_probe(1, mut d, demo_devices())
+        assert d.name == "MCHOSE G75 Pro" && d.online && d.connection == "2.4G 1K" && flag(d, "is_dongle") && flag(d, "unread")
+        assert num(d, "battery") == 80 && num(d, "charging") == 1
+        let k = std.hot.box_take<FakeSino>(state)
+        k.lose = 1
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_load(1, mut d) && !flag(d, "unread")
+        assert txt(d, "keymap.9") == "[0,0,4,0]" && txt(d, "keymap.4") == "[0,0,225,0]" && txt(d, "keymap.20") == "[3,0,233,0]" && txt(d, "fn_keymap.9") == "[11,0,0,24]"
+        assert num(d, "rgb.mode") == 1 && num(d, "rgb.brightness") == 3 && num(d, "rgb.speed") == 2 && num(d, "rgb.color.0") == 21 && num(d, "rgb.color.2") == 23
+        assert num(d, "per_key_rgb.5.0") == 5 && num(d, "per_key_rgb.5.1") == 131
+        // The battery event between the parts is newer than the answer to the search.
+        assert num(d, "battery") == 42 && num(d, "charging") == 0
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.writes.is_empty() && k.bad == 0
+        let block = k.block.clone()
+        k.refuse = 2
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbSetRgb", LIGHT_ON)
+        assert sino_run(mut d, "KbSetKeyBinding", BIND_B)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.bad == 0 && k.writes.len() == 3 && k.writes[0].0 == 10 && k.writes[1].0 == 4 && k.writes[2].0 == 3
+        assert k.tab[42] == 1 && k.tab[44] == 3 && k.tab[45] == 45
+        assert k.lengths == [4u8, 2, 14]
+        for i in 0..128u64 { if !(i is 9 | 10 | 60 | 61) { assert k.block[i] == block[i] } }
+        assert k.block[10] == 2 && k.block[60] == 2 && k.block[61] == 0x30
+        assert k.keys[0][36..40] == [0u8, 1, 0, 5] && k.keys[0][120..124] == [0x55u8, 1, 2, 3]
+        k.writes = []
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbSetPerKeyRgb", r#"{"colors":[[9,[7,8,9]]]}"#) && num(d, "rgb.mode") == 21
+        assert sino_run(mut d, "SetPollingRate", "{\"hz\":500}") && sino_run(mut d, "KbSetLowLatency", "{\"enabled\":true}")
+        assert !sino_run(mut d, "KbSetAulaDebounce", "{\"level\":1}")
+        assert !sino_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":23,"entry":[0,0,5,0]}"#)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.colors[9] == 7 && k.colors[135] == 8 && k.colors[261] == 9 && k.colors[10] == 10
+        assert k.block[9] == 1 && k.block[10] == 21 && k.block[1] == 2 && k.block[3] == 0 && k.writes.len() == 4
+        // Asleep and awake again.
+        k.awake = false
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "PollStatus", "{}") && !d.online && d.status == "Sleeping"
+        k = std.hot.box_take<FakeSino>(state)
+        k.awake = true
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "PollStatus", "{}") && d.online && flag(d, "unread") && sino_load(1, mut d)
+        assert sino_run(mut d, "KbFactoryReset", "{}") && d.online
+        // Another keyboard was paired: search again.
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.reset && k.bad == 0
+        k.psd[5] = 0x91
+        std.hot.box_put<FakeSino>(state, move k)
+        assert !sino_run(mut d, "PollStatus", "{}")
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "AULA behind the receiver keeps its own packet lengths" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x030000000158, true))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        assert d.name == "AULA F99 Pro" && txt(d, "proto") == "AulaF99Pro" && txt(d, "layout") == "96% Mechanical · Knob" && d.rows.len() == 6
+        assert sino_run(mut d, "KbSetRgb", LIGHT_ON) && sino_run(mut d, "KbSetFnKeyBinding", BIND_B)
+        let k = std.hot.box_take<FakeSino>(state)
+        assert k.lengths == [14u8, 2, 30] && k.writes[0].2.len() == 490 && k.writes[2].1 == 1 && k.writes[2].2.len() == 504 && k.keys[1][36..40] == [0u8, 1, 0, 5]
+        k.block[30] = 0
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbSetAulaExtras", r#"{"knob_mode":1,"side_bar_mode":2}"#)
+        assert sino_run(mut d, "KbSetPerKeyRgb", r#"{"colors":[[9,[7,8,9]]]}"#)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.block[26] == 1 && k.block[28] == 2 && k.block[30] == 4 && k.block[18] == 21
+        assert k.block[10] == 21 && k.block[11] == 32 && k.block[117] == 2 && k.bad == 0
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "a sleeping keyboard is listed and identified when it wakes" {
+    let k = fake_sino(0x03000000008f, true)
+    k.awake = false
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+        assert sino_probe(1, mut d, demo_devices()) && !d.online && d.status == "Sleeping" && d.name == "AULA / MCHOSE" && num(d, "psd") == 0 && d.rows.is_empty()
+        let named = sino_unit(0x3554, 0xfa09, 0xff02, "AULA F99 Pro 2.4G")
+        assert sino_probe(1, mut named, demo_devices()) && named.name == "AULA F99 Pro" && !named.online
+        assert sino_run(mut d, "PollStatus", "{}")
+        let k = std.hot.box_take<FakeSino>(state)
+        k.awake = true
+        std.hot.box_put<FakeSino>(state, move k)
+        assert !sino_run(mut d, "PollStatus", "{}")
+        assert sino_probe(1, mut d, demo_devices()) && d.name == "AULA F87" && d.online
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "nothing is sent to a keyboard by Apple, and unknown hardware is left alone" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x030000000135, true))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x5ac, 0x24f, 0xff04, "Apple Keyboard")
+        assert !sino_probe(1, mut d, demo_devices())
+        let k = std.hot.box_take<FakeSino>(state)
+        assert k.sent == 0
+        std.hot.box_put<FakeSino>(state, move k)
+        d = sino_unit(0x5ac, 0x24f, 0xff04, "MCHOSE K87")
+        assert sino_probe(1, mut d, demo_devices()) && d.name == "MCHOSE K87"
+        k = std.hot.box_take<FakeSino>(state)
+        k.psd = [3, 0, 0, 0, 1, 0x15]
+        std.hot.box_put<FakeSino>(state, move k)
+        d = sino_unit(0x5ac, 0x24f, 0xff04, "MCHOSE K87")
+        assert !sino_probe(1, mut d, demo_devices())
+        k = std.hot.box_take<FakeSino>(state)
+        k.psd = [3, 0, 0, 0, 9, 9]
+        std.hot.box_put<FakeSino>(state, move k)
+        d = sino_unit(0x3554, 0xfa09, 0xff02, "")
+        assert !sino_probe(1, mut d, demo_devices())
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "MCHOSE on the cable: report 9, its own latency bytes and a full reset" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x0a0000000001, false))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x1b9, 0xff00, "Z75")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        assert d.name == "MCHOSE Z75" && d.connection == "USB-C Wired" && d.rates == [1000u64] && num(d, "rgb.brightness") == 3 && num(d, "battery") == 80 && num(d, "charging") == 1
+        assert sino_run(mut d, "KbSetLowLatency", "{\"enabled\":true}") && sino_run(mut d, "KbSetRgb", LIGHT_ON) && sino_run(mut d, "KbSetKeyBinding", BIND_B)
+        let k = std.hot.box_take<FakeSino>(state)
+        assert k.block[2] == 1 && k.block[3] == 3 && k.block[33] == 2 && k.block[87] == 10 && k.block[88] == 0x30
+        assert k.writes[1].0 == 10 && k.writes[1].2[506] == 0x5a && k.keys[0][36..40] == [0u8, 1, 0, 5]
+        k.writes = []
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbFactoryReset", "{}") && d.online && num(d, "rgb.mode") == 11 && flag(d, "rgb.dazzle")
+        assert !flag(d, "mchose_low_latency") && num(d, "sleep.rf24_idle_secs") == 60
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.writes.len() == 5 && k.block[2] == 3 && k.block[3] == 10 && k.block[60] == 63
+        // Reserved keys stay, printed keys return, unknown bindings go.
+        assert sino_model(0x0a0000000001).locked.contains(23)
+        for row in d.rows { for cap in row { if cap.code != 0 && cap.code < 224 && !sino_model(0x0a0000000001).locked.contains(cap.slot) { assert k.keys[0][cap.slot * 4 + 3].to_u64() == cap.code } } }
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "AULA on the cable: nine steps of light and the reset command" {
+    let k = fake_sino(0x0300000000a4, false)
+    k.block[58] = 7
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        assert d.name == "AULA F99" && num(d, "max_brightness") == 9 && num(d, "rgb.brightness") == 7
+        assert sino_run(mut d, "KbSetAulaDebounce", "{\"level\":1}") && sino_run(mut d, "KbSetKeyBinding", BIND_B)
+        let k = std.hot.box_take<FakeSino>(state)
+        assert k.block[3] == 1 && k.writes[1].2.len() == 512 && k.writes[1].2[510] == 0x5a && !k.reset
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbFactoryReset", "{}")
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.reset
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+priv fn listed(id: str, vid: u64, proto: str, psd: u64, dongle: bool, online: bool) -> Device {
+    let d = Device { id: id.clone(), kind: "keyboard", online, name: proto.clone() }
+    d.t.insert("proto", proto.clone())
+    for (key, value) in [("vendor_id", vid), ("usb_pid", 1), ("psd", psd), ("firmware_device_id", psd), ("is_dongle", if dongle { 1 } else { 0 }), ("unread", 1)] { d.n.insert(key.clone(), value) }
+    move d
+}
+
+test "a keyboard on two links is listed once, and stays when it sleeps" {
+    let out: Vec<Device> = []
+    kb_add(mut out, listed("cable", 0x258a, "MchoseG75Pro", 5, false, true), [], [])
+    kb_add(mut out, listed("air", 0x3554, "MchoseG75Pro", 5, true, true), [], [])
+    assert out.len() == 1 && flag(out[0], "dual_link_merged")
+    kb_add(mut out, listed("other", 0x3554, "MchoseRid6", 6, true, true), [], [])
+    assert out.len() == 2
+    // The same cable once more, on another interface.
+    kb_add(mut out, listed("cable2", 0x258a, "MchoseG75Pro", 5, false, true), [], [])
+    assert out.len() == 2
+    kb_add(mut out, listed("aula", 0x258b, "AulaF75", 0, true, false), [], [])
+    assert out.len() == 3
+    let old = listed("air", 0x3554, "MchoseG75Pro", 5, true, true)
+    old.n.insert("unread", 0)
+    old.n.insert("battery", 60)
+    old.name = "Known"
+    let again: Vec<Device> = []
+    kb_add(mut again, listed("air", 0x3554, "MchoseG75Pro", 0, true, false), [], [old])
+    assert again.len() == 1 && again[0].name == "Known" && !again[0].online && num(again[0], "battery") == 60 && num(again[0], "psd") == 5
+    // The interface with the keyboard on it replaces the silent one.
+    kb_add(mut again, listed("air2", 0x3554, "MchoseG75Pro", 5, true, true), [], [])
+    assert again.len() == 1 && again[0].online
+}
+
+// ---- AULA S75 Pro
+
+struct FakeS75 { dongle: bool = false, awake: bool = true, silent: bool = false, frames: Vec<Vec<u8>> = [], reply: Vec<u8> = [], queue: Vec<Vec<u8>> = [], page: u64 = 9, colors: Vec<u8> = [] }
+
+priv fn fake_part(b: [u8], from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..to { out.push(b[i]) }
+    move out
+}
+
+priv layer FakeS75Kb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeS75>(state)
+        defer std.hot.box_put<FakeS75>(state, move k)
+        if k.dongle || b.len() != 65 { return -1 }
+        k.frames.push(fake_part(b, 1, 65))
+        k.reply = fake_part(b, 1, 65)
+        if b[1] == 4 { k.reply[3] = if b[2] == 2 { 0 } else { 1 } }
+        if b[1] == 4 && b[2] == 0xf5 { k.page = 0 }
+        65
+    }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeS75>(state)
+        defer std.hot.box_put<FakeS75>(state, move k)
+        for i in 0..64u64 { b[i + 1] = k.reply[i] }
+        if k.page < 9 { k.reply = k.colors.slice(k.page * 64, k.page * 64 + 64); k.page += 1 }
+        65
+    }
+    fn write(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeS75>(state)
+        defer std.hot.box_put<FakeS75>(state, move k)
+        if !k.dongle || b.len() != 33 || b[0] != 0 || b[32] != sino_sum(fake_part(b, 1, 33), 31) { return -1 }
+        let f = fake_part(b, 1, 33)
+        k.frames.push(f.clone())
+        if f[0] == 0x20 { f[3] = if k.awake { 66 } else { 0 } }
+        if !k.silent { k.queue.push(move f) }
+        33
+    }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let k = std.hot.box_take<FakeS75>(state)
+        defer std.hot.box_put<FakeS75>(state, move k)
+        if k.queue.is_empty() { return 0 }
+        let r = k.queue.remove(0) ?? return 0
+        for i in 0..32u64 { b[i] = r[i] }
+        32
+    }
+    fn wait(ms: i64) {}
+}
+
+priv fn s75_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
+    let next = d.clone()
+    if !(op is "PollStatus") && !apply_command(mut next, op, args) { return false }
+    let slot = arg(std.json.Value.parse(args) ?? return false, "matrix_index", 255)
+    if !s75_send(1, mut d, mut next, op, slot) { return false }
+    op == "PollStatus" || apply_command(mut d, op, args)
+}
+
+priv fn s75_sent(state: u64) -> Vec<Vec<u8>> {
+    let k = std.hot.box_take<FakeS75>(state)
+    let frames = std.mem.take(mut k.frames)
+    std.hot.box_put<FakeS75>(state, move k)
+    move frames
+}
+
+test "AULA S75 Pro on the receiver" {
+    let state = std.hot.box_new<FakeS75>(FakeS75 { dongle: true })
+    provide { FakeS75Kb(state) } {
+        let d = sino_unit(0x5ac, 0x24f, 0xff60, "2.4G Wireless Receiver")
+        assert s75_probe(1, mut d, demo_devices()) && d.online && num(d, "battery") == 66 && flag(d, "is_dongle")
+        assert s75_sent(state)[0][31] == 0x21
+        assert s75_slots(d, true).len() == 80 && s75_slots(d, false).len() == 79
+        assert s75_run(mut d, "KbSetRgb", LIGHT_ON)
+        let f = s75_sent(state)
+        assert f.len() == 1 && f[0][0..19] == [5u8, 16, 0, 2, 1, 2, 3, 0, 0, 0, 0, 0, 2, 3, 0, 0, 0, 0xaa, 0x55]
+        assert s75_run(mut d, "KbSetAulaExtras", r#"{"knob_mode":0,"side_bar_mode":0}"#)
+        f = s75_sent(state)
+        assert f[0][0..4] == [5u8, 1, 0, 0x24] && f[0][17] == 0xaa
+        assert s75_run(mut d, "KbSetAulaDebounce", "{\"level\":3}")
+        f = s75_sent(state)
+        assert f[0][0] == 7 && f[0][3..12] == [0u8, 1, 0, 0, 0, 0, 2, 0, 4]
+        // Nothing changed: a layer of zeros. One key: only that key.
+        let keys = s75_keys(d, false)
+        for i in 0..576u64 { assert keys[i] == 0 }
+        assert s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[0,0,44,0]}"#)
+        f = s75_sent(state)
+        assert f.len() == 21 && f[0][0] == 0x10 && f[0][1] == 28 && f[0][7..11] == [2u8, 0, 44, 0] && f[20][1] == 16 && f[20][2] == 20 && f[20][17] == 0xaa
+        assert !s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":96,"entry":[0,0,44,0]}"#)
+        assert s75_run(mut d, "KbSetOptions", r#"{"win_lock":true,"mac_mode":true,"wasd_swap":false,"anti_mistouch":false,"rt_stabilizer":0}"#)
+        assert txt(d, "keymap.92") == "[0,0,226,0]" && txt(d, "keymap.95") == "[0,0,231,0]" && txt(d, "keymap.1") == "[0,0,44,0]"
+        assert s75_run(mut d, "KbFactoryReset", "{}") && txt(d, "keymap.1") == default_entry(d, 1) && !flag(d, "mac_mode")
+        let k = std.hot.box_take<FakeS75>(state)
+        k.awake = false
+        std.hot.box_put<FakeS75>(state, move k)
+        assert s75_run(mut d, "PollStatus", "{}") && !d.online && d.status == "Sleeping"
+    }
+    std.hot.box_drop<FakeS75>(state)
+}
+
+test "AULA S75 Pro on the cable" {
+    let k = FakeS75 { colors: Vec.filled<u8>(576, 0) }
+    for i in 0..4u64 { k.colors[4 + i] = [1u8, 9, 8, 7][i] }
+    let state = std.hot.box_new<FakeS75>(move k)
+    provide { FakeS75Kb(state) } {
+        let d = sino_unit(0xc45, 0x800a, 0xff13, "AULA S75 Pro")
+        assert s75_probe(1, mut d, demo_devices()) && s75_load(1, mut d) && !flag(d, "unread")
+        assert num(d, "per_key_rgb.1.0") == 9 && num(d, "per_key_rgb.1.2") == 7
+        let _ = s75_sent(state)
+        assert s75_run(mut d, "KbSetPerKeyRgb", r#"{"colors":[[94,[0,255,128]]]}"#) && num(d, "rgb.mode") == 128
+        let f = s75_sent(state)
+        // Begin, light, data, end, apply; then the same around nine blocks of colours.
+        assert f.len() == 5 + 13
+        assert f[0][1] == 0x18 && f[1][1] == 0x13 && f[1][8] == 1 && f[2][0] == 128 && f[2][62] == 0xaa && f[3][1] == 2 && f[4][1] == 0xf0
+        assert f[6][1] == 0x23 && f[6][8] == 9 && f[7][4..8] == [1u8, 9, 8, 7] && f[12][56..60] == [94u8, 0, 255, 128] && f[15][62] == 0xaa
+        assert s75_run(mut d, "KbSetSleepTime", r#"{"sleep":{"bt_idle_secs":0,"rf24_idle_secs":0,"bt_deep_secs":0,"rf24_deep_secs":0}}"#)
+        f = s75_sent(state)
+        // Settings carry a flag and are not applied.
+        assert f.len() == 4 && f[1][1] == 0x17 && f[1][2] == 1 && f[2][0..9] == [0u8, 1, 0, 0, 0, 0, 0, 0, 2]
+    }
+    std.hot.box_drop<FakeS75>(state)
+}

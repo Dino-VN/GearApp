@@ -1,0 +1,63 @@
+// Left device rail with miniature thumbnails and the rescan button.
+namespace gearapp
+
+fn rail(s: State, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.rail_bg) })
+    let side = if wide { 14.0f32 } else { 8.0f32 }
+    let edge = if wide { 27.0f32 } else { 16.0f32 }
+    v.col("rail", ui.Box { style: st, w: px(w), h: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, edge) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 1.0, 0.0, 1.0, 8000.0), fill: p.edge })
+        if wide {
+            v.row("title", ui.Box { pad: ui.Insets { left: 26.0, top: 0.0, right: 26.0, bottom: 12.0 } }) { mut v =>
+                say(mut v, "t", tr(s, "Thiết bị", "Devices"), 14.0, F_SEMI, p.ink)
+            }
+        }
+        v.scroll("devices", ui.Box { h: .Fill, gap: if wide { 12.0 } else { 9.0 } }) { mut v =>
+            for d in s.snapshot.devices { rail_item(s, d, wide, w, side, p, mut v) }
+        }
+        let scan = v.style(ui.Style { radius: 9.0, hover_bg: .Some(blend(p.rail_bg, p.hover, p.hover_a)), pressed_bg: .Some(blend(p.rail_bg, p.hover, 2.0 * p.hover_a)), transition: .Snap })
+        v.row("foot", ui.Box { pad: ui.Insets { left: side, top: 0.0, right: side + 1.0, bottom: 0.0 } }) { mut v =>
+            v.row("scan", ui.Box { style: scan, h: px(36.0), gap: 8.0, align: .Center, justify: if wide { .Start } else { .Center }, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                icon_rot(mut v, "i", .Refresh, 20.0, p.sub, turn_of(s, s.scan_at))
+                if wide { say(mut v, "t", tr(s, "Quét lại thiết bị", "Rescan devices"), 12.5, F_MED, p.sub) }
+            }
+            v.on_click(.Scan)
+        }
+    }
+}
+
+fn rail_item(s: State, d: Device, wide: bool, w: f32, side: f32, p: Palette, mut v: ui.View<Msg>) {
+    let active = d.id == s.selected
+    let h = if wide { 86.0f32 } else { 63.0f32 }
+    // A device that was just connected fades in, and the others make room for it.
+    let own = v.style(arrive(10.0, ui.Style { animate: true }))
+    v.stack(d.id, ui.Box { h: px(h), style: own }) { mut v =>
+        let t = lit(mut v, "on", active)
+        if t > 0.01 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0 - 13.0 * t, 3.0, 26.0 * t), radius: 1.5, fill: p.accent }) }
+        let over = blend(p.rail_bg, p.hover, p.hover_a)
+        let st = v.style(if t > 0.002 {
+            let look = subtle(p, ui.Style { radius: 12.0, bg: .Some(mix(p.rail_bg, p.surface, t)), hover_bg: .Some(mix(over, p.surface, t)), border_w: 1.0, border: .Some(mix(p.rail_bg, p.accent, t)), transition: .Snap })
+            ui.Style { shadow_alpha: look.shadow_alpha * t, ..look }
+        } else {
+            ui.Style { radius: 12.0, hover_bg: .Some(over), transition: .Snap }
+        })
+        v.row("at", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.row("item", ui.Box { style: st, w: px(w - 2.0 * side - 1.0), h: px(h), gap: 10.0, align: .Center, justify: if wide { .Start } else { .Center }, pad: ui.Insets.xy(if wide { 10.0 } else { 0.0 }, 0.0) }) { mut v =>
+                if d.kind == "mouse" { mouse_thumb(s, d, mut v) } else { keyboard_thumb(d, mut v) }
+                if wide {
+                    v.col("text", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        say_fill(mut v, "name", device_title(d), 14.0, F_SEMI, p.ink)
+                        say_fill(mut v, "live", live_summary(s, d), 13.0, F_REG, p.mut_text)
+                    }
+                }
+            }
+            v.on_click(.Select { id: d.id.clone() })
+        }
+        // Edits of this device wait for "Apply".
+        if draft_count(s.drafts, d.id) > 0 {
+            let dot = v.style(ui.Style { corners: .Circle, bg: .Some(p.accent) })
+            let come = v.style(arrive(0.0, ui.Style {}))
+            v.col("waiting", ui.Box { style: come, ..pos(w - side - 18.0, 10.0) }) { mut v => v.rect("dot", ui.Box { style: dot, w: px(8.0), h: px(8.0) }) }
+        }
+    }
+}

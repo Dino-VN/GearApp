@@ -1,0 +1,178 @@
+namespace gearapp
+
+fn enqueue(mut s: State, id: str, op: str, args: str) {
+    if id != s.selected || id.is_empty() { return }
+    if op == "KbSetMagnetismReport" {
+        s.live_device = if args == "{\"enabled\":true}" { id.clone() } else { "" }
+    }
+    if op == "KbSetKeyMagnetism" {
+        // A Yc3121 board keeps applying an active preset over per-key values: leave the preset first.
+        for d in s.snapshot.devices {
+            if d.id == id && txt(d, "proto") == "Yc3121" && num(d, "mag_preset_mode", 3) != 3 {
+                s.queue.push(command(id, "KbSetMagPreset", "{\"preset\":3}"))
+            }
+        }
+    }
+    let data = command(id, op, args)
+    let warning = match op {
+        "KbFactoryReset" => "Khôi phục cài đặt gốc và xóa các tùy chỉnh trên bàn phím?"
+        "KbCalibrateStart" => "Bắt đầu hiệu chuẩn? Thả tất cả phím trước khi tiếp tục."
+        "KbWriteMacro" => "Ghi đè macro trong ô đã chọn?"
+        _ => ""
+    }
+    if !warning.is_empty() {
+        s.pending = move data
+        s.confirm = move warning
+    } else {
+        s.queue.push(move data)
+    }
+}
+
+fn stop_live(mut s: State) {
+    s.lab = Lab {}
+    if !s.live_device.is_empty() {
+        s.queue.push(command(s.live_device, "KbSetMagnetismReport", "{\"enabled\":false}"))
+        s.live_device = ""
+    }
+}
+
+/// Selects a device and reads its state again.
+fn open_device(mut s: State, id: str) {
+    stop_live(mut s)
+    select_device(mut s, id)
+    if !s.demo { enqueue(mut s, id, "SyncDeviceOnOpen", "{}") }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Kb { edit } => kb_apply(mut s, move edit)
+        .Ask { ask } => s.ask = .Some(move ask)
+        .DpiEdit { text } => s.dpi_edit = move text
+        .DpiCommit { id, stage, dpi } => {
+            s.dpi_edit = .None
+            enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
+        }
+        .Orbit { event } => orbit(mut s, event)
+        .MouseTest { action, time_ns } => mouse_event(mut s, action, time_ns)
+        .Quit => cmds.quit()
+        .Dismiss => { s.message = ""; s.message_error = false }
+        .Desktop { op } => legacy_switch(mut s, op)
+        .SetPref { pref, on } => set_pref(mut s, pref, on)
+        .Threshold { percent } => {
+            s.prefs.low_battery_threshold = percent
+            s.effects.push(.SavePrefs)
+        }
+        .UpdateInterval { minutes } => {
+            s.prefs.set_check_minutes(minutes)
+            s.effects.push(.SavePrefs)
+        }
+        .Language { code } => {
+            s.prefs.language = move code
+            s.effects.push(.SavePrefs)
+        }
+        .MouseColor { id, color } => {
+            s.prefs.mouse_colors.insert(move id, move color)
+            s.effects.push(.SavePrefs)
+        }
+        // Without a window manager to ask (Wayland), only full screen is available.
+        .Window { op } => if s.window_manager { s.window_ops.push(op) } else if op == WIN_MAX { cmds.fullscreen() }
+        .Run { effect } => {
+            s.effects.push(effect)
+            if effect == .ReloadLocales {
+                s.reload_at = AT_NEXT_TURN
+                show_toast(mut s, tr(s, "Đã tải lại ngôn ngữ", "Languages reloaded"))
+            }
+            if effect == .TestNotification { show_toast(mut s, tr(s, "Đã gửi thông báo mẫu", "Sample notification sent")) }
+        }
+        .Hide => {
+            stop_live(mut s)
+            if s.tray && s.prefs.run_in_background { s.hidden = true } else { cmds.quit() }
+        }
+        .Welcome { step, tour } => {
+            s.welcome = step
+            if step == 0 {
+                set_pref(mut s, .SetupDone, true)
+                if s.intro.on() && s.intro.out == 0 { s.intro.out = std.num.max(s.now_ms, 1) }
+                if tour { update(mut s, .Tour { step: 1 }, mut cmds) }
+            }
+        }
+        .Tour { step } => {
+            if s.tour == 0 { s.tour_aimed = false }
+            s.tour = step
+            s.picks.insert("dialog", DIALOG_NONE)
+            if step > 0 && tour_step(s).target is .Lab {
+                lab_reset(mut s)
+                s.lab.sim_at = std.num.max(s.now_ms, 1)
+            }
+            if !s.prefs.tour_seen { set_pref(mut s, .TourSeen, true) }
+        }
+        .Demo => {
+            stop_live(mut s)
+            s.demo = !s.demo
+            show_toast(mut s, if s.demo { tr(s, "Đã kết nối các thiết bị Demo", "Demo devices connected") } else { tr(s, "Đã thoát chế độ Demo", "Left Demo mode") })
+            s.restart = true
+        }
+        .Scan => {
+            s.scan_at = AT_NEXT_TURN
+            s.queue.push(command("", "RescanAll", "{}"))
+            show_toast(mut s, tr(s, "Đang quét thiết bị…", "Scanning for devices…"))
+        }
+        .Settings => {
+            stop_live(mut s)
+            s.settings = !s.settings
+            s.picks.insert("settings", 0)
+            s.tour = 0
+            s.pending = ""
+            s.confirm = ""
+        }
+        .Select { id } => open_device(mut s, id)
+        .Pick { key, value } => {
+            if key == "kb.tab" && value != 2 && value != 3 { stop_live(mut s) }
+            if key != "record" { s.picks.insert("record", 0) }
+            s.dpi_edit = .None
+            if key == "settings" { s.settings = true }
+            s.picks.insert(move key, value)
+        }
+        .Write { id, op, args } => {
+            s.picks.insert("record", 0)
+            if op == "SetStageColor" { s.picks.insert("stage-colors", 0) }
+            if op == "SetStageDpi" { s.dpi_edit = .None }
+            let waiting = draft_count(s.drafts, id)
+            if op == "SetProfile" && waiting > 0 && id == s.selected {
+                s.ask = .Some(Ask {
+                    title: tr(s, "Áp dụng thay đổi trước khi đổi hồ sơ?", "Apply changes before switching?")
+                    body: tr(s, "Hồ sơ hiện tại còn $waiting thay đổi chưa ghi vào thiết bị.", "The current profile has $waiting changes that are not on the device yet.")
+                    ok: tr(s, "Áp dụng và đổi", "Apply and switch")
+                    commands: [command(id, APPLY_EDITS, "{}"), command(id, op, args)]
+                })
+                return
+            }
+            if op == "RefreshDevice" { s.sync_at = AT_NEXT_TURN }
+            if op == "RefreshDevice" { show_toast(mut s, tr(s, "Đã làm mới dữ liệu thiết bị", "Device data refreshed")) }
+            enqueue(mut s, id, op, args)
+        }
+        .Apply => {
+            s.dpi_edit = .None
+            s.picks.insert("record", 0)
+            s.queue.push(command("", APPLY_EDITS, "{}"))
+        }
+        .Revert => {
+            s.dpi_edit = .None
+            s.picks.insert("record", 0)
+            s.queue.push(command("", DROP_EDITS, "{}"))
+        }
+        .Accept => {
+            if std.mem.replace(mut s.ask, .None) is .Some(ask) {
+                for raw in ask.commands { s.queue.push(raw.clone()) }
+                return
+            }
+            if !s.pending.is_empty() {
+                let data = std.mem.take(mut s.pending)
+                s.queue.push(move data)
+            }
+            s.confirm = ""
+        }
+        .Cancel => { s.ask = .None; s.pending = ""; s.confirm = "" }
+    }
+}
+

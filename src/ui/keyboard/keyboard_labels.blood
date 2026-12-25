@@ -1,0 +1,165 @@
+// Names of keymap entries and the choices for remapping. Port of src/ui/keyboard/layout.rs.
+namespace gearapp
+
+fn hid_label(code: u64) -> str {
+    if code >= 4 && code <= 29 { return "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(code - 4)..(code - 3)].clone() }
+    if code >= 30 && code <= 39 { return "${(code - 29) % 10}" }
+    if code >= 58 && code <= 69 { return "F${code - 57}" }
+    if code >= 89 && code <= 98 { return "Num${(code - 88) % 10}" }
+    if code >= 104 && code <= 115 { return "F${code - 91}" }
+    match code {
+        40 => "Enter", 41 => "Esc", 42 => "Bksp", 43 => "Tab", 44 => "Space", 45 => "-", 46 => "=", 47 => "[", 48 => "]"
+        49 => "\\", 51 => ";", 52 => "'", 53 => "`", 54 => ",", 55 => ".", 56 => "/", 57 => "Caps"
+        70 => "PrtSc", 71 => "ScrLk", 72 => "Pause", 73 => "Ins", 74 => "Home", 75 => "PgUp", 76 => "Del", 77 => "End", 78 => "PgDn"
+        79 => "→", 80 => "←", 81 => "↓", 82 => "↑", 83 => "NumLock", 84 => "Num/", 85 => "Num*", 86 => "Num-", 87 => "Num+", 88 => "Num↵", 99 => "Num."
+        101 => "Menu", 144 => "IME On", 145 => "IME Off"
+        224 => "LCtrl", 225 => "LShift", 226 => "LAlt", 227 => "Win", 228 => "RCtrl", 229 => "RShift", 230 => "RAlt", 231 => "RWin", _ => "?"
+    }
+}
+
+// "[0,2,4,0]" -> its four bytes.
+fn entry_bytes(entry: str) -> [u64; 4] {
+    let out = [0u64, 0, 0, 0]
+    if entry.len() < 3 { return out }
+    let inner = entry[1..(entry.len() - 1)].clone()
+    let parts = inner.split(",")
+    for i in 0..std.num.min(parts.len(), 4) { out[i] = std.num.parse_u64(parts[i].trim()) ?? 0 }
+    out
+}
+
+fn hex2(n: u64) -> str {
+    let digits = "0123456789ABCDEF"
+    let a = n / 16 % 16
+    let b = n % 16
+    "${digits[a..(a + 1)]}${digits[b..(b + 1)]}"
+}
+
+fn kb_label(entry: str, disabled: str) -> str {
+    let e = entry_bytes(entry)
+    match e[0] {
+        0 => {
+            let parts: Vec<str> = []
+            for (bit, name) in [(1u64, "Ctrl"), (2, "Shift"), (4, "Alt"), (8, "Win")] { if e[1] & bit != 0 { parts.push(name.clone()) } }
+            if e[2] != 0 { parts.push(hid_label(e[2])) }
+            if e[3] != 0 { parts.push(hid_label(e[3])) }
+            if parts.is_empty() { disabled.clone() } else { std.text.join(parts, "+") }
+        }
+        1 => match e[2] {
+            240 => "Mouse L", 241 => "Mouse R", 242 => "Mouse M", 243 => "Mouse Back", 244 => "Mouse Fwd"
+            245 => match e[3] { 0 => "Scroll ←", 1 => "Scroll ↑", 255 => "Scroll ↓", _ => "Mouse" }
+            246 => if e[3] == 0 { "Scroll →" } else if e[3] < 128 { "Mouse →" } else { "Mouse ←" }
+            247 => if e[3] == 0 { "Scroll ↑" } else if e[3] < 128 { "Mouse ↓" } else { "Mouse ↑" }
+            248 if e[3] == 0 => "Scroll ↓"
+            _ => "Mouse"
+        }
+        2 => match e[2] { 129 => "Power", 130 => "Sleep", 131 => "Wake", 155 => "DND", _ => "System" }
+        3 => match e[2] + e[3] * 256 {
+            205 => "Play/Pause", 183 => "Stop", 181 => "Next", 182 => "Prev", 207 => "Dictation", 233 => "Vol +", 234 => "Vol −", 226 => "Mute"
+            111 => "Bright +", 112 => "Bright −", 387 => "Player", 402 => "Calc", 394 => "Mail", 404 => "Computer", 545 => "Search"
+            547 => "Home", 548 => "Back", 551 => "Refresh", 671 => "Mission Ctrl", 672 => "Launchpad", _ => "Media"
+        }
+        6 => if e[1] == 128 && e[2] == 0 && e[3] == 0 { "Mic Mute" } else if e[1] == 128 && e[2] == 0 && e[3] < 4 { "App ${e[3]}" } else { "Sys ${hex2(e[1])}${hex2(e[3])}" }
+        8 => match e[2] {
+            0 => "Profile", 1 => "Profile +", 2 => "Profile −", 3 => if e[3] == 0 { "Profile Cycle" } else { "Profile ${e[3]}" }
+            4 => "Profile ${e[3] + 1}", _ => "Profile ${hex2(e[2])}"
+        }
+        10 => if e[1] == 1 && e[2] == 1 { "RFn" } else if e[1] == 2 { "Fn2" } else { "Fn" }
+        11 => kb_label_system(e)
+        12 => kb_label_led(e)
+        14 => if e[1] == 3 { "BT Pair" } else if e[2] < 5 { "BT ${e[2] + 1}" } else if e[2] == 5 { "2.4G" } else if e[2] == 6 { "USB" } else { "Keyboard Function ${hex2(e[1])}${hex2(e[2])}${hex2(e[3])}" }
+        9 => "Macro ${e[2] + 1}${match e[1] { 1 => " (Tgl)", 2 => " (Hold)", _ => "" }}"
+        18 => if e[2] == 227 && e[3] == 44 { "Siri" } else if e[1] + e[2] + e[3] == 0 { "Open Web" } else { "Shortcut" }
+        19 => if e[1] + e[2] + e[3] == 0 { "Web Driver" } else { "Screen" }
+        20 => match e[1] { 0 => "DPI Cycle", 1 => "DPI +", 2 => "DPI −", 3 => "DPI Shift", _ => "DPI" }
+        21 => "Gamepad"
+        22 => if e[1] == 1 { "Snap" } else { "Recoil" }
+        23 => "MDS"
+        24 => "Mod-Tap"
+        _ => "0x${hex2(e[0])}"
+    }
+}
+
+fn kb_label_system(e: [u64; 4]) -> str {
+    if e[1] == 10 {
+        return match e[2] {
+            0 if e[3] == 1 => "System Key"
+            5 if e[3] == 3 => "OS Switch"
+            22 | 26 => "OS Switch"
+            10 => "WASD↔Arrows"
+            11 => "Fn Layer"
+            13 => "Fn Lock"
+            14 | 15 => "Vol↔Bri"
+            23 => "Fn Mode"
+            24 if e[3] < 4 => "Preset ${e[3] + 1}"
+            _ => "Fn ${hex2(e[2])}${if e[3] == 0 { "" } else { hex2(e[3]) }}"
+        }
+    }
+    if e[1] == 11 {
+        if e[2] == 0 { return "Fire" }
+        return match e[3] { 1 if e[2] == 10 => "OLED Font", 2 if e[2] == 10 => "OLED Bg", 3 if e[2] == 10 => "OLED OK", _ => "OLED ${hex2(e[2])}${hex2(e[3])}" }
+    }
+    if e[1] != 0 || e[2] != 0 { return "Fn ${hex2(e[2])}${hex2(e[3])}" }
+    match e[3] {
+        1 => "Win Lock", 4 => "Reset", 5 => "BT 1", 6 => "BT 2", 7 => "BT 3", 8 => "2.4G", 11 | 38 => "LED On/Off", 12 | 46 => "LED Status"
+        14 | 24 | 32 => "Win Mode", 15 | 26 | 33 => "Mac Mode", 17 | 39 | 48 => "Battery", 22 | 25 | 34 => "Android", 27 | 35 => "iOS", 29 => "Knob FX"
+        _ => "Fn ${hex2(e[3])}"
+    }
+}
+
+fn kb_label_led(e: [u64; 4]) -> str {
+    if e[1] == 255 { return "Reset" }
+    let zone = match e[3] { 1 => "Strip ", 2 => "Side ", _ => "" }
+    let name = match e[1] {
+        0 => "LED Mode"
+        2 => "LED Color"
+        3 => match e[2] { 1 => "LED +", 2 => "LED −", _ => "LED Bri" }
+        4 => match e[2] { 1 => "Spd +", 2 => "Spd −", _ => "Spd" }
+        5 => match e[2] { 1 => "LED Dir →", 2 => "LED Dir ←", _ => "LED Dir" }
+        6 => if e[2] == 128 { "LED Rec" } else { "LED Custom" }
+        _ => return "LED ${hex2(e[1])}"
+    }
+    "$zone$name"
+}
+
+// A shortcut which the firmware owns.
+fn is_builtin_fn(entry: str) -> bool {
+    let tag = entry_bytes(entry)[0]
+    tag == 6 || tag == 8 || tag == 11 || tag == 12 || tag == 14 || (tag >= 18 && tag <= 24)
+}
+
+fn kb_fn_layer(s: State, d: Device) -> bool { flag(d, "supports_fn_layer") && pick(s, "kb.layer") == 1 }
+
+// The factory entry of a slot in the shown layer.
+fn kb_factory(d: Device, slot: u64, layer: bool) -> str {
+    let entry = if layer { "" } else { default_entry(d, slot) }
+    if entry.is_empty() { NO_KEY_ENTRY } else { entry }
+}
+
+fn kb_bound(d: Device, slot: u64, layer: bool) -> str {
+    let entry = txt(d, if layer { "fn_keymap.$slot" } else { "keymap.$slot" })
+    if entry.is_empty() { kb_factory(d, slot, layer) } else { entry }
+}
+
+// Slots whose binding differs from the factory one.
+fn kb_changed(d: Device, layer: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let slots = kb_slots(d)
+    if txt(d, "proto") == "AulaF75" { slots.push(84) }
+    for slot in slots { if kb_bound(d, slot, layer) != kb_factory(d, slot, layer) { out.push(slot) } }
+    out
+}
+
+fn kb_badge(d: Device, slot: u64) -> str {
+    let c = kb_magnet(d, slot)
+    match c.mode {
+        2 => return "DKS"
+        3 => return "MT"
+        4 | 5 => return "TGL"
+        7 => return "SOCD"
+        _ => {}
+    }
+    if kb_bound(d, slot, false) != kb_factory(d, slot, false) { return "Gán phím" }
+    // Values that do nothing in this mode, like the Rapid Trigger distances while it is off, do not count.
+    let factory = c.actuation_um10 == 200 && c.release_um10 == 200 && !c.rapid_trigger && c.bottom_deadzone_um10 == 30 && c.top_deadzone_um10 == 0
+    if factory { "" } else { "Tùy chỉnh" }
+}

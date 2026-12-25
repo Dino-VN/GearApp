@@ -1,0 +1,193 @@
+// Live preview of the lighting effects. Port of src/ui/keyboard/rgb_preview.rs: every firmware
+// numbers its effects differently, so a mode is first mapped to one of the shared animations.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum Glow {
+    Static, Breathe, Spectrum, Wave, Ripple, Rain, Stars, Shadow, React, Band, Stream, Sine, Scan, Windmill
+    Waterfall, Blossom, Storm, Drift, Slide, Outward, Scroll, Laser, Pulse, Tilt, Cloud, Meteor, Rows, Twinkle, Fireworks
+}
+
+fn glow_of(proto: str, mode: u64) -> Glow {
+    if proto == "RoyalKludge" {
+        return match mode {
+            17 => .Static, 18 => .Breathe, 2 => .Ripple, 3 | 5 | 10 => .Windmill, 4 => .Sine, 6 => .Stars
+            7 | 8 | 19 => .Rows, 9 | 11 | 12 => .Band, 13 => .Tilt, 20 => .Shadow, 21 => .React, _ => .Stream
+        }
+    }
+    if proto == "AulaS75Pro" {
+        return match mode {
+            1 => .Static, 2 => .React, 3 => .Shadow, 4 => .Stars, 5 => .Rain, 6 => .Drift, 7 => .Breathe, 8 => .Slide
+            9 | 13 => .Outward, 10 => .Scroll, 11 | 16 => .Stream, 12 => .Windmill, 14 => .Laser, 15 => .Ripple
+            17 => .Pulse, 18 => .Tilt, _ => .Scan
+        }
+    }
+    if proto == "Zuoya" {
+        return match mode {
+            1 => .Wave, 2 => .Cloud, 3 => .Storm, 4 => .Drift, 5 => .Breathe, 6 => .Static, 7 => .Shadow, 8 => .Ripple
+            9 => .Laser, 10 => .Stars, 11 => .Blossom, 12 => .Tilt, 13 => .Sine, 14 => .Meteor, 15 => .Rain, 16 => .Scan
+            17 => .React, _ => .Pulse
+        }
+    }
+    if proto.starts_with("Aula") || proto.starts_with("Mchose") {
+        return match mode {
+            1 => .Static, 2 => .Breathe, 3 => .Spectrum, 4 | 12 => .React, 5 => .Rain, 6 => .Wave, 7 => .Ripple, 8 => .Stars
+            10 => .Band, 11 => .Stream, 13 => .Sine, 14 => if proto == "MchoseRid9" { .Sine } else { .Scan }
+            15 => .Windmill, 16 => .Waterfall, 17 => .Blossom, _ => .Stream
+        }
+    }
+    match mode {
+        1 => .Static, 2 => .Breathe, 3 => .Spectrum, 4 => .Wave, 5 => .Ripple, 6 => .Rain, 8 => .React, 11 => .Windmill
+        16 => .Twinkle, 18 => .Meteor, 24 => .Fireworks, _ => .Wave
+    }
+}
+
+// Effects which always run through all colors.
+fn glow_rainbow(proto: str, mode: u64) -> bool {
+    if proto == "Zuoya" { return mode is 4 | 11 | 12 | 18 }
+    if proto == "AulaS75Pro" { return mode is 6 | 8 }
+    if proto.starts_with("Mchose") { return mode is 3 | 6 | 15 | 16 | 17 }
+    if proto.starts_with("Aula") { return mode == 3 }
+    if proto == "RoyalKludge" { return false }
+    mode is 3 | 11 | 16
+}
+
+// The lighting state of one frame, read from the device once.
+struct Lamp {
+    lit: bool = false
+    custom: bool = false
+    color: bool = false
+    rainbow: bool = false
+    glow: Glow = .Static
+    base: u32 = 0
+    bright: f32 = 1.0
+    phase: f32 = 0.0
+    keys: [u64; 4] = [9, 14, 15, 21]
+    back: bool = false
+}
+
+fn rgb_at(d: Device, key: str) -> u32 { (num(d, "$key.0") * 65536 + num(d, "$key.1") * 256 + num(d, "$key.2")).to_u32() }
+
+fn lamp_of(d: Device, now_ms: u64) -> Lamp {
+    let mode = num(d, "rgb.mode")
+    let level = num(d, "rgb.brightness")
+    if mode == 0 || level == 0 { return Lamp {} }
+    let proto = txt(d, "proto")
+    let color = flag(d, "supports_rgb_color")
+    let period = 6000 - 1000 * std.num.min(num(d, "rgb.speed"), 4)
+    Lamp {
+        lit: true, custom: kb_custom_on(d), color
+        rainbow: color && (flag(d, "rgb.dazzle") || glow_rainbow(proto, mode))
+        glow: glow_of(proto, mode)
+        base: if color { rgb_at(d, "rgb.color") } else { 0xdceeff }
+        bright: 0.38 + 0.62 * std.f32.min(level.to_f32() / std.num.max(num(d, "max_brightness", 4), 1).to_f32(), 1.0)
+        phase: (now_ms % period).to_f32() / period.to_f32()
+        keys: if proto == "AulaS75Pro" { [39, 56, 57, 58] } else if proto == "Zuoya" { [32, 46, 47, 48] } else { [9, 14, 15, 21] }
+        back: proto == "AulaS75Pro" && num(d, "rgb.option") == 1
+    }
+}
+
+// Whether the preview changes over time.
+fn lamp_moves(d: Device) -> bool {
+    let mode = num(d, "rgb.mode")
+    mode != 0 && num(d, "rgb.brightness") > 0 && mode != num(d, "static_rgb_mode", 1) && !kb_custom_on(d)
+}
+
+fn hash32(n: u64) -> u64 {
+    let x = n ^ (n >> 16)
+    x = (x * 0x7feb352d) & 0xffffffff
+    x = x ^ (x >> 15)
+    x = (x * 0x846ca68b) & 0xffffffff
+    x ^ (x >> 16)
+}
+
+fn fract(x: f32) -> f32 { x - std.f32.floor(x) }
+
+fn hue_rgb(hue: f32, sat: f32) -> u32 {
+    let h = fract(hue) * 6.0
+    let f = fract(h)
+    let p = 1.0 - sat
+    let q = 1.0 - sat * f
+    let t = 1.0 - sat * (1.0 - f)
+    let (r, g, b): (f32, f32, f32) = match std.f32.floor(h).to_u64() {
+        0 => (1.0f32, t, p), 1 => (q, 1.0, p), 2 => (p, 1.0, t), 3 => (p, q, 1.0), 4 => (t, p, 1.0), _ => (1.0, p, q)
+    }
+    std.f32.round(r * 255.0).to_u32() * 65536 + std.f32.round(g * 255.0).to_u32() * 256 + std.f32.round(b * 255.0).to_u32()
+}
+
+fn wave01(turns: f32) -> f32 { 0.5 + 0.5 * std.f32.sin(turns * 6.2831855) }
+fn ring01(turns: f32) -> f32 { 0.5 + 0.5 * std.f32.cos(turns * 6.2831855) }
+fn bump(d: f32, w: f32) -> f32 { std.f32.exp(0.0 - d * d / (w * w)) }
+
+// Color and strength of the key at `(x, y)`, both 0..1 over the board; `.None` when it is dark.
+fn lamp_key(d: Device, l: Lamp, x: f32, y: f32, slot: u64) -> Option<(u32, f32)> {
+    if !l.lit { return .None }
+    if l.custom {
+        let own = rgb_at(d, "per_key_rgb.$slot")
+        if own == 0 { return .None }
+        return .Some((if l.color { own } else { 0xdceeff }, l.bright))
+    }
+    let p = if l.back { 1.0 - l.phase } else { l.phase }
+    let dx = x - 0.5
+    let dy = (y - 0.5) * 0.42
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    let hash = hash32(slot + 0x9e37)
+    let spot = (hash % 360).to_f32() / 360.0
+    let mine = l.keys[0] == slot || l.keys[1] == slot || l.keys[2] == slot || l.keys[3] == slot
+    let beat = 1.0 - ring01(p)
+    let angle = std.f32.atan2(y - 0.5, x - 0.5) / 6.2831855 - p
+    let (hue, k): (f32, f32) = match l.glow {
+        .Static => (x * 0.85, 1.0f32)
+        .Breathe => (x * 0.85 + p, 0.14 + 0.86 * beat)
+        .Spectrum => (0.52 + x * 0.42 + y * 0.06 + p, 0.95)
+        .Wave => (x * 1.05 + y * 0.06 - p, if l.rainbow { 1.0 } else { 0.24 + 0.76 * wave01(x * 1.4 - p) })
+        .Ripple => (far * 1.6 - p, 0.16 + 0.84 * ring01(far * 3.0 - p * 2.0) * std.f32.clamp(1.0 - far, 0.2, 1.0))
+        .Rain => {
+            let f = p * 6.0 + (hash32(slot + 0x51) % 100).to_f32() / 100.0
+            let drop = hash32(slot + 0x9e37 + std.f32.floor(f).to_u64() * 977)
+            ((drop % 360).to_f32() / 360.0, if drop % 5 == 0 { 1.0 - fract(f) * 0.85 } else { 0.12 })
+        }
+        .Stars => (spot + p, 0.12 + 0.88 * bump(fract((hash % 1000).to_f32() / 1000.0 + p) - 0.2, 0.12))
+        .Shadow => (0.55 + x * 0.2, if mine { 0.12 + 0.25 * (1.0 - beat) } else { 0.95 })
+        .React => (0.55 + x * 0.2, if mine { 0.28 + 0.72 * beat } else { 0.11 })
+        .Band => (x + y * 0.4 - p, 0.20 + 0.80 * wave01(x * 2.2 + y * 0.9 - p * 2.0))
+        .Stream => (x * 1.05 + y * 0.12 - p, 0.30 + 0.70 * wave01((x - y * 0.15 - p) * 1.2))
+        .Sine => (x * 1.1 - p, 0.22 + 0.78 * wave01((x - p) * 1.5))
+        .Scan => {
+            let at = 0.5 - 0.48 * std.f32.cos(p * 6.2831855)
+            (at + y * 0.2, 0.15 + 0.85 * bump(x - at, 0.14))
+        }
+        .Windmill => (angle + far * 0.5, 0.25 + 0.75 * ring01(angle * 2.0))
+        .Waterfall => (y * 1.1 - p + x * 0.12, 0.28 + 0.72 * wave01((y - p) * 1.4))
+        .Blossom => (0.88 - far * 0.9 + p * 0.5, 0.23 + 0.77 * ring01(far * 2.4 - p) * std.f32.clamp(1.0 - far * 0.6, 0.25, 1.0))
+        .Storm => (angle + far * 1.1, 0.22 + 0.78 * ring01(angle * 2.0 + far * 2.0))
+        .Drift => (x * 0.9 + y * 0.25 - p, 0.96)
+        .Slide => (x * 0.15 + p, 0.95)
+        .Outward => (far * 1.4 - p, 0.18 + 0.82 * ring01(far * 2.6 - p))
+        .Scroll => (x * 1.1 - p, if l.rainbow { 0.96 } else { 0.24 + 0.76 * wave01(x * 1.4 - p) })
+        .Laser => (x * 0.9 + p, 0.14 + 0.86 * bump(fract(p * 2.0) - y, 0.16))
+        .Pulse => (std.f32.abs(dx) * 1.3 - p, 0.19 + 0.81 * ring01(std.f32.abs(dx) * 2.5 - p * 2.0))
+        .Tilt => ((x + y * 0.55) * 0.9 - p, 0.26 + 0.74 * wave01(((x + y * 0.55) * 0.9 - p) * 1.5))
+        .Cloud => (x * 0.7 + y * 0.5 - p, 0.30 + 0.70 * wave01(x * 1.5 - y * 1.1 - p))
+        .Meteor => {
+            let t = x - y * 0.29
+            let at = p * 1.7 - 0.35
+            let tail = if t < at { std.f32.clamp(1.0 - (at - t) / 0.45, 0.0, 1.0) * 0.6 } else { 0.0 }
+            (t - p, std.f32.max(std.f32.max(bump(t - at, 0.07), tail), 0.07))
+        }
+        .Rows => (y * 0.8 + x * 0.2 - p, 0.40 + 0.60 * wave01(y - p))
+        .Twinkle => ((hash % 997).to_f32() / 997.0 + p, 0.45 + 0.55 * wave01((hash % 1000).to_f32() / 1000.0 + p))
+        .Fireworks => {
+            let (i1, d1) = burst(x, y, 0.27, 0.35, p)
+            let (i2, d2) = burst(x, y, 0.72, 0.62, fract(p + 0.5))
+            (if i1 > i2 { 0.02 + d1 } else { 0.55 + d2 }, std.f32.max(std.f32.max(i1, i2), 0.05))
+        }
+    }
+    .Some((if l.rainbow { hue_rgb(hue, 0.75) } else { l.base }, std.f32.clamp(k * l.bright, 0.0, 1.0)))
+}
+
+fn burst(x: f32, y: f32, cx: f32, cy: f32, q: f32) -> (f32, f32) {
+    let dy = (y - cy) * 0.42
+    let far = std.f32.sqrt((x - cx) * (x - cx) + dy * dy)
+    (bump(far - q * 0.42, 0.05) * (1.0 - q), far)
+}

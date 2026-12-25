@@ -1,0 +1,185 @@
+namespace gearapp
+
+fn mouse_stage(s: State, d: Device, mut v: ui.View<Msg>) {
+    model_stage(s, d, is_wide(mut v), mut v)
+}
+
+fn mouse_panel(s: State, d: Device, mut v: ui.View<Msg>) {
+    let page = pick(s, "mouse")
+    match page {
+        1 => mouse_sensor(s, d, mut v)
+        2 => mouse_buttons(s, d, mut v)
+        3 => mouse_tester(s, mut v)
+        _ => mouse_dpi(s, d, mut v)
+    }
+}
+
+// A logarithmic scale keeps ordinary desktop DPI usable even with 45K sensors.
+fn dpi_ratio(dpi: u64, lo: u64, hi: u64) -> f32 {
+    let base = std.f32.ln(lo.to_f32())
+    (std.f32.ln(std.num.clamp(dpi, lo, hi).to_f32()) - base) / (std.f32.ln(hi.to_f32()) - base)
+}
+
+fn dpi_at(ratio: f32, lo: u64, hi: u64) -> u64 {
+    let base = std.f32.ln(lo.to_f32())
+    let dpi = std.f32.exp(base + std.num.clamp(ratio, 0.0, 1.0) * (std.f32.ln(hi.to_f32()) - base))
+    std.num.clamp(std.f32.round(dpi / 50.0).to_u64() * 50, lo, hi)
+}
+
+fn dpi_msg(d: Device, stage: u64, value: u64) -> Msg {
+    write(d, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$value}")
+}
+
+const STAGE_COLORS: [u64; 8] = [0xe05a3a, 0x4481e8, 0x34b36c, 0xe8a92c, 0xa85ce8, 0x24b0bd, 0xeb70a5, 0xebf0ee]
+
+// `42.000` in Vietnamese, `42,000` in English.
+fn local_digits(s: State, n: u64) -> str {
+    if is_english(s) { group_digits(n) } else { group_digits(n).replace(",", ".") }
+}
+
+// 12800 -> "12.8K"
+fn tick_label(n: u64) -> str {
+    if n < 10000 { return "$n" }
+    let tenths = n % 1000 / 100
+    if tenths == 0 { "${n / 1000}K" } else { "${n / 1000}.${tenths}K" }
+}
+
+fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let wide = is_wide(mut v)
+    let w = panel_width(mut v)
+    let stage = num(d, "active_dpi_index")
+    let lo = num(d, "min_dpi")
+    let hi = num(d, "max_dpi")
+    if lo == 0 || hi <= lo || stage >= num(d, "dpi_count") {
+        note(s, mut v, "missing", "Chưa đọc được các mức DPI.")
+        return
+    }
+    let current = num(d, "dpi_$stage")
+    let big = if wide { 51.0f32 } else { 36.0f32 }
+    group(mut v, "active", true, p) { mut v =>
+        section_head(mut v, "head", "${tr(s, "Mức", "Stage")} ${stage + 1}", .Some(help_msg(HELP_DPI)), "$lo – ${local_digits(s, hi)} DPI", p)
+        v.row("adjust", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+            btn(mut v, "minus", "−", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.max(lo, std.num.max(current, 50) - 50)))
+            dpi_number(s, d, stage, current, lo, hi, big, if wide { 62.0 } else { 43.0 }, p, mut v)
+            btn(mut v, "plus", "+", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.min(hi, current + 50)))
+        }
+        v.col("scale", ui.Box { gap: 2.0 }) { mut v =>
+            slider(mut v, "dpi", w, dpi_ratio(current, lo, hi), pick(s, "dpi-drag") == 1, p) { pos, _held => dpi_msg(d, stage, dpi_at(pos, lo, hi)) }
+            let labels: Vec<str> = []
+            let at: Vec<f32> = []
+            for value in [lo, 200u64, 800, 3200, 12800, hi] {
+                let r = dpi_ratio(value, lo, hi)
+                if value < lo || value > hi || (value != lo && value != hi && (r <= 0.12 || r >= 0.87)) { continue }
+                labels.push(tick_label(value))
+                at.push(r)
+            }
+            slider_ticks(mut v, "ticks", w, labels, at, p)
+        }
+    }
+    let count = num(d, "dpi_count")
+    group(mut v, "stages", false, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Các mức DPI", "DPI stages"), .None, "$count", p)
+        v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..count { dpi_stage(s, d, i, i == stage, wide, w, p, mut v) }
+        }
+    }
+    if flag(d, "has_dpi_led") { mouse_led(s, d, w, p, mut v) }
+}
+
+// The large value; a click turns it into a text field.
+fn dpi_number(s: State, d: Device, stage: u64, current: u64, lo: u64, hi: u64, size: f32, h: f32, p: Palette, mut v: ui.View<Msg>) {
+    if s.dpi_edit is .Some(text) {
+        let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.accent), color: .Some(p.ink), font: font(size, F_BOLD), text_align: .Some(.Center) })
+        v.field("edit", tr(s, "Độ nhạy DPI", "DPI sensitivity"), text, ui.FieldSpec { h: px(h), style: st }) { move next => .DpiEdit { text: .Some(move next) } }
+        let typed = std.num.parse_u64(text.trim()) ?? current
+        v.key(.Enter, ui.Mods {}, .DpiCommit { id: d.id.clone(), stage, dpi: std.num.clamp(typed, lo, hi) })
+        v.key(.Escape, ui.Mods {}, .DpiEdit { text: .None })
+        return
+    }
+    let st = v.style(ui.Style { font: font(size, F_BOLD), color: .Some(p.ink), text_align: .Some(.Center) })
+    // Counts to a new value in steps of 50, except under the finger.
+    let at = v.spring("count", current.to_f32(), if pick(s, "dpi-drag") == 1 { ui.motion.INSTANT } else { crit(260.0) })
+    let shown = if std.f32.abs(at - current.to_f32()) < 25.0 { current } else { std.f32.round(std.f32.max(at, 0.0) / 50.0).to_u64() * 50 }
+    v.row("number", ui.Box { h: px(h), align: .Center }) { mut v => v.text_box("t", "$shown", .Fill, px(line_h(size)), st) }
+    v.on_click(.DpiEdit { text: .Some("$current") })
+}
+
+fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let size = if wide { 16.0f32 } else { 13.5f32 }
+    let color = num(d, "color_$i", 0xff886c)
+    let palette = !flag(d, "is_logitech")
+    let open = palette && pick(s, "stage-colors") == i + 1
+    let t = lit(mut v, "on$i", active)
+    let st = v.style(ui.Style {
+        radius: 9.0, border_w: 1.0, border: .Some(mix(p.paper, p.active_edge, t))
+        bg: .Some(mix(p.paper, p.pale, t)), hover_bg: .Some(mix(p.soft, p.pale, t)), transition: .Snap
+    })
+    v.stack("stage$i", ui.Box { h: px(if wide { 50.0 } else { 36.0 }) }) { mut v =>
+        v.row("row", ui.Box { style: st, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.spacer("dot", px(16.0), px(16.0))
+            say_fill(mut v, "name", "${tr(s, "Mức", "Stage")} ${i + 1}", size, if active { F_SEMI } else { F_MED }, mix(p.mut_text, p.deep, t))
+            say(mut v, "value", "${num(d, "dpi_$i")} DPI", size, F_SEMI, mix(p.ink, p.deep, t))
+            if active { icon(mut v, "check", .Check, 14.0, p.deep) } else { v.spacer("check", px(14.0), px(14.0)) }
+        }
+        v.on_click(write(d, "SetActiveDpiStage", "{\"stage_index\":$i}"))
+        // Above the row, so that the dot opens the palette instead of selecting the stage.
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ink(color.to_u32())), border_w: 1.0, border: .Some(p.ctrl_edge) })
+        v.col("dot-at", pos(11.0, if wide { 17.0 } else { 10.0 })) { mut v =>
+            v.rect("dot", ui.Box { style: dot, w: px(16.0), h: px(16.0) })
+            if palette { v.on_click(.Pick { key: "stage-colors", value: if open { 0 } else { i + 1 } }) }
+        }
+    }
+    if !open { return }
+    let tray = v.style(arrive(-6.0, ui.Style { radius: 8.0, bg: .Some(p.soft) }))
+    v.row("colors$i", ui.Box { style: tray, align: .Center, gap: (w - 16.0 - 176.0) / 7.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+        for c in STAGE_COLORS {
+            swatch(mut v, "c$c", ink(c.to_u32()), 22.0, 14.0, c == color, p.accent, p, write(d, "SetStageColor", stage_color_args(i, c)))
+        }
+    }
+}
+
+fn stage_color_args(stage: u64, color: u64) -> str {
+    "{\"stage_index\":$stage,\"color\":[${color / 65536},${color / 256 % 256},${color % 256}]}"
+}
+
+fn led_msg(d: Device, enabled: bool, mode: u64, brightness: u64, speed: u64) -> Msg {
+    write(d, "SetDpiLed", "{\"enabled\":$enabled,\"mode\":$mode,\"brightness\":$brightness,\"speed\":$speed}")
+}
+
+fn mouse_led(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let on = flag(d, "dpi_led_enabled")
+    let mode = if num(d, "dpi_led_mode") == 2 { 2u64 } else { 1u64 }
+    let bright = std.num.min(num(d, "dpi_led_brightness"), 2)
+    let speed = std.num.min(num(d, "dpi_led_speed"), 2)
+    group(mut v, "led", false, p) { mut v =>
+        switch_head(mut v, "head", tr(s, "Đèn báo DPI", "DPI indicator LED"), on, p, led_msg(d, !on, mode, bright, speed))
+        let dim = v.style(ui.Style { opacity: 0.45 + 0.55 * lit(mut v, "lit", on) })
+        v.col("options", ui.Box { style: dim, gap: 8.0 }) { mut v =>
+            seg_track(mut v, "mode", w, [tr(s, "Sáng tĩnh", "Static"), tr(s, "Nhịp thở", "Breathing")], mode - 1, p) { i =>
+                if on { led_msg(d, true, i + 1, bright, speed) } else { .Dismiss }
+            }
+            v.col("sub", ui.Box { gap: 5.0 }) { mut v =>
+                if mode == 1 {
+                    say(mut v, "l", tr(s, "Độ sáng đèn", "LED brightness"), 12.0, F_REG, p.mut_text)
+                    seg_track(mut v, "bright", w, [tr(s, "Thấp", "Low"), tr(s, "Vừa", "Medium"), tr(s, "Cao", "High")], bright, p) { i =>
+                        if on { led_msg(d, true, mode, i, speed) } else { .Dismiss }
+                    }
+                } else {
+                    say(mut v, "l", tr(s, "Tốc độ nhịp thở", "Breathing speed"), 12.0, F_REG, p.mut_text)
+                    seg_track(mut v, "speed", w, [tr(s, "Chậm", "Slow"), tr(s, "Vừa", "Medium"), tr(s, "Nhanh", "Fast")], speed, p) { i =>
+                        if on { led_msg(d, true, mode, bright, i) } else { .Dismiss }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Section title with a switch on the right.
+fn switch_head(mut v: ui.View<Msg>, key: str, title: str, is_on: bool, p: Palette, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        say_fill(mut v, "t", title, 13.5, F_SEMI, p.ink)
+        toggle(mut v, "sw", is_on, p, move msg)
+    }
+}

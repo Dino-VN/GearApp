@@ -1,0 +1,120 @@
+namespace gearapp
+
+@derive(std.Json, Eq)
+struct KbMag {
+    actuation_um10: u64
+    release_um10: u64
+    rapid_trigger: bool
+    rt_press_um10: u64
+    rt_release_um10: u64
+    bottom_deadzone_um10: u64
+    top_deadzone_um10: u64
+    mode: u64
+    socd_partner: u64
+    dks_travel_um10: u64
+    dks_triggers: Vec<u64>
+    mt_time_ms: u64
+}
+
+fn kb_magnet(d: Device, slot: u64) -> KbMag {
+    let k = "keys.$slot"
+    KbMag {
+        actuation_um10: num(d,"$k.actuation_um10"), release_um10: num(d,"$k.release_um10")
+        rapid_trigger: flag(d,"$k.rapid_trigger"), rt_press_um10: num(d,"$k.rt_press_um10")
+        rt_release_um10: num(d,"$k.rt_release_um10"), mode: num(d,"$k.mode")
+        bottom_deadzone_um10: num(d,"$k.bottom_deadzone_um10"), top_deadzone_um10: num(d,"$k.top_deadzone_um10")
+        socd_partner: num(d,"$k.socd_partner",255), dks_travel_um10: num(d,"$k.dks_travel_um10")
+        dks_triggers: [num(d,"$k.dks_triggers.0"),num(d,"$k.dks_triggers.1"),num(d,"$k.dks_triggers.2"),num(d,"$k.dks_triggers.3")]
+        mt_time_ms: num(d,"$k.mt_time_ms")
+    }
+}
+
+fn kb_scope(s: State, d: Device) -> str {
+    let n = s.kb_sel.len()
+    if n > 4 { return "$n ${tr(s, "phím", "keys")}" }
+    let names: Vec<str> = []
+    for slot in s.kb_sel { names.push(kb_name(d, slot)) }
+    std.text.join(names, " · ")
+}
+
+// Magnetic switches: presets, actuation, Rapid Trigger and dead zones.
+fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    kb_group(mut v, "preset", p) { mut v =>
+        v.row("head", ui.Box { h: px(22.0), align: .Center }) { mut v =>
+            say_fill(mut v, "t", tr(s, "Cấu hình nhanh", "Quick presets"), 13.5, F_SEMI, p.ink)
+            say(mut v, "r", tr(s, "Cả bàn phím", "Entire keyboard"), 12.0, F_REG, p.mut_text)
+        }
+        let chosen = pick(s, "kb.quick")
+        seg_track(mut v, "quick", w, ["FPS / Valorant", "Gaming", tr(s, "Gõ văn bản", "Typing")], if chosen == 0 { 3 } else { chosen - 1 }, p) { i => kb_send(.Quick { index: i }) }
+        if d.n.contains("mag_preset_mode") {
+            v.col("mag", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                section_head(mut v, "head", tr(s, "Chế độ từ", "Magnetic mode"), kb_help(HELP_PRESET), "", p)
+                let labels = [tr(s, "Êm ái (2.0)", "Soft (2.0)"), tr(s, "Nhạy (0.5)", "Fast (0.5)"), "Gaming (+RT)", tr(s, "Tùy chỉnh", "Custom")]
+                option_grid(mut v, "modes", 2, 6.0, 32.0, w, labels, num(d, "mag_preset_mode"), p) { i => kb_send(.Preset { index: i }) }
+            }
+        }
+    }
+    if s.kb_sel.is_empty() {
+        kb_group(mut v, "act", p) { mut v =>
+            section_head(mut v, "head", tr(s, "Điểm nhận", "Actuation"), kb_help(HELP_ACT), "", p)
+            kb_hint(mut v, "t", tr(s, "Chọn phím trên sơ đồ để chỉnh độ sâu cần nhấn. Thử mô phỏng bên trái để xem khi nào máy nhận tín hiệu.", "Select keys on the board to adjust actuation depth. Try the switch simulator on the left to see when it registers."), 12.0, w, p)
+        }
+        kb_group(mut v, "rt", p) { mut v =>
+            section_head(mut v, "head", "Rapid Trigger", kb_help(HELP_RT), "", p)
+            kb_hint(mut v, "t", tr(s, "Nhấc nhẹ để nhả rồi nhấn lại nhanh. Bấm dấu hỏi để xem ví dụ.", "Lift slightly to release and press again quickly. Click ? for an example."), 12.0, w, p)
+        }
+        kb_group(mut v, "dead", p) { mut v =>
+            section_head(mut v, "head", tr(s, "Vùng chết", "Dead zones"), kb_help(HELP_DEAD), "", p)
+            kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động rất nhỏ ở cuối hành trình.", "Ignore tiny movements at the ends of key travel."), 12.0, w, p)
+        }
+        return
+    }
+    let k = kb_magnet(d, s.kb_sel[0])
+    let step = kb_step_of(d)
+    let lo = kb_travel_min(d)
+    let hi = kb_travel_max(d)
+    let free = true
+    for slot in s.kb_sel { if flag(d, "keys.$slot.rapid_trigger") { free = false } }
+    let apart = k.release_um10 != k.actuation_um10
+    kb_group(mut v, "act", p) { mut v =>
+        kb_head_pill(mut v, tr(s, "Điểm nhận", "Actuation"), kb_help(HELP_ACT), kb_scope(s, d), p)
+        kb_hint(mut v, "t", tr(s, "Số càng nhỏ, phím càng nhạy. Nếu hay gõ nhầm, hãy tăng lên.", "Smaller values trigger earlier. Raise it if you mistype."), 11.5, w, p)
+        kb_slider(mut v, "depth", s, tr(s, "Độ sâu cần nhấn", "Trigger depth"), kb_mm(d, k.actuation_um10), KbSlide { which: .Actuation, value: k.actuation_um10, lo, hi, step }, w, p)
+        let dim = v.style(ui.Style { opacity: if free { 1.0 } else { 0.45 } })
+        v.col("split", ui.Box { style: dim }) { mut v =>
+            toggle_row(mut v, "row", tr(s, "Đặt khoảng cách nhấn và nhả riêng biệt", "Set press and release travel separately"), "", .None, apart, w, p, kb_send(.SplitRelease))
+        }
+        if apart && free {
+            let most = std.num.max(minus(num(d, "max_travel_um10", 400), k.bottom_deadzone_um10), num(d, "min_travel_um10", 10))
+            kb_slider(mut v, "release", s, tr(s, "Độ sâu nhả phím", "Release travel"), kb_mm(d, k.release_um10), KbSlide { which: .Release, value: k.release_um10, lo, hi: most, step }, w, p)
+        }
+        let at = [20u64, 50, 100, 200]
+        let sel: u64 = 4
+        for i in 0..4u64 { if at[i] == k.actuation_um10 { sel = i } }
+        option_grid(mut v, "presets", 4, 5.0, 32.0, w, ["0.2 mm", "0.5 mm", "1.0 mm", "2.0 mm"], sel, p) { i => kb_send(.Param { which: .Actuation, value: [20u64, 50, 100, 200][i], drag: false }) }
+    }
+    kb_group(mut v, "rt", p) { mut v =>
+        v.row("head", ui.Box { h: px(22.0), align: .Center }) { mut v =>
+            v.row("l", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                say(mut v, "t", "Rapid Trigger", 13.5, F_SEMI, p.ink)
+                btn_help(mut v, "h", p, help_msg(HELP_RT))
+            }
+            toggle(mut v, "sw", k.rapid_trigger, p, kb_send(.Rapid))
+        }
+        kb_hint(mut v, "t", tr(s, "Nhấc nhẹ để nhả, nhấn lại ngay để lặp phím. Hữu ích khi đổi hướng trong game.", "Lift slightly to release, press again immediately to repeat."), 11.5, w, p)
+        if k.rapid_trigger {
+            let floor = std.num.max(step, 10)
+            toggle_row(mut v, "link", tr(s, "Dùng chung hai ngưỡng", "Link press & release"), "", .None, pick(s, "kb.unlinked") == 0, w, p, kb_send(.LinkRapid))
+            kb_slider(mut v, "down", s, tr(s, "↓ Nhấn lại", "↓ Press again"), kb_mm(d, k.rt_press_um10), KbSlide { which: .RtPress, value: k.rt_press_um10, lo: floor, hi: 250, step }, w, p)
+            kb_slider(mut v, "up", s, tr(s, "↑ Nhả phím", "↑ Release"), kb_mm(d, k.rt_release_um10), KbSlide { which: .RtRelease, value: k.rt_release_um10, lo: floor, hi: 250, step }, w, p)
+        }
+    }
+    kb_group(mut v, "dead", p) { mut v =>
+        section_head(mut v, "head", tr(s, "Vùng chết", "Dead zones"), kb_help(HELP_DEAD), "", p)
+        kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động nhỏ ở cuối hành trình để tránh tín hiệu chập chờn.", "Ignore tiny jitter near the end of key travel."), 11.5, w, p)
+        kb_slider(mut v, "bottom", s, tr(s, "Đáy", "Bottom"), kb_mm(d, k.bottom_deadzone_um10), KbSlide { which: .Bottom, value: k.bottom_deadzone_um10, lo: 0, hi: 100, step }, w, p)
+        if flag(d, "supports_top_deadzone") {
+            kb_slider(mut v, "top", s, tr(s, "Đỉnh", "Top"), kb_mm(d, k.top_deadzone_um10), KbSlide { which: .Top, value: k.top_deadzone_um10, lo: 0, hi: 100, step }, w, p)
+        }
+    }
+}

@@ -1,0 +1,56 @@
+namespace gearapp.single_instance
+
+@target(os: "linux")
+test "second launch asks the first to show" {
+    provide { std.sys.Host, InstanceSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "ga")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path().clone()
+        // Socket paths are limited to 107 bytes, so not under a deep TMPDIR.
+        // A stale socket file must not block the first launch.
+        std.sys.write_text("$dir/instance.sock", "stale")?
+        let .Primary { guard } = acquire_in(dir, true, false) else { assert false; return }
+        assert guard.is_locked()
+        assert !guard.drain()
+        assert acquire_in(dir, true, false) is .AlreadyRunning
+        assert guard.drain()
+        assert !guard.drain()
+        assert acquire_in(dir, false, false) is .AlreadyRunning
+        assert !guard.drain()
+        guard.release()
+        assert !std.sys.Fs.exists("$dir/instance.sock")?
+        let .Primary { guard: again } = acquire_in(dir, true, false) else { assert false; return }
+        again.release()
+    }
+}
+
+fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys } {
+    match acquire_tcp(path, "SHOW", 0) {
+        .AlreadyRunning => true
+        .Primary { guard } => { guard.release(); false }
+    }
+}
+
+test "tcp lock with a port file, as on Windows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
+        defer std.r#test.TempDir.close(move t)?
+        let path = "${t.path()}/instance.port"
+        // The recorded port answers nothing: take over.
+        std.sys.write_text(path, "1:dead")?
+        let .Primary { guard } = acquire_tcp(path, "SHOW", 0) else { assert false; return }
+        let shown = false
+        scope {
+            let p = path.clone()
+            let c = fork { client(p) }
+            for _ in 0..100 {
+                if guard.drain() { shown = true; break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            assert std.tasks.Task.join_ok(move c)
+        }
+        assert shown
+        guard.release()
+        assert !std.sys.Fs.exists(path)?
+    }
+}

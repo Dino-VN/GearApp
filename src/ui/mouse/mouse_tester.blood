@@ -1,0 +1,87 @@
+namespace gearapp
+
+// Blood 0.0.22 delivers Left, Right, Middle and wheel events to on_input.
+const WHEEL_UP: u64 = 3
+const WHEEL_DOWN: u64 = 4
+const RELEASE: u64 = 5
+const CLEAR_TEST: u64 = 6
+
+fn mouse_event(mut s: State, action: u64, time_ns: u64) {
+    if action == CLEAR_TEST {
+        for i in 0..5u64 {
+            for field in ["count", "last", "min", "bounce"] {
+                let _old = s.picks.remove("mt-$field$i")
+            }
+        }
+    }
+    if action >= RELEASE {
+        s.picks.insert("mt-pressed", 0)
+        return
+    }
+    let count = pick(s, "mt-count$action")
+    s.picks.insert("mt-count$action", count + 1)
+    if action >= WHEEL_UP { return }
+    let last = pick(s, "mt-last$action")
+    if count != 0 && time_ns >= last {
+        let ms = (time_ns - last) / 1000000
+        let best = pick(s, "mt-min$action", ms)
+        s.picks.insert("mt-min$action", std.num.min(ms, best))
+        if ms < 80 {
+            let noise = pick(s, "mt-bounce$action")
+            s.picks.insert("mt-bounce$action", noise + 1)
+        }
+    }
+    s.picks.insert("mt-last$action", time_ns)
+    s.picks.insert("mt-pressed", action + 1)
+}
+
+fn mouse_test_input(mut v: ui.View<Msg>) {
+    v.on_input { move e =>
+        let action = match e.kind {
+            .Down { button, .. } => match button { .Left => 0u64, .Right => 1u64, .Middle => 2u64 }
+            .Up { .. } | .Cancel => RELEASE
+            .Wheel { dy, .. } if dy != 0.0 => if dy < 0.0 { WHEEL_UP } else { WHEEL_DOWN }
+            _ => return .Pass
+        }
+        .Send(.MouseTest { action, time_ns: e.time_ns })
+    }
+}
+
+fn mouse_tester(s: State, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let w = panel_width(mut v)
+    let pressed = pick(s, "mt-pressed")
+    let total = pick(s, "mt-count0") + pick(s, "mt-count1") + pick(s, "mt-count2")
+    let noise = pick(s, "mt-bounce0") + pick(s, "mt-bounce1") + pick(s, "mt-bounce2")
+    group(mut v, "test", true, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Kiểm tra switch & double-click", "Switch & chatter test"), .None, "", p)
+        let pad = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(if pressed > 0 { p.accent } else { p.ctrl_edge }), bg: .Some(if pressed > 0 { p.pale } else { p.soft }) })
+        v.col("pad", ui.Box { style: pad, h: px(140.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            say(mut v, "t", tr(s, "Nhấn hoặc cuộn tại đây để kiểm tra", "Click or scroll here to test"), 13.0, F_SEMI, p.ink)
+            say(mut v, "n", "${tr(s, "Tổng nhấn", "Total clicks")}: $total  ·  ${tr(s, "Cuộn", "Scroll")} ↑${pick(s, "mt-count3")} / ↓${pick(s, "mt-count4")}", 12.0, F_REG, p.mut_text)
+        }
+        mouse_test_input(mut v)
+        if noise > 0 {
+            let text = tr(s, "Phát hiện xung double-click bất thường (<80 ms). Hãy thử tăng độ trễ chống dội phím.", "Double-click chatter detected (<80 ms). Try increasing debounce time.")
+            notice(mut v, "chatter", "$text ($noise)", w, p)
+        }
+        // The ui package reports three buttons only, so the side buttons of the Rust app are missing.
+        let names = [t(s, "buttons.left"), t(s, "buttons.right"), t(s, "buttons.middle")]
+        v.col("rows", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..3u64 {
+                let down = pressed == i + 1
+                let edge = if pick(s, "mt-bounce$i") > 0 { p.danger } else if down { p.accent } else { p.edge }
+                let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge), bg: .Some(if down { p.pale } else { p.surface }) })
+                v.row_ix(i, ui.Box { style: st, h: px(34.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                    say_fill(mut v, "n", names[i], 12.5, F_MED, p.ink)
+                    if pick(s, "mt-count$i") > 1 {
+                        let ms = pick(s, "mt-min$i")
+                        say(mut v, "m", "min $ms ms", 11.5, F_REG, if ms < 80 { p.danger } else { p.mut_text })
+                    }
+                    say(mut v, "c", "${pick(s, "mt-count$i")}", 13.0, F_SEMI, p.ink)
+                }
+            }
+        }
+        btn(mut v, "reset", tr(s, "Đặt lại bộ đếm", "Reset counters"), p, .Fill, 32.0, .MouseTest { action: CLEAR_TEST, time_ns: 0 })
+    }
+}

@@ -10,5 +10,4 @@ jobs:
           repository: anomalyco/blood
           path: .blood-toolchain
       - name: Check Blood package
-        working-directory: blood
         run: blood check

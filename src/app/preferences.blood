@@ -1,0 +1,98 @@
+/// The switches of the settings window and what they change.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum Pref { LaunchAtLogin, StartMinimized, RunInBackground, AutoCheck, AutoInstall, LowBattery, Charging, DpiChange, Show3d, DarkMode, TourSeen, TaskbarBattery, TaskbarLeft, SetupDone }
+
+/// Work `update` cannot do itself; the main loop runs it on its next turn.
+@derive(Copy, Eq)
+enum Effect { SavePrefs, Autostart, CheckUpdate, InstallUpdate, OpenLocales, ReloadLocales, TestNotification }
+
+fn is_on(p: gearapp.settings.AppSettings, pref: Pref) -> bool {
+    match pref {
+        .LaunchAtLogin => p.launch_at_login
+        .StartMinimized => p.start_minimized
+        .RunInBackground => p.run_in_background
+        .AutoCheck => p.auto_check_updates
+        .AutoInstall => p.auto_install_updates
+        .LowBattery => p.low_battery_alert
+        .Charging => p.charging_alert
+        .DpiChange => p.dpi_change_alert
+        .Show3d => p.show_3d_models
+        .DarkMode => p.dark_mode
+        .TourSeen => p.tour_seen
+        .TaskbarBattery => p.taskbar_battery
+        .TaskbarLeft => p.taskbar_left
+        .SetupDone => p.setup_done
+    }
+}
+
+fn set_pref(mut s: State, pref: Pref, value: bool) {
+    match pref {
+        .LaunchAtLogin => s.prefs.launch_at_login = value
+        .StartMinimized => {
+            if !s.prefs.launch_at_login { return }
+            s.prefs.start_minimized = value
+        }
+        .RunInBackground => s.prefs.run_in_background = value
+        .AutoCheck => s.prefs.auto_check_updates = value
+        .AutoInstall => s.prefs.auto_install_updates = value
+        .LowBattery => s.prefs.low_battery_alert = value
+        .Charging => s.prefs.charging_alert = value
+        .DpiChange => s.prefs.dpi_change_alert = value
+        .Show3d => s.prefs.show_3d_models = value
+        .DarkMode => {
+            if s.prefs.dark_mode != value { fade_theme(mut s) }
+            s.prefs.dark_mode = value
+        }
+        .TourSeen => s.prefs.tour_seen = value
+        .TaskbarBattery => s.prefs.taskbar_battery = value
+        .TaskbarLeft => s.prefs.taskbar_left = value
+        .SetupDone => s.prefs.setup_done = value
+    }
+    s.effects.push(if pref is .LaunchAtLogin | .StartMinimized { .Autostart } else { .SavePrefs })
+}
+
+/// Tests of a single preference by the bit numbers of the first Blood version.
+fn enabled(s: State, bit: u32) -> bool {
+    match bit {
+        4 => s.prefs.launch_at_login
+        8 => true
+        16 => s.prefs.low_battery_alert
+        32 => s.prefs.charging_alert
+        64 => s.prefs.dpi_change_alert
+        128 => s.prefs.dark_mode
+        256 => s.prefs.run_in_background
+        512 => s.prefs.tour_seen
+        1024 => s.prefs.language == "en"
+        2048 => s.prefs.start_minimized
+        4096 => std.os.target() is .MacOs
+        _ => false
+    }
+}
+
+fn legacy_switch(mut s: State, op: u32) {
+    if op >= 100 && op < 128 {
+        s.prefs.low_battery_threshold = (op - 100).to_u8()
+        s.effects.push(.SavePrefs)
+        return
+    }
+    if op == 1024 {
+        s.prefs.language = if s.prefs.language == "en" { "vi" } else { "en" }
+        s.effects.push(.SavePrefs)
+        return
+    }
+    let pref = match op {
+        0 | 1 => Pref.LaunchAtLogin
+        5 => Pref.LowBattery
+        6 => Pref.Charging
+        7 => Pref.DpiChange
+        128 => Pref.DarkMode
+        256 => Pref.RunInBackground
+        512 => Pref.TourSeen
+        2048 => Pref.StartMinimized
+        _ => return
+    }
+    let next = !is_on(s.prefs, pref)
+    set_pref(mut s, pref, next)
+}

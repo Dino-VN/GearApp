@@ -1,0 +1,90 @@
+// Root layout: header, banner, page and the overlay hooks.
+namespace gearapp
+
+// Changing the page never empties the window: frames and backgrounds stay, and only the new content
+// lights up from `PAGE_FROM` while it glides `PAGE_RISE` points into place.
+const PAGE_RISE: f32 = 9.0
+const PAGE_FROM: f32 = 0.45
+const PAGE_TIME: u64 = 170
+
+// Which content an area shows and since when; `at` is 0 once it has arrived.
+struct Arrival { key: str = "", at: u64 = 0 }
+
+// The middle of the window, `""` while the settings cover it.
+fn stage_page(s: State) -> str { if s.settings { "" } else { s.selected.clone() } }
+
+// The panel on the right, or the page of the settings.
+fn panel_page(s: State) -> str {
+    if s.settings { return "settings${std.num.min(pick(s, "settings"), 2)}" }
+    for d in s.snapshot.devices { if d.id == s.selected { return panel_key(s, d) } }
+    ""
+}
+
+fn page_style(s: State, a: Arrival, key: str) -> ui.Style {
+    let t = if a.key != key { 0.0f32 } else if a.at == 0 { 1.0 } else { std.f32.min(minus(s.now_ms, a.at).to_f32() / PAGE_TIME.to_f32(), 1.0) }
+    ui.Style { opacity: PAGE_FROM + (1.0 - PAGE_FROM) * t * (2.0 - t), enter_dy: PAGE_RISE }
+}
+
+// One turn of the main loop: whether one of the areas still lights up.
+fn pages_turn(mut s: State) -> bool {
+    let (stage, panel) = (stage_page(s), panel_page(s))
+    let a = arrival_turn(mut s.stage_in, stage, s.now_ms)
+    let b = arrival_turn(mut s.panel_in, panel, s.now_ms)
+    a || b
+}
+
+fn arrival_turn(mut a: Arrival, key: str, now: u64) -> bool {
+    if a.key != key {
+        a.key = key.clone()
+        a.at = std.num.max(now, 1)
+        return true
+    }
+    if a.at == 0 { return false }
+    if minus(now, a.at) >= PAGE_TIME { a.at = 0 }
+    true
+}
+
+fn workspace(s: State, d: Device, p: Palette, h: f32, mut v: ui.View<Msg>) {
+    let wide = is_wide(mut v)
+    let rail_w = if wide { 285.0f32 } else { 78.0f32 }
+    let side_w = if wide { 470.0f32 } else { 350.0f32 }
+    let stage_w = v.width() - rail_w - side_w
+    v.row("workspace", ui.Box { h: px(h) }) { mut v =>
+        rail(s, wide, rail_w, p, mut v)
+        stage(s, d, wide, p, rail_w, stage_w, h, mut v)
+        inspector(s, d, wide, side_w, p, mut v)
+    }
+}
+
+fn draw(win: u8, s: State, mut v: ui.View<Msg>) {
+    if win == 1 { intro_view(s, mut v); return }
+    let p = pal(s)
+    let bg = v.style(ui.Style { bg: .Some(p.paper) })
+    let has_banner = !s.settings && banner_shown(s)
+    // Overlays are the last children of this stack, so they paint above the page.
+    v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v =>
+        // The page makes room for the banner little by little.
+        let room = v.spring("banner", if has_banner { BANNER_H } else { 0.0 }, crit(420.0))
+        let body_h = v.height() - HEADER_H - room
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            header(s, p, mut v)
+            if room > 0.5 { banner(s, room, p, mut v) }
+            if s.settings {
+                settings_panel(s, p, body_h, mut v)
+            } else {
+                let found = false
+                for d in s.snapshot.devices {
+                    if d.id == s.selected && !found {
+                        found = true
+                        workspace(s, d, p, body_h, mut v)
+                    }
+                }
+                if !found { empty_stage(s, p, body_h, mut v) }
+            }
+        }
+        modal_layer(s, p, mut v)
+        tour_layer(s, p, mut v)
+        welcome_layer(s, p, mut v)
+        toast_layer(s, p, mut v)
+    }
+}

@@ -1,0 +1,161 @@
+namespace gearapp
+
+// Firmware functions a key can get. Payloads from src/ui/keyboard/layout.rs. These are protocol-specific.
+fn kb_actions(proto: str) -> Vec<(str,str)> {
+    if proto == "Ry5088" || proto == "Yc3121" {
+        let entries: Vec<(str,str)> = [
+            ("BT 1", "[14,0,0,0]"),
+            ("BT 2", "[14,0,1,0]"),
+            ("BT 3", "[14,0,2,0]"),
+            ("BT 4", "[14,0,3,0]"),
+            ("BT 5", "[14,0,4,0]"),
+            ("2.4G", "[14,0,5,0]"),
+            ("USB", "[14,0,6,0]"),
+            ("BT Pair", "[14,3,0,0]"),
+            ("Win Lock", "[11,0,0,1]"),
+            ("Win Mode", "[11,0,0,32]"),
+            ("Mac Mode", "[11,0,0,33]"),
+            ("Android", "[11,0,0,34]"),
+            ("OS Switch", "[11,10,5,3]"),
+            ("Battery", "[11,0,0,48]"),
+            ("WASD↔Arrows", "[11,10,10,0]"),
+            ("Fn Layer", "[11,10,11,0]"),
+            ("Fn Lock", "[11,10,13,0]"),
+            ("Fn Mode", "[11,10,23,0]"),
+            ("Vol↔Bri", "[11,10,14,0]"),
+            ("Mic Mute", "[6,128,0,0]"),
+            ("Siri", "[18,0,227,44]"),
+            ("Reset", "[11,0,0,4]"),
+            ("Profile 1", "[8,0,4,0]"),
+            ("Profile 2", "[8,0,4,1]"),
+            ("Profile 3", "[8,0,4,2]"),
+            ("Profile 4", "[8,0,4,3]"),
+            ("Profile 5", "[8,0,4,4]"),
+            ("Profile Cycle", "[8,0,3,0]"),
+            ("LED On/Off", "[11,0,0,38]"),
+            ("LED Mode", "[12,0,0,0]"),
+            ("LED Color", "[12,2,0,0]"),
+            ("LED +", "[12,3,1,0]"),
+            ("LED −", "[12,3,2,0]"),
+            ("Spd +", "[12,4,1,0]"),
+            ("Spd −", "[12,4,2,0]"),
+            ("LED Dir →", "[12,5,1,0]"),
+            ("LED Dir ←", "[12,5,2,0]"),
+            ("Side LED Mode", "[12,0,0,2]"),
+            ("Side LED Color", "[12,2,0,2]"),
+            ("Side LED +", "[12,3,1,2]"),
+            ("Side LED −", "[12,3,2,2]"),
+            ("Strip LED Mode", "[12,0,0,1]"),
+            ("Strip LED Color", "[12,2,0,1]"),
+        ]
+        return move entries
+    }
+    if proto.starts_with("Aula") && proto != "AulaS75Pro" {
+        let entries: Vec<(str,str)> = [
+            ("BT 1", "[11,0,0,5]"),
+            ("BT 2", "[11,0,0,6]"),
+            ("BT 3", "[11,0,0,7]"),
+            ("2.4G", "[11,0,0,8]"),
+            ("Win Lock", "[11,0,0,1]"),
+            ("Win Mode", "[11,0,0,14]"),
+            ("Mac Mode", "[11,0,0,15]"),
+            ("Android", "[11,0,0,22]"),
+            ("iOS", "[11,0,0,27]"),
+            ("Battery", "[11,0,0,17]"),
+            ("Reset", "[11,0,0,4]"),
+            ("LED On/Off", "[11,0,0,11]"),
+            ("LED Status", "[11,0,0,12]"),
+            ("LED Mode", "[12,0,0,0]"),
+            ("LED Color", "[12,2,0,0]"),
+            ("LED +", "[12,3,1,0]"),
+            ("LED −", "[12,3,2,0]"),
+            ("Spd +", "[12,4,1,0]"),
+            ("Spd −", "[12,4,2,0]"),
+            ("Side LED Mode", "[12,0,0,2]"),
+            ("Side LED Color", "[12,2,0,2]"),
+            ("Side LED +", "[12,3,1,2]"),
+            ("Side LED −", "[12,3,2,2]"),
+        ]
+        if proto == "AulaF75" { entries.push(("Knob FX", "[11,0,0,29]")) }
+        return move entries
+    }
+    if proto == "MchoseG75Pro" || proto == "MchoseRid6" {
+        let entries: Vec<(str,str)> = [
+            ("BT 1", "[11,0,0,5]"),
+            ("BT 2", "[11,0,0,6]"),
+            ("BT 3", "[11,0,0,7]"),
+            ("2.4G", "[11,0,0,8]"),
+            ("Win Lock", "[11,0,0,1]"),
+            ("Win Mode", "[11,0,0,24]"),
+            ("Mac Mode", "[11,0,0,26]"),
+            ("Android", "[11,0,0,25]"),
+            ("iOS", "[11,0,0,27]"),
+            ("Battery", "[11,0,0,17]"),
+            ("Reset", "[11,0,0,4]"),
+            ("LED On/Off", "[11,0,0,11]"),
+            ("LED Status", "[11,0,0,12]"),
+            ("LED Mode", "[12,0,0,0]"),
+            ("LED Color", "[12,2,0,0]"),
+            ("LED +", "[12,3,1,0]"),
+            ("LED −", "[12,3,2,0]"),
+            ("Spd +", "[12,4,1,0]"),
+            ("Spd −", "[12,4,2,0]"),
+            ("Side LED Mode", "[12,0,0,2]"),
+            ("Side LED Color", "[12,2,0,2]"),
+            ("Side LED +", "[12,3,1,2]"),
+            ("Side LED −", "[12,3,2,2]"),
+        ]
+        return move entries
+    }
+    if proto == "MchoseRid9" {
+        let entries: Vec<(str,str)> = [
+            ("BT 1", "[11,0,0,5]"),
+            ("BT 2", "[11,0,0,6]"),
+            ("BT 3", "[11,0,0,7]"),
+            ("2.4G", "[11,0,0,8]"),
+            ("Win Lock", "[11,0,0,1]"),
+            ("Win Mode", "[11,0,0,32]"),
+            ("Mac Mode", "[11,0,0,33]"),
+            ("Android", "[11,0,0,34]"),
+            ("iOS", "[11,0,0,35]"),
+            ("Battery", "[11,0,0,48]"),
+            ("Reset", "[12,255,0,0]"),
+            ("LED On/Off", "[11,0,0,38]"),
+            ("LED Status", "[11,0,0,46]"),
+            ("LED Mode", "[12,0,0,0]"),
+            ("LED Color", "[12,2,0,0]"),
+            ("LED +", "[12,3,1,0]"),
+            ("LED −", "[12,3,2,0]"),
+            ("Spd +", "[12,4,1,0]"),
+            ("Spd −", "[12,4,2,0]"),
+            ("Side LED Mode", "[12,0,0,2]"),
+            ("Side LED Color", "[12,2,0,2]"),
+            ("Side LED +", "[12,3,1,2]"),
+            ("Side LED −", "[12,3,2,2]"),
+            ("Strip LED Mode", "[12,0,0,1]"),
+            ("Strip LED Color", "[12,2,0,1]"),
+        ]
+        return move entries
+    }
+    if proto == "Zuoya" {
+        let entries: Vec<(str,str)> = [
+            ("BT 1", "[11,0,0,5]"),
+            ("BT 2", "[11,0,0,6]"),
+            ("BT 3", "[11,0,0,7]"),
+            ("2.4G", "[11,0,0,8]"),
+            ("Win Lock", "[11,0,0,1]"),
+            ("Reset", "[11,0,0,4]"),
+            ("LED On/Off", "[11,0,0,11]"),
+            ("LED Mode", "[12,0,0,0]"),
+            ("LED Color", "[12,2,0,0]"),
+            ("LED +", "[12,3,1,0]"),
+            ("LED −", "[12,3,2,0]"),
+            ("Spd +", "[12,4,1,0]"),
+            ("Spd −", "[12,4,2,0]"),
+            ("Side LED Mode", "[12,0,0,2]"),
+            ("Side LED Color", "[12,2,0,2]"),
+        ]
+        return move entries
+    }
+    []
+}

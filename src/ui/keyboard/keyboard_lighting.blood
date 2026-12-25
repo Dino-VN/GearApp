@@ -1,0 +1,276 @@
+namespace gearapp
+
+@derive(std.Json)
+struct KbLight {
+    mode: u64
+    brightness: u64
+    speed: u64
+    color: Vec<u64>
+    dazzle: bool
+    option: u64
+}
+
+fn kb_rgb_of(d: Device, zone: str) -> KbLight {
+    KbLight {
+        mode: num(d, "$zone.mode"), brightness: num(d, "$zone.brightness")
+        speed: num(d, "$zone.speed"), option: num(d, "$zone.option")
+        dazzle: flag(d, "$zone.dazzle")
+        color: [num(d, "$zone.color.0"), num(d, "$zone.color.1"), num(d, "$zone.color.2")]
+    }
+}
+
+fn kb_rgb_args(rgb: KbLight) -> str { "{\"rgb\":${std.json.encode(rgb)}}" }
+
+fn kb_rgb_op(zone: str) -> str { if zone == "rgb" { "KbSetRgb" } else { "KbSetSideRgb" } }
+
+fn kb_rgb_command(d: Device, zone: str, rgb: KbLight) -> str { command(d.id, kb_rgb_op(zone), kb_rgb_args(rgb)) }
+
+// The brightness of a dark keyboard when an effect is chosen.
+fn kb_wake(d: Device) -> u64 {
+    let proto = txt(d, "proto")
+    let most = std.num.max(num(d, "max_brightness", 4), 1)
+    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" { most } else { std.num.min(most, 4) }
+}
+
+fn kb_light(d: Device, zone: str, field: str, value: u64, color: Vec<u64> = []) -> Msg {
+    let rgb = kb_rgb_of(d, zone)
+    match field {
+        "option" => rgb.option = value
+        "color" => {
+            rgb.color = color.clone()
+            rgb.dazzle = false
+        }
+        "dazzle" => rgb.dazzle = !rgb.dazzle
+        _ => {
+            rgb.mode = value
+            if value > 0 && rgb.brightness == 0 { rgb.brightness = if zone == "rgb" { kb_wake(d) } else { 4 } }
+        }
+    }
+    write(d, kb_rgb_op(zone), kb_rgb_args(rgb))
+}
+
+const KB_SWATCHES: [u32; 8] = [0xeb5040, 0xfca931, 0x61bb7d, 0x33bed4, 0x4b85f5, 0x9861ea, 0xf378b6, 0xffffff]
+
+fn kb_modes_of(d: Device) -> Vec<(u64, str)> { kb_modes(txt(d, "proto"), flag(d, "supports_rgb_color"), flag(d, "supports_mchose_mode6")) }
+
+// Which of brightness, speed and color the firmware ignores in the current mode.
+fn hidden_light(d: Device) -> (bool, bool, bool) {
+    let proto = txt(d, "proto")
+    let mode = num(d, "rgb.mode")
+    let own = kb_custom_on(d)
+    if proto.starts_with("Mchose") { return (mode is 15 | 17 || own, mode is 1 | 15 | 17 || own, mode is 3 | 6 | 15 | 16 | 17) }
+    if proto == "AulaS75Pro" { return (false, mode is 0 | 1 || own, mode is 0 | 6 | 8) }
+    if proto.starts_with("Aula") { return (false, mode is 0 | 1 || own, mode is 0 | 3 | 15 | 16 | 17) }
+    if proto == "Zuoya" { return (false, mode is 0 | 6, mode is 4 | 11 | 12 | 18) }
+    (false, false, false)
+}
+
+// Whether painting single keys has its own section, so it needs no tile.
+fn paints_keys(d: Device) -> bool { flag(d, "supports_per_key_rgb") && d.n.contains("per_key_rgb_mode") }
+
+// The effects of the board as small pictures. The chosen one moves.
+fn effect_tiles(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let modes: Vec<(u64, str)> = []
+    for (id, name) in kb_modes_of(d) {
+        if id != 0 && !(paints_keys(d) && id == num(d, "per_key_rgb_mode")) { modes.push((id, label_for(s, name))) }
+    }
+    let cols: u64 = if w >= 380.0 { 4 } else { 3 }
+    let gap: f32 = 6.0
+    let each = std.f32.floor((w - gap * (cols - 1).to_f32()) / cols.to_f32())
+    let now = num(d, "rgb.mode")
+    let live = lamp_of(d, s.now_ms)
+    let proto = txt(d, "proto")
+    let color = flag(d, "supports_rgb_color")
+    let night = if p.dark > 0.5 { ink(0x141d1a) } else { ink(0x2c3936) }
+    v.col("tiles", ui.Box { gap }) { mut v =>
+        for r in 0..(modes.len() + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for i in (r * cols)..std.num.min((r + 1) * cols, modes.len()) {
+                    let (id, name) = modes[i]
+                    let on = id == now
+                    let lamp = Lamp {
+                        lit: true, color, rainbow: color && (flag(d, "rgb.dazzle") || glow_rainbow(proto, id)), glow: glow_of(proto, id)
+                        base: if color { rgb_at(d, "rgb.color") } else { 0xdceeff }, phase: if on && live.lit { live.phase } else { 0.36 }, keys: [4, 11, 12, 20]
+                    }
+                    let st = v.style(ui.Style {
+                        radius: 9.0, border_w: if on { 1.5 } else { 1.0 }, border: .Some(if on { p.accent } else { p.ctrl_edge })
+                        bg: .Some(if on { p.pale } else { p.surface }), hover_bg: .Some(if on { p.pale } else { p.soft }), transition: .Snap
+                    })
+                    let text = v.style(ui.Style { font: font(11.0, if on { F_SEMI } else { F_MED }), color: .Some(if on { p.deep } else { p.ink }), text_align: .Some(.Center) })
+                    v.col("e$id", ui.Box { style: st, w: px(each), h: px(54.0), gap: 3.0, pad: ui.Insets { left: 5.0, top: 5.0, right: 5.0, bottom: 0.0 } }) { mut v =>
+                        v.stack("picture", ui.Box { h: px(24.0) }) { mut v => lamp_strip(mut v, d, lamp, each - 10.0, 24.0, night) }
+                        v.text_box("l", name, .Fill, px(18.0), text)
+                    }
+                    v.on_click(kb_light(d, "rgb", "mode", id))
+                }
+            }
+        }
+    }
+}
+
+// Three rows of tiny keys lit by an effect.
+fn lamp_strip(mut v: ui.View<Msg>, d: Device, lamp: Lamp, w: f32, h: f32, night: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), radius: 5.0, fill: night })
+    let cols: u64 = 9
+    let cw = (w - 6.0) / cols.to_f32()
+    let ch = (h - 6.0) / 3.0
+    for i in 0..cols * 3 {
+        let x = (i % cols).to_f32()
+        let y = (i / cols).to_f32()
+        let lit = lamp_key(d, lamp, (x + 0.5) / cols.to_f32(), (y + 0.5) / 3.0, i)
+        let fill = if lit is .Some(led) { ui.Color.mix_srgb(night, ink(led.0), std.f32.clamp(led.1, 0.0, 1.0)) } else { night }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0 + x * cw + 0.75, 3.0 + y * ch + 0.75, cw - 1.5, ch - 1.5), radius: 1.5, fill })
+    }
+}
+
+// Hue 0..1 and saturation 0..1; brightness is a setting of its own.
+fn hue_sat(rgb: u32) -> (f32, f32) {
+    let r = (rgb / 65536 % 256).to_f32()
+    let g = (rgb / 256 % 256).to_f32()
+    let b = (rgb % 256).to_f32()
+    let hi = std.f32.max(r, std.f32.max(g, b))
+    let span = hi - std.f32.min(r, std.f32.min(g, b))
+    if hi <= 0.0 || span <= 0.0 { return (0.0, 0.0) }
+    let sixth = if hi == r { (g - b) / span } else if hi == g { 2.0 + (b - r) / span } else { 4.0 + (r - g) / span }
+    (fract(sixth / 6.0 + 1.0), span / hi)
+}
+
+fn rgb_parts(rgb: u32) -> Vec<u64> { [(rgb / 65536 % 256).to_u64(), (rgb / 256 % 256).to_u64(), (rgb % 256).to_u64()] }
+
+fn hex_color(rgb: u32) -> str {
+    let c = rgb_parts(rgb)
+    "#${hex2(c[0])}${hex2(c[1])}${hex2(c[2])}"
+}
+
+// A slider over the colors it chooses from.
+fn tint_slider(mut v: ui.View<Msg>, key: str, w: f32, at: f32, p: Palette, color_at: |f32| -> u32, send: |f32| -> Msg) {
+    v.stack(key, ui.Box { w: px(w), h: px(24.0) }) { mut v =>
+        let n: u64 = 60
+        // An edge, or white would vanish on the light panel.
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, 5.0, w + 2.0, 14.0), radius: 7.0, fill: p.ctrl_edge })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 6.0, 12.0, 12.0), radius: 6.0, fill: ink(color_at(0.0)) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 12.0, 6.0, 12.0, 12.0), radius: 6.0, fill: ink(color_at(1.0)) })
+        for i in 0..n {
+            let x = 6.0 + (w - 12.0) * i.to_f32() / n.to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 6.0, (w - 12.0) / n.to_f32() + 0.5, 12.0), fill: ink(color_at((i.to_f32() + 0.5) / n.to_f32())) })
+        }
+        let x = 2.0 + (w - 20.0 - 4.0) * at
+        let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(ink(color_at(at))), border_w: 3.0, border: .Some(ink(0xffffff)) }))
+        v.col("th", pos(x, 2.0)) { mut v => v.rect("r", ui.Box { style: th, w: px(20.0), h: px(20.0) }) }
+    }
+    v.on_drag({ ev => .Some(send(std.f32.clamp(ev.ratio_x(), 0.0, 1.0))) })
+}
+
+fn color_choice(s: State, d: Device, own: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let now = rgb_at(d, "rgb.color")
+    let rainbow = flag(d, "rgb.dazzle") && !own
+    let (hue, sat) = hue_sat(now)
+    section_head(mut v, "head", tr(s, "Màu", "Color"), .None, if rainbow { tr(s, "Cầu vồng", "Rainbow") } else { hex_color(now) }, p)
+    v.row("colors", ui.Box { gap: (w - 224.0) / 7.0 }) { mut v =>
+        for c in KB_SWATCHES { swatch(mut v, "c$c", ink(c), 28.0, 21.0, !rainbow && now == c, p.accent, p, kb_light(d, "rgb", "color", 0, rgb_parts(c))) }
+    }
+    // Red is at both ends; the last step stays short of it so the thumb does not jump back.
+    tint_slider(mut v, "hue", w, hue, p, { x => hue_rgb(std.f32.min(x, 0.995), 1.0) }) { x =>
+        kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(std.f32.min(x, 0.995), if sat < 0.05 { 1.0 } else { sat })))
+    }
+    tint_slider(mut v, "sat", w, sat, p, { x => hue_rgb(hue, x) }) { x => kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(hue, x))) }
+    if !own { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, flag(d, "rgb.dazzle"), w, p, kb_light(d, "rgb", "dazzle", 0)) }
+}
+
+fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let proto = txt(d, "proto")
+    let rk = proto == "RoyalKludge"
+    let s75 = proto == "AulaS75Pro"
+    let color = flag(d, "supports_rgb_color")
+    let own = kb_custom_on(d)
+    let mode = num(d, "rgb.mode")
+    let lit = mode != 0 && num(d, "rgb.brightness") != 0
+    kb_group(mut v, "effects", p) { mut v =>
+        v.row("power", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.col("l", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                say_fill(mut v, "t", if color { tr(s, "Đèn RGB", "RGB lighting") } else { tr(s, "Đèn đơn sắc", "Monochrome lighting") }, 13.5, F_SEMI, p.ink)
+                say_fill(mut v, "n", light_name(s, d), 12.0, F_MED, if lit { p.deep } else { p.mut_text })
+            }
+            toggle(mut v, "sw", lit, p, kb_send(.Light))
+        }
+        effect_tiles(s, d, w, p, mut v)
+    }
+    let (no_level, no_speed, no_color) = hidden_light(d)
+    if lit && color && !no_color { kb_group(mut v, "color", p) { mut v => color_choice(s, d, own, w, p, mut v) } }
+    if lit {
+        kb_group(mut v, "light", p) { mut v =>
+            let most = std.num.max(num(d, "max_brightness", 4), 1)
+            let level = num(d, "rgb.brightness")
+            if !no_level { kb_slider(mut v, "level", s, tr(s, "Độ sáng", "Brightness"), "${(level * 100 + most / 2) / most}%", KbSlide { which: .Brightness, value: level, lo: 0, hi: most, step: 1 }, w, p) }
+            let speed = num(d, "rgb.speed")
+            let fast = num(d, "max_speed", 4)
+            if !no_speed { kb_slider(mut v, "speed", s, tr(s, "Tốc độ", "Speed"), "$speed/$fast", KbSlide { which: .Speed, value: speed, lo: num(d, "min_speed"), hi: fast, step: 1 }, w, p) }
+            if s75 && (mode is 10 | 11 | 12 | 16 | 18) {
+                let ways = [tr(s, "Trái", "Left"), tr(s, "Phải", "Right"), tr(s, "Lên", "Up"), tr(s, "Xuống", "Down")]
+                let n: u64 = if mode == 10 { 4 } else { 2 }
+                v.col("way", ui.Box { gap: 5.0 }) { mut v =>
+                    say(mut v, "t", tr(s, "Hướng hiệu ứng", "Direction"), 12.5, F_MED, p.ink)
+                    option_grid(mut v, "o", n, 5.0, 32.0, w, ways[0..n], num(d, "rgb.option"), p) { i => kb_light(d, "rgb", "option", i) }
+                }
+            }
+            if no_level && no_speed && (no_color || !color) {
+                kb_hint(mut v, "fixed", tr(s, "Hiệu ứng này dùng màu và tốc độ cố định của bàn phím.", "This effect uses the keyboard's fixed color and speed."), 12.0, w, p)
+            }
+        }
+    }
+    if paints_keys(d) {
+        kb_group(mut v, "keys", p) { mut v =>
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                say_fill(mut v, "t", tr(s, "Đèn từng phím", "Per-key lighting"), 13.5, F_SEMI, p.ink)
+                choice(mut v, "on", tr(s, "Tô phím", "Paint keys"), own, .Hug, 28.0, p, kb_light(d, "rgb", "mode", num(d, "per_key_rgb_mode")))
+            }
+            kb_hint(mut v, "t", if color { tr(s, "Bật Tô phím, chọn màu ở trên rồi bấm từng phím bên trái. Bấm lại để tắt.", "Turn on Paint keys, choose a color above and click keys on the board. Click again to turn one off.") }
+                else { tr(s, "Bật Tô phím rồi bấm từng phím bên trái để bật hoặc tắt đèn.", "Turn on Paint keys, then click keys on the board to light them or turn them off.") }, 11.5, w, p)
+            v.row("all", ui.Box { gap: 5.0 }) { mut v =>
+                let each = px((w - 10.0) / 3.0)
+                soft_chip(mut v, "on", tr(s, "Bật tất cả", "All on"), false, each, p, kb_send(.PaintAll { which: 0 }))
+                soft_chip(mut v, "wasd", tr(s, "Chỉ WASD", "WASD only"), false, each, p, kb_send(.PaintAll { which: 1 }))
+                soft_chip(mut v, "off", tr(s, "Tắt tất cả", "All off"), false, each, p, kb_send(.PaintAll { which: 2 }))
+            }
+        }
+    }
+    if rk && d.n.contains("rk_sleep_code") {
+        kb_group(mut v, "sleep", p) { mut v =>
+            kb_title(mut v, tr(s, "Tự tắt đèn nền", "Backlight timer"), p)
+            let code = num(d, "rk_sleep_code")
+            option_grid(mut v, "o", 5, 4.0, 32.0, w, [tr(s, "5 phút", "5m"), tr(s, "10 phút", "10m"), tr(s, "20 phút", "20m"), tr(s, "30 phút", "30m"), tr(s, "Tắt", "Off")], if code == 0 { 5 } else { code - 1 }, p) { i =>
+                write(d, "KbSetRkSleep", "{\"sleep_code\":${i + 1}}")
+            }
+        }
+    }
+    if d.n.contains("aula_side_bar_mode") {
+        let now = num(d, "aula_side_bar_mode")
+        let knob = num(d, "aula_knob_mode")
+        let labels: Vec<str> = if s75 { [tr(s, "Tắt", "Off"), tr(s, "Bật", "On")] } else { [tr(s, "Tắt", "Off"), tr(s, "Dải sáng", "Stream"), tr(s, "Nhịp thở", "Breathing"), tr(s, "Sáng tĩnh", "Static")] }
+        kb_group(mut v, "bar", p) { mut v =>
+            kb_title(mut v, if s75 { tr(s, "Đèn viền cạnh", "Side lights") } else { tr(s, "Đèn thanh trạng thái", "Side light bar") }, p)
+            option_grid(mut v, "o", labels.len(), 5.0, 32.0, w, labels, if s75 { std.num.min(now, 1) } else { now }, p) { i => write(d, "KbSetAulaExtras", "{\"knob_mode\":$knob,\"side_bar_mode\":$i}") }
+        }
+    }
+    if d.n.contains("side_rgb.mode") {
+        kb_group(mut v, "side", p) { mut v =>
+            kb_title(mut v, tr(s, "Đèn viền cạnh", "Side RGB"), p)
+            chip_flow(mut v, "modes", 5.0, w, [tr(s, "Tắt", "Off"), tr(s, "Tĩnh", "Static"), tr(s, "Nhịp thở", "Breath"), "Neon", tr(s, "Sóng", "Wave")], num(d, "side_rgb.mode"), p) { i => kb_light(d, "side_rgb", "mode", i) }
+            let level = num(d, "side_rgb.brightness")
+            kb_slider(mut v, "level", s, tr(s, "Độ sáng viền", "Side brightness"), "${std.num.min(level * 25, 100)}%", KbSlide { which: .SideBrightness, value: level, lo: 0, hi: 4, step: 1 }, w, p)
+        }
+    }
+    if rk {
+        kb_group(mut v, "care", p) { mut v =>
+            kb_title(mut v, tr(s, "Bảo trì", "Maintenance"), p)
+            reset_button(s, d, tr(s, "Mọi thiết lập đèn và phím sẽ trở về mặc định của nhà sản xuất.", "All lighting and key settings will be restored to factory defaults."), p, mut v)
+        }
+    }
+}
+
+fn reset_button(s: State, d: Device, body: str, p: Palette, mut v: ui.View<Msg>) {
+    btn_danger_w(mut v, "reset", tr(s, "Khôi phục cài đặt gốc", "Factory reset"), p, .Fill, .Ask { ask: Ask {
+        title: tr(s, "Khôi phục cài đặt gốc?", "Factory reset?"), body: body.clone(), ok: tr(s, "Khôi phục", "Reset"), danger: true
+        commands: [command(d.id, "KbFactoryReset", "{}")]
+    } })
+}

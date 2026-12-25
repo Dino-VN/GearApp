@@ -1,0 +1,554 @@
+// What a click in the keyboard panels does: selection, writes for every selected key, and the
+// switch simulator. Port of src/ui/keyboard/actions.rs and src/switch_lab.rs.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum KbParam { Actuation, Release, RtPress, RtRelease, Bottom, Top, Dks, Hold, Brightness, Speed, SideBrightness }
+
+fn KbParam.index(p: KbParam) -> u64 {
+    match p { .Actuation => 0, .Release => 1, .RtPress => 2, .RtRelease => 3, .Bottom => 4, .Top => 5, .Dks => 6, .Hold => 7, .Brightness => 8, .Speed => 9, .SideBrightness => 10 }
+}
+
+enum KbEdit {
+    Key { slot: u64, add: bool }
+    Select { slots: Vec<u64> }
+    Param { which: KbParam, value: u64, drag: bool }
+    Rapid
+    LinkRapid
+    SplitRelease
+    Quick { index: u64 }
+    Preset { index: u64 }
+    Bind { entry: str }
+    /// Turns a modifier of the selected keys on or off; each keeps its own key.
+    HoldWith { bit: u64 }
+    /// Switches the light off, or back to the last effect.
+    Light
+    Restore { slots: Vec<u64>, all: bool }
+    PaintKey { slot: u64 }
+    PaintAll { which: u64 }
+    Socd { a: u64, b: u64, on: bool }
+    NeedPair
+    Advanced { kind: u64 }
+    Toggle { hold: bool }
+    ClearAdvanced
+    Pick { picker: Option<Picker> }
+    PickListen
+    Choose { entry: str }
+    Live
+    LiveKey { hid: u64 }
+    LiveUp
+    LabDown { y: f32 }
+    LabMove { y: f32, h: f32 }
+    LabUp { y: f32 }
+}
+
+// The open action picker. `target`: 0..3 DKS stage, 4 tap, 5 hold, 6 toggle output.
+struct Picker { slot: u64 = 0, target: u64 = 0, step: str = "", current: str = "", listen: bool = false }
+
+// The simulated switch, in millimetres.
+struct Lab {
+    depth: f32 = 0.0
+    prev: f32 = 0.0
+    extreme: f32 = 0.0
+    active: bool = false
+    triggered: bool = false
+    done: bool = false
+    held: bool = false
+    from_y: f32 = 0.0
+    from_depth: f32 = 0.0
+    /// When the demonstration started, in `State.now_ms`; 0 when it is not running.
+    sim_at: u64 = 0
+    live: bool = false
+    hid: u64 = 0
+}
+
+fn selected_device(s: State) -> Option<Device> {
+    for d in s.snapshot.devices { if d.id == s.selected { return .Some(d.clone()) } }
+    .None
+}
+
+fn kb_slots(d: Device) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for row in d.rows { for cap in row { out.push(cap.slot) } }
+    out
+}
+
+fn kb_slots_of(d: Device, codes: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for code in codes { for row in d.rows { for cap in row { if cap.code == code { out.push(cap.slot) } } } }
+    out
+}
+
+fn show_toast(mut s: State, move text: str) {
+    s.toast = move text
+    s.toast_fresh = true
+}
+
+fn kb_step_of(d: Device) -> u64 { std.num.max(num(d, "travel_step_um10", 10), 1) }
+fn kb_travel_min(d: Device) -> u64 { std.num.max(num(d, "min_travel_um10", 10), kb_step_of(d)) }
+fn kb_travel_max(d: Device) -> u64 { std.num.max(num(d, "max_travel_um10", 400), kb_travel_min(d)) }
+
+fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+// One write per key whose configuration really changes.
+fn kb_each(d: Device, slots: [u64], edit: |mut KbMag| -> ()) -> Vec<str> {
+    let out: Vec<str> = []
+    for slot in slots {
+        let before = kb_magnet(d, slot)
+        let after = kb_magnet(d, slot)
+        edit(mut after)
+        if after == before { continue }
+        // A Yc3121 board keeps applying an active preset over per-key values: leave the preset first.
+        if out.is_empty() && txt(d, "proto") == "Yc3121" && num(d, "mag_preset_mode", 3) != 3 {
+            out.push(command(d.id, "KbSetMagPreset", "{\"preset\":3}"))
+        }
+        out.push(command(d.id, "KbSetKeyMagnetism", "{\"matrix_index\":$slot,\"config\":${std.json.encode(after)}}"))
+    }
+    out
+}
+
+fn kb_param(s: State, d: Device, which: KbParam, raw: u64) -> Vec<str> {
+    let step = kb_step_of(d)
+    let v = (raw + step / 2) / step * step
+    let lo = kb_travel_min(d)
+    let hi = kb_travel_max(d)
+    let linked = pick(s, "kb.unlinked") == 0
+    let slots = s.kb_sel
+    match which {
+        .Actuation => kb_each(d, slots) { mut c =>
+            let same = c.release_um10 == c.actuation_um10
+            c.actuation_um10 = std.num.clamp(v, lo, hi)
+            if same { c.release_um10 = c.actuation_um10 }
+        }
+        .Release => kb_each(d, slots) { mut c => c.release_um10 = std.num.clamp(v, lo, std.num.max(minus(hi, c.bottom_deadzone_um10), lo)) }
+        .RtPress | .RtRelease => kb_each(d, slots) { mut c =>
+            let to = std.num.clamp(v, std.num.max(step, 10), 250)
+            if c.rapid_trigger && (linked || which == .RtPress) { c.rt_press_um10 = to }
+            if c.rapid_trigger && (linked || which == .RtRelease) { c.rt_release_um10 = to }
+        }
+        .Bottom => kb_each(d, slots) { mut c => c.bottom_deadzone_um10 = std.num.min(v, 100) }
+        .Top => kb_each(d, slots) { mut c => c.top_deadzone_um10 = std.num.min(v, 100) }
+        .Dks => {
+            if slots.len() != 1 { return [] }
+            let dks = kb_dks_of(d, slots[0])
+            dks.travel = std.num.max(raw, 10)
+            [kb_dks_command(d, slots[0], dks)]
+        }
+        .Hold => {
+            if slots.len() != 1 { return [] }
+            let tap = kb_tap_of(d, slots[0])
+            tap.ms = std.num.clamp((raw + 5) / 10 * 10, 50, 1000)
+            [kb_tap_command(d, slots[0], tap)]
+        }
+        .Brightness => {
+            let rgb = kb_rgb_of(d, "rgb")
+            rgb.brightness = std.num.min(raw, num(d, "max_brightness", 4))
+            if raw > 0 && rgb.mode == 0 { rgb.mode = num(d, "static_rgb_mode", 1) }
+            [kb_rgb_command(d, "rgb", rgb)]
+        }
+        .Speed => {
+            let rgb = kb_rgb_of(d, "rgb")
+            rgb.speed = std.num.clamp(raw, num(d, "min_speed"), num(d, "max_speed", 4))
+            [kb_rgb_command(d, "rgb", rgb)]
+        }
+        .SideBrightness => {
+            let rgb = kb_rgb_of(d, "side_rgb")
+            rgb.brightness = std.num.min(raw, 4)
+            [kb_rgb_command(d, "side_rgb", rgb)]
+        }
+    }
+}
+
+fn kb_rapid(s: State, d: Device) -> Vec<str> {
+    let floor = std.num.max(kb_step_of(d), 10)
+    let on = 0u64
+    let base = kb_magnet(d, s.kb_sel[0])
+    for slot in s.kb_sel {
+        if flag(d, "keys.$slot.rapid_trigger") {
+            if on == 0 { base = kb_magnet(d, slot) }
+            on += 1
+        }
+    }
+    let target = on < s.kb_sel.len()
+    kb_each(d, s.kb_sel) { mut c =>
+        c.rapid_trigger = target
+        if target {
+            c.rt_press_um10 = std.num.clamp(c.rt_press_um10, floor, 250)
+            c.rt_release_um10 = std.num.clamp(c.rt_release_um10, floor, 250)
+            if c.rt_press_um10 == floor && base.rt_press_um10 > floor { c.rt_press_um10 = base.rt_press_um10 }
+            if c.rt_release_um10 == floor && base.rt_release_um10 > floor { c.rt_release_um10 = base.rt_release_um10 }
+        }
+    }
+}
+
+fn kb_split_release(s: State, d: Device) -> Vec<str> {
+    for slot in s.kb_sel { if flag(d, "keys.$slot.rapid_trigger") { return [] } }
+    let first = kb_magnet(d, s.kb_sel[0])
+    let separate = first.release_um10 != first.actuation_um10
+    let step = kb_step_of(d)
+    let low = num(d, "min_travel_um10", 10)
+    let top = num(d, "max_travel_um10", 400)
+    kb_each(d, s.kb_sel) { mut c =>
+        let most = std.num.max(minus(top, c.bottom_deadzone_um10), low)
+        c.release_um10 = if separate { c.actuation_um10 }
+            else if c.actuation_um10 < most { std.num.min(c.actuation_um10 + step, most) }
+            else { std.num.max(minus(c.actuation_um10, step), low) }
+    }
+}
+
+fn kb_quick(d: Device, index: u64) -> Vec<str> {
+    let step = kb_step_of(d)
+    let (travel, rapid): (u64, bool) = match index { 0 => (20u64, true), 1 => (50, true), _ => (200, false) }
+    let depth = std.num.clamp(travel, kb_travel_min(d), kb_travel_max(d))
+    let rt = std.num.max(20, step)
+    [command(d.id, "KbSetGlobalActuation", "{\"actuation_um10\":$depth}")
+     command(d.id, "KbSetGlobalRapidTrigger", "{\"enabled\":$rapid,\"press_um10\":$rt,\"release_um10\":$rt}")]
+}
+
+fn kb_bind(d: Device, slot: u64, layer: bool, entry: str) -> str {
+    command(d.id, if layer { "KbSetFnKeyBinding" } else { "KbSetKeyBinding" }, "{\"matrix_index\":$slot,\"entry\":$entry}")
+}
+
+fn kb_paint_color(d: Device) -> str {
+    if !flag(d, "supports_rgb_color") { return "[255,255,255]" }
+    "[${num(d, "rgb.color.0")},${num(d, "rgb.color.1")},${num(d, "rgb.color.2")}]"
+}
+
+fn kb_custom_on(d: Device) -> bool { flag(d, "supports_per_key_rgb") && num(d, "rgb.mode") == num(d, "per_key_rgb_mode", 256) }
+
+// `which`: 0 all on, 1 only WASD, 2 all off.
+fn kb_paint_all(d: Device, which: u64) -> Vec<str> {
+    let rgb = kb_rgb_of(d, "rgb")
+    rgb.mode = num(d, "per_key_rgb_mode", 21)
+    if which < 2 && rgb.brightness == 0 { rgb.brightness = kb_wake(d) }
+    let lit = if which == 0 { kb_slots(d) } else if which == 1 { kb_slots_of(d, [26, 4, 22, 7]) } else { [] }
+    let color = kb_paint_color(d)
+    let parts: Vec<str> = []
+    for slot in kb_slots(d) { parts.push("[$slot,${if lit.contains(slot) { color } else { "[0,0,0]" }}]") }
+    [kb_rgb_command(d, "rgb", rgb), command(d.id, "KbSetPerKeyRgb", "{\"colors\":[${std.text.join(parts, ",")}]}")]
+}
+
+fn kb_paint_key(d: Device, slot: u64) -> Vec<str> {
+    if !kb_custom_on(d) { return [] }
+    let color = kb_paint_color(d)
+    let now = "[${num(d, "per_key_rgb.$slot.0")},${num(d, "per_key_rgb.$slot.1")},${num(d, "per_key_rgb.$slot.2")}]"
+    let off = now == color || (!flag(d, "supports_rgb_color") && now != "[0,0,0]")
+    [command(d.id, "KbSetPerKeyRgb", "{\"colors\":[[$slot,${if off { "[0,0,0]" } else { color }}]]}")]
+}
+
+// ---- advanced keys
+
+struct Dks { travel: u64, keys: Vec<str>, triggers: Vec<u64> }
+struct TapHold { hold: str, tap: str, ms: u64 }
+
+fn kb_sub(d: Device, layer: u64, slot: u64) -> str {
+    let entry = txt(d, "sub_keymaps.$layer.$slot")
+    if entry.is_empty() { NO_KEY_ENTRY } else { entry }
+}
+
+// The key's own output. A Mod-Tap key keeps its modifier in layer 0, so its tap key counts.
+fn kb_source(d: Device, slot: u64) -> str {
+    let entry = if num(d, "keys.$slot.mode") == 3 { kb_sub(d, 1, slot) } else { txt(d, "keymap.$slot") }
+    if entry.is_empty() || entry == NO_KEY_ENTRY { default_entry(d, slot) } else { entry }
+}
+
+fn kb_dks_of(d: Device, slot: u64) -> Dks {
+    let c = kb_magnet(d, slot)
+    if c.mode != 2 {
+        let travel = std.num.clamp(300, kb_travel_min(d), kb_travel_max(d))
+        return Dks { travel, keys: [kb_source(d, slot), NO_KEY_ENTRY, NO_KEY_ENTRY, NO_KEY_ENTRY], triggers: [1, 0, 0, 0] }
+    }
+    Dks {
+        travel: std.num.clamp(c.dks_travel_um10, kb_travel_min(d), kb_travel_max(d))
+        keys: [kb_sub(d, 0, slot), kb_sub(d, 1, slot), kb_sub(d, 2, slot), kb_sub(d, 3, slot)]
+        triggers: c.dks_triggers.clone()
+    }
+}
+
+fn kb_dks_command(d: Device, slot: u64, c: Dks) -> str {
+    command(d.id, "KbSetDks", "{\"matrix_index\":$slot,\"config\":{\"dynamic_travel_um10\":${c.travel},\"keys\":[${std.text.join(c.keys, ",")}],\"triggers\":${std.json.encode(c.triggers)}}}")
+}
+
+fn kb_tap_of(d: Device, slot: u64) -> TapHold {
+    if num(d, "keys.$slot.mode") != 3 { return TapHold { hold: "[0,0,225,0]", tap: kb_source(d, slot), ms: 180 } }
+    TapHold { hold: kb_sub(d, 0, slot), tap: kb_sub(d, 1, slot), ms: std.num.clamp(num(d, "keys.$slot.mt_time_ms"), 50, 1000) }
+}
+
+fn kb_tap_command(d: Device, slot: u64, c: TapHold) -> str {
+    command(d.id, "KbSetModTap", "{\"matrix_index\":$slot,\"config\":{\"hold_key\":${c.hold},\"tap_key\":${c.tap},\"hold_ms\":${c.ms}}}")
+}
+
+fn kb_toggle_entry(d: Device, slot: u64) -> str {
+    let entry = kb_sub(d, 0, slot)
+    if entry == NO_KEY_ENTRY { default_entry(d, slot) } else { entry }
+}
+
+fn kb_toggle_command(d: Device, slot: u64, hold: bool, entry: str) -> str {
+    command(d.id, "KbSetToggleKey", "{\"matrix_index\":$slot,\"hold_mode\":$hold,\"entry\":$entry}")
+}
+
+fn kb_advance(d: Device, slot: u64, kind: u64) -> str {
+    match kind {
+        1 => kb_dks_command(d, slot, kb_dks_of(d, slot))
+        2 => kb_tap_command(d, slot, kb_tap_of(d, slot))
+        _ => kb_toggle_command(d, slot, true, kb_source(d, slot))
+    }
+}
+
+fn kb_choose(d: Device, p: Picker, entry: str) -> str {
+    if p.target < 4 {
+        let dks = kb_dks_of(d, p.slot)
+        dks.keys[p.target] = entry.clone()
+        dks.triggers[p.target] = if entry == NO_KEY_ENTRY { 0 } else { kb_trigger(p.target) }
+        return kb_dks_command(d, p.slot, dks)
+    }
+    if p.target == 6 { return kb_toggle_command(d, p.slot, num(d, "keys.${p.slot}.mode") != 5, entry) }
+    let tap = kb_tap_of(d, p.slot)
+    if p.target == 4 { tap.tap = entry.clone() } else { tap.hold = entry.clone() }
+    kb_tap_command(d, p.slot, tap)
+}
+
+// ---- the switch simulator
+
+fn lab_max(d: Device) -> f32 { std.f32.clamp(num(d, "max_travel_um10", 400).to_f32() / 100.0, 3.0, 4.5) }
+
+// The key the simulator shows: the first selected one, else W.
+fn lab_key(s: State, d: Device) -> KbMag { kb_magnet(d, if s.kb_sel.is_empty() { 14 } else { s.kb_sel[0] }) }
+
+fn um(n: u64) -> f32 { n.to_f32() / 100.0 }
+
+fn Lab.move_to(mut l: Lab, raw: f32, k: KbMag, most: f32, done: bool) {
+    let x = std.f32.round(std.f32.clamp(raw, 0.0, most) * 100.0) / 100.0
+    let act = std.f32.clamp(um(k.actuation_um10), 0.1, most)
+    let up = std.f32.max(um(k.rt_release_um10), 0.01)
+    let down = std.f32.max(um(k.rt_press_um10), 0.01)
+    let t = if x <= um(k.top_deadzone_um10) { 0.0 } else if x >= most - um(k.bottom_deadzone_um10) { most } else { x }
+    if !k.rapid_trigger {
+        l.active = t >= act
+        l.triggered = l.active
+        l.extreme = t
+    } else if t <= 0.0001 {
+        l.active = false
+        l.triggered = false
+        l.extreme = 0.0
+    } else if !l.triggered {
+        if t >= act {
+            l.active = true
+            l.triggered = true
+            l.extreme = t
+        }
+    } else if l.active {
+        l.extreme = std.f32.max(l.extreme, t)
+        if l.extreme - t >= up - 0.0001 {
+            l.active = false
+            l.extreme = t
+        }
+    } else {
+        l.extreme = std.f32.min(l.extreme, t)
+        if t - l.extreme >= down - 0.0001 {
+            l.active = true
+            l.extreme = t
+        }
+    }
+    l.prev = l.depth
+    l.depth = x
+    l.done = done
+}
+
+fn lab_reset(mut s: State) { s.lab = Lab { live: s.lab.live } }
+
+// The scripted press: down, hold, up; with Rapid Trigger also a short lift in between.
+fn lab_script(k: KbMag, most: f32, ms: f32) -> Option<f32> {
+    let rest = std.f32.max(std.f32.min(most - std.f32.max(um(k.rt_release_um10), 0.05) - 0.08, most - um(k.bottom_deadzone_um10) - 0.05), 0.0)
+    let at: Vec<f32> = if k.rapid_trigger { [0.0, 850.0, 1250.0, 1720.0, 2300.0, 2750.0, 3100.0, 3900.0] } else { [0.0, 1100.0, 1750.0, 2850.0] }
+    let to: Vec<f32> = if k.rapid_trigger { [0.0, most, most, rest, rest, most, most, 0.0] } else { [0.0, most, most, 0.0] }
+    for i in 1..at.len() {
+        if at[i] > ms { return .Some(to[i - 1] + (to[i] - to[i - 1]) * (ms - at[i - 1]) / (at[i] - at[i - 1])) }
+    }
+    .None
+}
+
+// Advances the scripted press and follows the hardware sensor. Returns whether something moved.
+fn lab_turn(mut s: State) -> bool {
+    if s.lab.sim_at == 0 && !s.lab.live { return false }
+    let .Some(d) = selected_device(s) else { return false }
+    let k = lab_key(s, d)
+    let most = lab_max(d)
+    if s.lab.sim_at > 0 {
+        let at = lab_script(k, most, (s.now_ms - s.lab.sim_at).to_f32())
+        s.lab.move_to(at ?? 0.0, k, most, at is .None)
+        if at is .None { s.lab.sim_at = 0 }
+        return true
+    }
+    if s.demo || !flag(d, "sensor_attached") { return false }
+    let depth = um(num(d, "travel_um10"))
+    if std.f32.abs(depth - s.lab.depth) < 0.004 { return false }
+    s.lab.move_to(depth, k, most, false)
+    true
+}
+
+fn lab_live(mut s: State, d: Device) {
+    if s.lab.live {
+        stop_live(mut s)
+        return
+    }
+    lab_reset(mut s)
+    s.lab.live = true
+    if !s.demo { enqueue(mut s, d.id, "KbSetMagnetismReport", "{\"enabled\":true}") }
+}
+
+fn lab_press(mut s: State, d: Device, hid: u64) {
+    if hid == 0x29 {
+        stop_live(mut s)
+        return
+    }
+    let slots = kb_slots_of(d, [hid])
+    if slots.is_empty() || s.lab.hid == hid { return }
+    s.kb_sel = [slots[0]]
+    s.lab.hid = hid
+    // Without a travel sensor a key is either up or fully down.
+    if s.demo || !flag(d, "sensor_attached") {
+        s.lab.sim_at = 0
+        s.lab.move_to(lab_max(d), lab_key(s, d), lab_max(d), false)
+    }
+}
+
+// ---- dispatch
+
+fn kb_click(mut s: State, slot: u64, add: bool, pair: bool) {
+    let had = s.kb_sel.contains(slot)
+    if add && had {
+        let rest: Vec<u64> = []
+        for other in s.kb_sel { if other != slot { rest.push(other) } }
+        s.kb_sel = move rest
+    } else if add || (pair && s.kb_sel.len() == 1 && !had) {
+        s.kb_sel.push(slot)
+    } else if had && s.kb_sel.len() == 1 {
+        s.kb_sel = []
+    } else {
+        s.kb_sel = [slot]
+    }
+}
+
+fn kb_apply(mut s: State, move edit: KbEdit) {
+    let .Some(d) = selected_device(s) else { return }
+    let some = !s.kb_sel.is_empty()
+    let out: Vec<str> = []
+    match move edit {
+        .Key { slot, add } => {
+            kb_click(mut s, slot, add, kb_tab(s, d) == 3)
+            s.picks.insert("kb.change", 0)
+            s.picks.insert("record", 0)
+            lab_reset(mut s)
+        }
+        .Select { slots } => {
+            s.picks.insert("record", 0)
+            s.kb_sel = move slots
+            lab_reset(mut s)
+        }
+        .Param { which, value, drag } => {
+            s.picks.insert("kb.drag", if drag { which.index() + 1 } else { 0 })
+            if which.index() < 6 { s.picks.insert("kb.quick", 0) }
+            out = kb_param(s, d, which, value)
+        }
+        .Rapid => if some {
+            s.picks.insert("kb.quick", 0)
+            out = kb_rapid(s, d)
+            lab_reset(mut s)
+        }
+        .LinkRapid => {
+            let link = pick(s, "kb.unlinked") == 1
+            s.picks.insert("kb.unlinked", if link { 0 } else { 1 })
+            if link && some { out = kb_param(s, d, .RtPress, kb_magnet(d, s.kb_sel[0]).rt_press_um10) }
+        }
+        .SplitRelease => if some { out = kb_split_release(s, d) }
+        .Quick { index } => {
+            s.picks.insert("kb.quick", index + 1)
+            out = kb_quick(d, index)
+            lab_reset(mut s)
+        }
+        .Preset { index } => {
+            s.picks.insert("kb.quick", 0)
+            out.push(command(d.id, "KbSetMagPreset", "{\"preset\":$index}"))
+        }
+        .Bind { entry } => {
+            s.picks.insert("record", 0)
+            for slot in s.kb_sel { out.push(kb_bind(d, slot, kb_fn_layer(s, d), entry)) }
+        }
+        .HoldWith { bit } => if some {
+            let layer = kb_fn_layer(s, d)
+            let on = entry_bytes(kb_bound(d, s.kb_sel[0], layer))[1] & bit == 0
+            for slot in s.kb_sel {
+                let e = entry_bytes(kb_bound(d, slot, layer))
+                if e[0] != 0 || e[2] == 0 || (e[1] & bit != 0) == on { continue }
+                out.push(kb_bind(d, slot, layer, "[0,${e[1] ^ bit},${e[2]},${e[3]}]"))
+            }
+        }
+        .Light => {
+            let rgb = kb_rgb_of(d, "rgb")
+            if rgb.mode != 0 && rgb.brightness != 0 {
+                s.picks.insert("kb.glow", rgb.mode)
+                rgb.mode = 0
+            } else {
+                if rgb.mode == 0 { rgb.mode = pick(s, "kb.glow", num(d, "static_rgb_mode", 1)) }
+                if rgb.brightness == 0 { rgb.brightness = kb_wake(d) }
+            }
+            out.push(kb_rgb_command(d, "rgb", rgb))
+        }
+        .Restore { slots, all } => {
+            let layer = kb_fn_layer(s, d)
+            for slot in slots { out.push(kb_bind(d, slot, layer, kb_factory(d, slot, layer))) }
+        }
+        .PaintKey { slot } => {
+            s.pulse_slot = slot
+            s.pulse_at = s.now_ms
+            out = kb_paint_key(d, slot)
+        }
+        .PaintAll { which } => out = kb_paint_all(d, which)
+        .Socd { a, b, on } => {
+            s.picks.insert("kb.change", 0)
+            out.push(command(d.id, "KbSetSocdPair", "{\"key_a\":$a,\"key_b\":$b,\"enabled\":$on}"))
+        }
+        .NeedPair => show_toast(mut s, tr(s, "Bấm thêm một phím thứ hai trên sơ đồ để ghép cặp SOCD", "Click a second key on the board to pair SOCD"))
+        .Advanced { kind } => if some {
+            s.picks.insert("kb.change", 0)
+            out.push(kb_advance(d, s.kb_sel[0], kind))
+        }
+        .Toggle { hold } => if some { out.push(kb_toggle_command(d, s.kb_sel[0], hold, kb_toggle_entry(d, s.kb_sel[0]))) }
+        .ClearAdvanced => if some {
+            s.picks.insert("kb.change", 0)
+            out.push(command(d.id, "KbClearAdvancedKey", "{\"matrix_index\":${s.kb_sel[0]}}"))
+        }
+        .Pick { picker } => s.picker = move picker
+        .PickListen => if std.mem.replace(mut s.picker, .None) is .Some(p) {
+            p.listen = !p.listen
+            s.picker = .Some(move p)
+        }
+        .Choose { entry } => if std.mem.replace(mut s.picker, .None) is .Some(p) { out.push(kb_choose(d, p, entry)) }
+        .Live => lab_live(mut s, d)
+        .LiveKey { hid } => if s.lab.live { lab_press(mut s, d, hid) }
+        .LiveUp => if s.lab.hid != 0 {
+            s.lab.hid = 0
+            if s.demo || !flag(d, "sensor_attached") { s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true) }
+        }
+        .LabDown { y } => if is_wired(d) {
+            s.lab.sim_at = 0
+            s.lab.held = true
+            s.lab.from_y = y
+            s.lab.from_depth = s.lab.depth
+        }
+        .LabMove { y, h } => if s.lab.held {
+            s.lab.move_to(s.lab.from_depth + (y - s.lab.from_y) * lab_max(d) * 1.3 / std.f32.max(h, 40.0), lab_key(s, d), lab_max(d), false)
+        }
+        .LabUp { y } => if s.lab.held {
+            s.lab.held = false
+            if std.f32.abs(y - s.lab.from_y) < 3.0 {
+                lab_reset(mut s)
+                s.lab.sim_at = std.num.max(s.now_ms, 1)
+            } else {
+                s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true)
+            }
+        }
+    }
+    for raw in out { s.queue.push(raw.clone()) }
+}

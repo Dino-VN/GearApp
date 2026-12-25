@@ -1,0 +1,309 @@
+// Center stage: the drawn keyboard, quick selection and the switch simulator below it.
+namespace gearapp
+
+fn keyboard_stage(s: State, d: Device, mut v: ui.View<Msg>, stage_w: f32) {
+    let p = pal(s)
+    if d.rows.is_empty() {
+        // A receiver whose keyboard has not said yet which one it is.
+        v.col("keyboard", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            say(mut v, "asleep", tr(s, "Bàn phím đang ngủ. Nhấn một phím để GearApp nhận ra mẫu.", "The keyboard is asleep. Press a key so GearApp can identify it."), 13.0, F_SEMI, p.sub)
+        }
+        return
+    }
+    let wide = is_wide(mut v)
+    let tool = active_tool(s, d)
+    let lab = has_lab(d, tool)
+    // From tool to tool the board glides and grows, and the rows around it open and close.
+    let lab_t = v.spring("lab-open", if lab { 1.0 } else { 0.0 }, crit(300.0))
+    let quick_t = v.spring("quick-open", if tool == .Hall || tool == .Keymap { 1.0 } else { 0.0 }, crit(300.0))
+    let room = stage_w - if wide { 96.0f32 } else { 38.0f32 }
+    let most_w = std.f32.min(room, if wide { 960.0 } else { 640.0 })
+    let plain_h = if wide { 470.0f32 } else { 345.0f32 }
+    let lab_h = std.f32.clamp(v.height() - if wide { 590.0f32 } else { 493.0f32 }, 144.0, 350.0)
+    // Short windows close the gaps and flatten the keys a little, so nothing slides under the heading or the dock.
+    let tight = v.height() < if wide { 850.0 } else { 745.0 }
+    let size = board_size(d, most_w, plain_h + (lab_h - plain_h) * lab_t)
+    let gap: f32 = if wide { 17.0 } else { 16.0 }
+    let edge: f32 = if wide { 14.0 } else { 8.0 }
+    if tight {
+        if d.rows.len() >= 6 { size.key_h -= 2.5 * lab_t }
+        gap += (9.0 - gap) * lab_t
+        edge += (5.0 - edge) * lab_t
+    }
+    v.col("keyboard", ui.Box { align: .Center, justify: .Center, pad: ui.Insets.xy(if wide { 48.0 } else { 19.0 }, edge) }) { mut v =>
+        if lab_t > 0.01 {
+            let head = v.style(ui.Style { opacity: lab_t, clip_children: true })
+            v.col("hint-at", ui.Box { style: head, w: px(most_w), h: px((line_h(12.0) + gap) * lab_t) }) { mut v =>
+                v.row("hint", ui.Box { w: px(most_w), align: .Center }) { mut v =>
+                    say_fill(mut v, "l", tr(s, "Chọn phím cần chỉnh", "Select keys to edit"), 12.0, F_SEMI, p.ink)
+                    say(mut v, "r", tr(s, "Giữ Shift hoặc Ctrl để chọn nhiều phím", "Shift or Ctrl for multiple keys"), 12.0, F_REG, p.sub)
+                }
+            }
+        }
+        kb_board(s, d, tool, size, p, mut v)
+        if quick_t > 0.01 {
+            let row = v.style(ui.Style { opacity: quick_t, clip_children: true })
+            v.col("quick-at", ui.Box { style: row, w: px(most_w), h: px((29.0 + gap) * quick_t), align: .Center, pad: ui.Insets { left: 0.0, top: gap * quick_t, right: 0.0, bottom: 0.0 } }) { mut v => quick_select(s, d, p, mut v) }
+        }
+        if tool == .Light && kb_custom_on(d) {
+            let come = v.style(arrive(0.0, ui.Style {}))
+            v.col("paint-at", ui.Box { style: come, w: .Hug, pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 } }) { mut v =>
+                say(mut v, "paint", tr(s, "Bấm từng phím trên sơ đồ để bật / tô hoặc tắt đèn phím đó.", "Click individual keys on the board to paint or turn them off."), 11.5, F_REG, p.sub)
+            }
+        }
+        if lab_t > 0.01 {
+            let area = v.style(ui.Style { opacity: lab_t, clip_children: lab_t < 0.99 })
+            let h: ui.Sizing = if lab_t < 0.99 { px((s.lab_h + gap) * lab_t) } else { .Hug }
+            v.col("lab-at", ui.Box { style: area, w: px(room), h, align: .Center, pad: ui.Insets { left: 0.0, top: gap * lab_t, right: 0.0, bottom: 0.0 } }) { mut v =>
+                switch_lab(s, d, room, wide && room >= 620.0, p, mut v)
+            }
+        }
+    }
+}
+
+fn has_lab(d: Device, tool: Tool) -> bool { (tool == .Hall || tool == .Advanced) && flag(d, "has_hall_effect") }
+
+struct BoardSize { unit: f32, gap: f32, pad: f32, fn_gap: f32, key_h: f32, w: f32, units: f32 }
+
+// Fits the board into `max_w` x `max_h`; the widest row spans it exactly.
+fn board_size(d: Device, max_w: f32, max_h: f32) -> BoardSize {
+    let wide_u: u64 = 0
+    let wide_g: u64 = 0
+    for row in d.rows {
+        let u: u64 = 0
+        let g: u64 = 0
+        for cap in row {
+            u += cap.width
+            g += cap.gap
+        }
+        if u + g > wide_u + wide_g {
+            wide_u = u
+            wide_g = g
+        }
+    }
+    let u = wide_u.to_f32() / 100.0
+    let g = wide_g.to_f32() / 100.0
+    let rows = std.num.max(d.rows.len(), 1).to_f32()
+    let large = u + g > 17.5
+    let roomy = max_w > 640.0
+    let pad: f32 = if large { if roomy { 11.0 } else { 7.0 } } else if roomy { 14.0 } else { 8.0 }
+    let gap: f32 = if large { if roomy { 3.2 } else { 2.0 } } else if roomy { 4.0 } else { 2.4 }
+    let fn_gap: f32 = if d.rows.len() >= 6 && txt(d, "layout") != "75% Compact (84)" { 6.0 } else { 0.0 }
+    let inner_w = std.f32.max(max_w - pad * 2.0, 200.0)
+    let inner_h = std.f32.max(max_h - pad * 2.0 - fn_gap, 120.0)
+    let by_h = std.f32.max((inner_h - (rows - 1.0) * gap) / (rows * 0.94), 12.0)
+    let target = std.f32.max(std.f32.min(inner_w, u * (by_h + gap) - gap + g * by_h), 200.0)
+    let unit = std.f32.max((target + gap - u * gap) / std.f32.max(u + g, 1.0), 6.0)
+    BoardSize { unit, gap, pad, fn_gap, key_h: unit * 0.94, w: u * (unit + gap) - gap + g * unit + pad * 2.0, units: std.f32.max(u + g, 1.0) }
+}
+
+fn has_knob(d: Device) -> bool {
+    let layout = txt(d, "layout")
+    layout == "75% Hall Effect" || (layout.contains("Knob") && !layout.contains("TKL"))
+}
+
+fn is_modifier(code: u64) -> bool { !((code >= 4 && code <= 39) || (code >= 45 && code <= 56) || (code >= 89 && code <= 99) || code == 44) }
+
+fn lighten(c: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(c, ink(0xffffff), t) }
+
+fn pulse_of(s: State) -> f32 {
+    if s.pulse_slot == 255 { return 0.0 }
+    std.f32.clamp(1.0 - (s.now_ms - s.pulse_at).to_f32() / 750.0, 0.0, 1.0)
+}
+
+// Whether the shown board changes without input.
+fn board_moves(s: State) -> bool {
+    if s.hidden { return false }
+    for d in s.snapshot.devices {
+        if d.id == s.selected { return d.kind != "mouse" && (pulse_of(s) > 0.0 || (active_tool(s, d) == .Light && lamp_moves(d))) }
+    }
+    false
+}
+
+struct KeyLook { face: ui.Color, edge: ui.Color, text: ui.Color, caption: str = "", dot: Option<ui.Color> = .None, down: bool = false }
+
+fn key_light(s: State, d: Device, lamp: Lamp, cap: Cap, x: f32, y: f32, p: Palette) -> KeyLook {
+    let base = if p.dark > 0.5 { ink(0x1e2a27) } else { ink(0x313f3c) }
+    let edge = if p.dark > 0.5 { ink(0x2f433d) } else { ink(0x455652) }
+    let pulse = if s.pulse_slot == cap.slot { pulse_of(s) } else { 0.0f32 }
+    if lamp_key(d, lamp, x, y, cap.slot) is .Some(led) {
+        let k = std.f32.clamp(led.1 + pulse * 0.5, 0.0, 1.0)
+        return KeyLook { face: ui.Color.mix_srgb(base, ink(led.0), 0.22 + 0.42 * k), edge: ui.Color.mix_srgb(edge, ink(led.0), 0.45 + 0.5 * k), text: ui.Color.mix_srgb(ink(0xdbe5e1), ink(0xffffff), k) }
+    }
+    if pulse > 0.01 { return KeyLook { face: ui.Color.mix_srgb(base, p.accent, 0.45 * pulse), edge: ui.Color.mix_srgb(edge, p.accent, 0.8 * pulse), text: ink(0xffffff) } }
+    let dim = if p.dark > 0.5 { ink(0x182320) } else { ink(0x293633) }
+    KeyLook { face: if is_modifier(cap.code) { dim } else { base }, edge, text: ink(0x8ea19b) }
+}
+
+fn key_plain(s: State, d: Device, tool: Tool, m: BoardSize, slot: u64, p: Palette) -> KeyLook {
+    let look = KeyLook { face: p.key_face, edge: p.key_skirt, text: p.key_text }
+    if tool == .Hall {
+        let n = num(d, "keys.$slot.actuation_um10") + 5
+        if m.key_h >= 23.0 && m.unit >= 24.0 { look.caption = "${n / 100}.${n / 10 % 10}" }
+        if num(d, "keys.$slot.mode") == 7 { look.dot = .Some(p.charge) } else if flag(d, "keys.$slot.rapid_trigger") { look.dot = .Some(p.accent) }
+        if !kb_badge(d, slot).is_empty() { look.dot = .Some(p.accent) }
+    } else if tool == .Advanced {
+        let badge = kb_badge(d, slot)
+        // The full words don't fit on a small key.
+        let short = m.unit < 38.0 && !is_english(s)
+        look.caption = if short && badge == "Tùy chỉnh" { "Riêng" } else if short && badge == "Gán phím" { "Gán" } else { label_for(s, badge) }
+        if !look.caption.is_empty() { look.dot = .Some(p.accent) }
+    } else if tool == .Keymap {
+        let layer = kb_fn_layer(s, d)
+        let entry = kb_bound(d, slot, layer)
+        if entry != kb_factory(d, slot, layer) {
+            look.caption = kb_label(entry, tr(s, "Tắt", "Off"))
+            let tint = if layer && is_builtin_fn(entry) { p.charge } else if entry == NO_KEY_ENTRY { p.danger } else { p.accent }
+            look.dot = .Some(tint)
+            if layer {
+                look.face = ui.Color.mix_srgb(p.key_face, tint, if p.dark > 0.5 { 0.22 } else { 0.13 })
+                look.edge = ui.Color.mix_srgb(p.key_skirt, tint, 0.34)
+            }
+        }
+    }
+    look
+}
+
+// `look` on its way to a selected key: `t` from 0 to 1.
+fn key_chosen(look: KeyLook, t: f32, p: Palette) -> KeyLook {
+    let white = ink(0xffffff)
+    KeyLook { face: mix(look.face, p.key_sel_bg, t), edge: mix(look.edge, p.key_sel_skirt, t), text: mix(look.text, white, t), caption: look.caption.clone()
+        dot: .Some(if look.dot is .Some(c) { mix(c, white, t) } else { ui.Color { a: t, ..white } }), down: look.down }
+}
+
+fn kb_board(s: State, d: Device, tool: Tool, m: BoardSize, p: Palette, mut v: ui.View<Msg>) {
+    let light = tool == .Light
+    let radius = m.w * 0.016
+    let lamp = if light { lamp_of(d, s.now_ms) } else { Lamp {} }
+    let base = v.style(subtle(p, ui.Style { radius, bg: .Some(p.board_shadow) }))
+    let deck = v.style(ui.Style { radius, bg: .Some(p.board_case), gradient: .Some(ui.Gradient { from: ink(0x687773), to: p.board_case, vertical: true }) })
+    let rows = d.rows.len()
+    v.col("board", ui.Box { style: base, w: px(m.w), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 } }) { mut v =>
+        v.col("deck", ui.Box { style: deck, w: px(m.w), gap: m.gap, pad: ui.Insets.all(m.pad) }) { mut v =>
+            for r in 0..rows {
+                let x: f32 = 0.0
+                let below = if r == 0 { m.fn_gap } else { 0.0f32 }
+                v.row_ix(r, ui.Box { h: px(m.key_h + below), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: below } }) { mut v =>
+                    let col: u64 = 0
+                    for cap in d.rows[r] {
+                        let u = cap.width.to_f32() / 100.0
+                        let lead = cap.gap.to_f32() / 100.0
+                        x += lead
+                        let space = lead * m.unit + if col > 0 { m.gap } else { 0.0f32 }
+                        if space > 0.0 { v.spacer("s$col", px(space), px(1.0)) }
+                        let kw = u * m.unit + std.f32.max(u - 1.0, 0.0) * m.gap
+                        let look = if light { key_light(s, d, lamp, cap, (x + u * 0.5) / m.units, (r.to_f32() + 0.5) / rows.to_f32(), p) } else if s.intro.on() || s.welcome > 0 { desk_key(s, cap.code, p) } else { key_plain(s, d, tool, m, cap.slot, p) }
+                        x += u
+                        board_key(s, d, cap, tool, kw, m, look, p, mut v)
+                        col += 1
+                    }
+                    if r == 0 && has_knob(d) {
+                        v.spacer("fill", .Fill, px(1.0))
+                        board_knob(s, d, tool, m.key_h, p, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn board_key(s: State, d: Device, cap: Cap, tool: Tool, kw: f32, m: BoardSize, look: KeyLook, p: Palette, mut v: ui.View<Msg>) {
+    let slot = cap.slot
+    let light = tool == .Light
+    let selected = !light && s.kb_sel.contains(slot)
+    let t = if light { 0.0f32 } else { lit(mut v, "on$slot", selected) }
+    let look = if t > 0.002 { key_chosen(look, t, p) } else { look.clone() }
+    let radius = std.f32.clamp(m.unit * 0.13, 3.0, 7.0)
+    let skirt = if light { 0.0f32 } else { std.f32.clamp(m.key_h * 0.1, 2.0, 4.0) }
+    let cap_st = v.style(if light {
+        ui.Style { radius, bg: .Some(look.face), border_w: 1.0, border: .Some(look.edge), hover_border: .Some(p.ink), transition: .Snap }
+    } else {
+        ui.Style { radius, bg: .Some(look.edge), hover_opacity: .Some(0.9), pressed_opacity: .Some(0.75), transition: .Snap }
+    })
+    let size = std.f32.clamp(m.unit * 0.32, 8.5, 15.0)
+    let sub = std.f32.clamp(m.unit * 0.24, 7.0, 10.5)
+    let drop = if look.down { skirt * 0.75 } else { skirt * 0.3 * t }
+    v.stack("k$slot", ui.Box { style: cap_st, w: px(kw), h: px(m.key_h) }) { mut v =>
+        if !light {
+            let top = v.style(ui.Style { radius, bg: .Some(look.face), gradient: .Some(ui.Gradient { from: lighten(look.face, 0.05), to: ui.Color.mix_srgb(look.face, look.edge, 0.35), vertical: true }) })
+            v.col("face", pos(0.0, drop)) { mut v => v.rect("f", ui.Box { style: top, w: px(kw), h: px(m.key_h - skirt) }) }
+        }
+        v.col("t", ui.Box { w: px(kw), h: px(m.key_h - skirt), align: .Center, justify: .Center, pad: ui.Insets { left: 1.0, top: drop, right: 1.0, bottom: 0.0 } }) { mut v =>
+            let name = match cap.legend { "Bksp" => "⌫", _ => cap.legend.clone() }
+            let st = v.style(ui.Style { font: font(size, if selected { F_BOLD } else { F_MED }), color: .Some(look.text), text_align: .Some(.Center) })
+            if cap.legend == "Space" {
+                // Drawn, because the system fonts show the space sign as dots.
+                v.canvas_static("l", ui.Size { w: 14.0, h: size + 2.0 }) { mut c =>
+                    let line = ui.canvas.StrokeStyle { width: 1.4, ink: look.text }
+                    let y = size * 0.75
+                    c.line(point(1.5, y - 4.0), point(1.5, y), line)
+                    c.line(point(0.8, y), point(13.2, y), line)
+                    c.line(point(12.5, y - 4.0), point(12.5, y), line)
+                }
+            } else {
+                v.text_box("l", name, .Fill, px(size + 2.0), st)
+            }
+            if !look.caption.is_empty() {
+                let st = v.style(ui.Style { font: font(sub, F_MED), color: .Some(blend(look.face, look.text, 0.84)), text_align: .Some(.Center) })
+                v.text_box("c", look.caption, .Fill, px(sub + 1.0), st)
+            }
+        }
+        if look.dot is .Some(c) {
+            let st = v.style(ui.Style { corners: .Circle, bg: .Some(c) })
+            v.col("dot", pos(kw - 7.5, 3.0)) { mut v => v.rect("r", ui.Box { style: st, w: px(4.5), h: px(4.5) }) }
+        }
+    }
+    if light {
+        v.on_click(kb_send(.PaintKey { slot }))
+        return
+    }
+    if s.welcome == 0 && !s.intro.on() { key_click(mut v, slot) }
+}
+
+fn key_click(mut v: ui.View<Msg>, slot: u64) {
+    v.on_click(kb_send(.Key { slot, add: false }))
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Left, .. } && (e.mods.shift || e.mods.ctrl || e.mods.cmd) { return .Send(kb_send(.Key { slot, add: true })) }
+        .Pass
+    }
+}
+
+fn board_knob(s: State, d: Device, tool: Tool, size: f32, p: Palette, mut v: ui.View<Msg>) {
+    let live = tool == .Keymap && txt(d, "proto") == "AulaF75"
+    let selected = live && s.kb_sel.contains(84)
+    let layer = kb_fn_layer(s, d)
+    let changed = live && kb_bound(d, 84, layer) != kb_factory(d, 84, layer)
+    let st = v.style(ui.Style {
+        corners: .Circle, border_w: 2.0, bg: .Some(if selected { p.key_sel_bg } else { ink(0xdee3e1) })
+        border: .Some(if selected || changed { p.accent } else { ink(0x8a9994) }), hover_border: if live { .Some(p.accent) } else { .None }, transition: .Snap
+    })
+    v.stack("knob", ui.Box { style: st, w: px(size), h: px(size) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(size / 2.0 - 1.0, 3.0, 2.0, size * 0.25), fill: if selected { ink(0xffffff) } else { ink(0x475b54) } })
+    }
+    if live { key_click(mut v, 84) }
+}
+
+fn same_keys(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() || a.is_empty() { return false }
+    for x in a {
+        let found = false
+        for y in b { if x == y { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+fn quick_select(s: State, d: Device, p: Palette, mut v: ui.View<Msg>) {
+    v.row("quick", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        let sets: Vec<(str, Vec<u64>)> = [
+            (tr(s, "Tất cả", "All"), kb_slots(d)), ("WASD", kb_slots_of(d, [26, 4, 22, 7])), ("1–5", kb_slots_of(d, [30, 31, 32, 33, 34]))
+            (tr(s, "Mũi tên", "Arrows"), kb_slots_of(d, [82, 80, 81, 79]))
+        ]
+        for i in 0..sets.len() {
+            let (name, slots) = sets[i]
+            if i == 3 && slots.is_empty() { continue }
+            soft_chip(mut v, "q$i", name, same_keys(s.kb_sel, slots), .Hug, p, kb_send(.Select { slots: slots.clone() }))
+        }
+        soft_chip(mut v, "clear", tr(s, "Bỏ chọn", "Clear"), false, .Hug, p, kb_send(.Select { slots: [] }))
+    }
+}

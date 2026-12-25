@@ -1,0 +1,262 @@
+/// The AULA S75 Pro on its cable and on the 2.4 GHz receiver. Port of src/providers/aula/s75pro.rs.
+/// The firmware takes settings but does not report them (only the key colours, on the cable), so
+/// everything else starts from the factory values.
+namespace gearapp
+
+fn s75_receiver(vid: u64, pid: u64, page: u64, usage: u64) -> bool { vid == 0x5ac && pid == 0x24f && page == 0xff60 && usage == 0x61 }
+
+/// The other keyboards with this cable ID speak another protocol.
+fn s75_product(product: str, dongle: bool) -> bool {
+    let name = product.lower()
+    if dongle { !name.contains("apple") } else { !name.contains("f108") && !name.contains("l99") }
+}
+
+// ---- the cable
+
+fn s75_feature(h: u64, data: [u8]) -> bool needs { KbPort } {
+    let b = Vec.filled<u8>(65, 0)
+    for i in 0..std.num.min(data.len(), 64) { b[i + 1] = data[i] }
+    KbPort.feature(h, b) > 0
+}
+
+fn s75_answer(h: u64) -> Vec<u8> needs { KbPort } {
+    let b = Vec.filled<u8>(65, 0)
+    let count = KbPort.get_feature(h, mut b)
+    if count <= 0 { [] } else if count > 64 { b.slice(1, 65) } else { b.slice(0, 64) }
+}
+
+/// One command of a session. 0xF0 has no answer, and the one to 0x02 does not matter.
+fn s75_command(h: u64, op: u8, count: u8, flag: u8) -> bool needs { KbPort } {
+    let packet: Vec<u8> = [4, op, flag, 0, 0, 0, 0, 0, count]
+    for _ in 0..2u64 {
+        KbPort.wait(35)
+        if !s75_feature(h, packet) { return false }
+        if op == 0xf0 { return true }
+        KbPort.wait(35)
+        let r = s75_answer(h)
+        if r.is_empty() { return false }
+        // Busy: once more.
+        if r[1] == op && r[3] == 255 { continue }
+        return op == 2 || r[3] == 1
+    }
+    op == 2
+}
+
+fn s75_session(h: u64, op: u8, flag: u8, data: [u8], apply: bool) -> bool needs { KbPort } {
+    let count = data.len() / 64
+    if !s75_command(h, 0x18, 0, 0) || !s75_command(h, op, count.to_u8(), flag) { return false }
+    for i in 0..count {
+        KbPort.wait(35)
+        let sent = false
+        for _ in 0..3u64 { if !sent { sent = s75_feature(h, data[(i * 64)..(i * 64 + 64)]); if !sent { KbPort.wait(35) } } }
+        if !sent { let _ = s75_command(h, 2, 0, 0); return false }
+    }
+    s75_command(h, 2, 0, 0) && (!apply || s75_command(h, 0xf0, 0, 0))
+}
+
+// ---- the receiver
+
+fn s75_frame(cmd: u8, length: u8, index: u8, data: [u8]) -> Vec<u8> {
+    let f = Vec.filled<u8>(32, 0)
+    f[0] = cmd
+    f[1] = length
+    f[2] = index
+    for i in 0..std.num.min(data.len(), 28) { f[3 + i] = data[i] }
+    f[31] = sino_sum(f, 31)
+    move f
+}
+
+/// The answer to a frame, `[]` when none came in time.
+fn s75_exchange(h: u64, frame: [u8], ms: i32) -> Vec<u8> needs { KbPort } {
+    let b = Vec.filled<u8>(64, 0)
+    for _ in 0..64u64 { if KbPort.read(h, mut b, 0) <= 0 { break } }
+    let out: Vec<u8> = [0]
+    for x in frame { out.push(x) }
+    if KbPort.write(h, out) <= 0 {
+        KbPort.wait(10)
+        if KbPort.write(h, out) <= 0 { return [] }
+    }
+    let left = ms
+    for _ in 0..200u64 {
+        if left <= 0 { break }
+        let step = std.num.min(left, 50i32)
+        let count = KbPort.read(h, mut b, step)
+        if count < 0 { return [] }
+        if count == 0 { left -= step; continue }
+        if count < 32 { continue }
+        let at = if count > 32 && b[0] == 0 && b[1] == frame[0] { 1u64 } else { 0 }
+        if b[at] == frame[0] && b[at + 1] == frame[1] && b[at + 2] == frame[2] { return b.slice(at, at + 32) }
+    }
+    []
+}
+
+// ---- both
+
+/// The 64 bytes of a short table on the cable, the first 16 of them in a frame.
+fn s75_short(h: u64, dongle: bool, op: u8, cmd: u8, data: [u8], length: u8 = 16) -> bool needs { KbPort } {
+    let b = Vec.filled<u8>(if dongle { 16 } else { 64 }, 0)
+    for i in 0..data.len() { b[i] = data[i] }
+    b[b.len() - 2] = 0xaa
+    b[b.len() - 1] = 0x55
+    if dongle { return !s75_exchange(h, s75_frame(cmd, length, 0, b), 400).is_empty() }
+    s75_session(h, op, if op == 0x17 { 1 } else { 0 }, b, op != 0x17)
+}
+
+/// A table with four bytes per slot. The receiver often leaves its parts unanswered.
+fn s75_long(h: u64, dongle: bool, op: u8, cmd: u8, data: [u8]) -> bool needs { KbPort } {
+    let b = Vec.filled<u8>(576, 0)
+    for i in 0..data.len() { b[i] = data[i] }
+    b[574] = 0xaa
+    b[575] = 0x55
+    if !dongle { return s75_session(h, op, 0, b, true) }
+    for i in 0..21u64 {
+        let part = b[(i * 28)..std.num.min(i * 28 + 28, 576)]
+        let _ = s75_exchange(h, s75_frame(cmd, part.len().to_u8(), i.to_u8(), part), 300)
+        KbPort.wait(2)
+    }
+    true
+}
+
+fn s75_lighting(d: Device) -> Vec<u8> {
+    let own = num(d, "rgb.mode") == 128
+    if own { return [128, 0, 0, 0, 0, 0, 0, 0, 0, std.num.min(5u8, kb_byte(d, "rgb.brightness"))] }
+    [std.num.min(19u8, kb_byte(d, "rgb.mode")), kb_byte(d, "rgb.color.0"), kb_byte(d, "rgb.color.1"), kb_byte(d, "rgb.color.2"), 0, 0, 0, 0
+        if flag(d, "rgb.dazzle") { 1 } else { 0 }, std.num.min(5u8, kb_byte(d, "rgb.brightness")), std.num.min(5u8, kb_byte(d, "rgb.speed")), std.num.min(3u8, kb_byte(d, "rgb.option"))]
+}
+
+fn s75_settings(d: Device) -> Vec<u8> {
+    let secs = num(d, "sleep.rf24_idle_secs")
+    let sleep: u8 = if secs == 0 { 0 } else if secs <= 180 { 1 } else if secs <= 900 { 2 } else { 3 }
+    [0, 1, if flag(d, "win_key_lock") { 1 } else { 0 }, 0, 0, 0, sleep, 0, std.num.min(4u8, kb_byte(d, "aula_debounce_level")) + 1]
+}
+
+/// Off, on, and two effects the receiver knows.
+fn s75_side(d: Device) -> u8 { match num(d, "aula_side_bar_mode") { 0 => 0x24, 1 => 0x20, 2 => 0x21, _ => 0x22 } }
+
+/// Slots with a key that can be bound: all but Fn.
+fn s75_slots(d: Device, lights: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for row in d.rows { for cap in row { if cap.slot < 128 && (lights || cap.slot != 96) { out.push(cap.slot) } } }
+    move out
+}
+
+fn s75_encode_key(e: [u8]) -> Vec<u8> {
+    match e[0] {
+        0 if e[2] >= 224 && e[2] <= 231 => [2, e[1] | (1u8 << (e[2] - 224)), 0, 0]
+        0 if e[1] == 0 && e[2] == 0 => [5, 3, 0, 0]
+        0 => [2, e[1], e[2], 0]
+        1 => {
+            if e[2] == 245 { return [1, 3, if e[3] == 1 { 1 } else { 255 }, 0] }
+            let button = if e[1] != 0 { e[1] } else if e[2] >= 240 && e[2] <= 244 { e[2] - 239 } else { 0 }
+            match button { 1 | 2 | 3 | 4 | 5 => [1, 1, 1u8 << (button - 1), 0], 6 => [1, 1, 3, 0], 8 => [1, 3, 1, 0], 9 => [1, 3, 255, 0], _ => [0, 0, 0, 0] }
+        }
+        3 => [3, e[2], e[3], 0]
+        9 => [6, e[2], std.num.min(4u8, e[1]), std.num.max(1u8, e[3])]
+        _ => [0, 0, 0, 0]
+    }
+}
+
+/// A whole layer as the app knows it; four zeros leave a key as it is printed.
+fn s75_keys(d: Device, layer: bool) -> Vec<u8> {
+    let out = Vec.filled<u8>(576, 0)
+    for slot in s75_slots(d, false) {
+        let entry = kb_binding(d, slot, layer)
+        if entry.len() != 4 { continue }
+        let text = "[${entry[0]},${entry[1]},${entry[2]},${entry[3]}]"
+        if text == (if layer { "[0,0,0,0]" } else { default_entry(d, slot) }) { continue }
+        let wire = s75_encode_key(entry)
+        for i in 0..4u64 { out[slot * 4 + i] = wire[i] }
+    }
+    move out
+}
+
+fn s75_put_keys(h: u64, dongle: bool, d: Device, layer: bool) -> bool needs { KbPort } {
+    if layer { s75_long(h, dongle, 0x27, 0x12, s75_keys(d, true)) } else { s75_long(h, dongle, 0x11, 0x10, s75_keys(d, false)) }
+}
+
+fn s75_defaults(mut d: Device) {
+    for (key, value) in [("mode", 10u64), ("brightness", 5), ("speed", 3), ("dazzle", 1), ("option", 0), ("color.0", 0x38), ("color.1", 0x98), ("color.2", 0xff)] { d.n.insert("rgb.$key", value) }
+    for (key, value) in [("bt_idle_secs", 300u64), ("rf24_idle_secs", 300), ("bt_deep_secs", 0), ("rf24_deep_secs", 0)] { d.n.insert("sleep.$key", value) }
+    for (key, value) in [("aula_debounce_level", 1u64), ("aula_side_bar_mode", 1), ("win_key_lock", 0), ("mac_mode", 0), ("polling_rate_hz", 1000)] { d.n.insert(key.clone(), value) }
+    for slot in s75_slots(d, true) {
+        set_key_entry(mut d, slot, 0, default_entry(d, slot))
+        d.t.insert("fn_keymap.$slot", "[0,0,0,0]")
+        for (c, value) in [(0u64, 0x38u64), (1, 0x98), (2, 0xff)] { d.n.insert("per_key_rgb.$slot.$c", value) }
+    }
+}
+
+fn s75_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
+    let dongle = num(d, "vendor_id") == 0x5ac
+    if !s75_product(txt(d, "product_name"), dongle) || !kb_template(mut d, demos, "AulaS75Pro", "AULA S75 Pro") { return false }
+    d.connection = if dongle { "2.4G 1K" } else { "USB-C Wired" }
+    d.rates = [1000]
+    d.n.insert("is_dongle", if dongle { 1 } else { 0 })
+    d.n.insert("unread", if dongle { 0 } else { 1 })
+    s75_defaults(mut d)
+    // A receiver nobody answers on still belongs to a keyboard that sleeps.
+    if dongle { s75_awake(h, mut d) }
+    true
+}
+
+fn s75_awake(h: u64, mut d: Device) needs { KbPort } {
+    let r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250)
+    d.online = !r.is_empty() && r[3] > 0
+    d.status = if d.online { "Connected" } else { "Sleeping" }
+    if d.online { d.n.insert("battery", std.num.min(r[3].to_u64(), 100)) }
+}
+
+fn s75_load(h: u64, mut d: Device) -> bool needs { KbPort } {
+    if flag(d, "is_dongle") { s75_awake(h, mut d); return true }
+    d.n.insert("unread", 0)
+    if !s75_command(h, 0xf5, 9, 0) { return true }
+    let b: Vec<u8> = []
+    for _ in 0..9u64 {
+        KbPort.wait(5)
+        for x in move s75_answer(h) { b.push(x) }
+    }
+    let _ = s75_command(h, 2, 0, 0)
+    if b.len() != 576 { return true }
+    for slot in s75_slots(d, true) { if b[slot * 4].to_u64() == slot { for c in 0..3u64 { d.n.insert("per_key_rgb.$slot.$c", b[slot * 4 + 1 + c].to_u64()) } } }
+    true
+}
+
+fn s75_light(h: u64, dongle: bool, next: Device) -> bool needs { KbPort } {
+    if !s75_short(h, dongle, 0x13, 5, s75_lighting(next)) { return false }
+    if num(next, "rgb.mode") != 128 { return true }
+    let b = Vec.filled<u8>(576, 0)
+    for slot in s75_slots(next, true) {
+        b[slot * 4] = slot.to_u8()
+        for c in 0..3u64 { b[slot * 4 + 1 + c] = kb_byte(next, "per_key_rgb.$slot.$c") }
+    }
+    s75_long(h, dongle, 0x23, 0x14, b)
+}
+
+fn s75_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64) -> bool needs { KbPort } {
+    let dongle = flag(d, "is_dongle")
+    match op {
+        "PollStatus" | "SyncDeviceOnOpen" => { if dongle { s75_awake(h, mut d) }; true }
+        "RefreshDevice" => s75_load(h, mut d)
+        "SetPollingRate" => true
+        "KbSetRgb" | "KbSetPerKeyRgb" => s75_light(h, dongle, next)
+        "KbSetAulaExtras" => s75_short(h, dongle, 0x13, 5, [s75_side(next)], 1)
+        "KbSetAulaDebounce" | "KbSetSleepTime" => s75_short(h, dongle, 0x17, 7, s75_settings(next))
+        "KbSetOptions" => {
+            if !s75_short(h, dongle, 0x17, 7, s75_settings(next)) { return false }
+            if flag(next, "mac_mode") == flag(d, "mac_mode") { return true }
+            // There is no Mac switch: the three keys next to the space bar trade places.
+            for (key, entry) in [(92u64, "[0,0,226,0]"), (93, "[0,0,227,0]"), (95, "[0,0,231,0]")] { set_key_entry(mut next, key, 0, if flag(next, "mac_mode") { entry.clone() } else { default_entry(next, key) }) }
+            if !s75_put_keys(h, dongle, next, false) { return false }
+            for key in [92u64, 93, 95] { set_key_entry(mut d, key, 0, txt(next, "keymap.$key")) }
+            true
+        }
+        "KbSetKeyBinding" | "KbSetFnKeyBinding" => s75_slots(d, false).contains(slot) && s75_put_keys(h, dongle, next, op == "KbSetFnKeyBinding")
+        "KbFactoryReset" => {
+            s75_defaults(mut next)
+            let done = s75_put_keys(h, dongle, next, false) && s75_put_keys(h, dongle, next, true) && s75_short(h, dongle, 0x17, 7, s75_settings(next))
+                && s75_light(h, dongle, next) && s75_short(h, dongle, 0x13, 5, [s75_side(next)], 1)
+            if done { d = next.clone() }
+            done
+        }
+        _ => false
+    }
+}

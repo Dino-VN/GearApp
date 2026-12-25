@@ -1,0 +1,247 @@
+// Buttons, segmented controls, switches and sliders.
+namespace gearapp
+
+
+// GPUI blur_radius is the gaussian sigma, Blood's is twice that. Shadows are black only here.
+fn subtle(p: Palette, st: ui.Style) -> ui.Style {
+    ui.Style { shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.12 + 0.22 * p.dark, ..st }
+}
+
+fn card_shadow(p: Palette, st: ui.Style) -> ui.Style {
+    ui.Style { shadow_blur: 52.0, shadow_dy: 12.0, shadow_alpha: 0.18 + 0.36 * p.dark, ..st }
+}
+
+
+
+// GPUI kit springs are critically damped with stiffness `k`: choice 720, tools 420, toggle 900, slider 540.
+fn crit(k: f32) -> ui.motion.Token {
+    let sp = ui.motion.Spring { duration: 6.2831855 / k.sqrt(), bounce: 0.0 }
+    ui.motion.Token { enter: sp, exit: sp }
+}
+
+// Smoothstep of `ms` over `dur`, the curve of the theme (200) and language (160) fades.
+fn ease_mix(ms: f32, dur: f32) -> f32 {
+    let t = std.f32.clamp(ms / dur, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+
+// Fades in and comes to rest from `dy` points lower. Only for a node whose parent was already there:
+// what appears together with its parent moves with it.
+fn arrive(dy: f32, st: ui.Style) -> ui.Style { ui.Style { fade_enter: true, enter_dy: dy, ..st } }
+
+// 1 while `on`, else 0, gliding between them. The key belongs to the open container.
+fn lit<Msg>(mut v: ui.View<Msg>, key: str, on: bool) -> f32 { v.spring(key, if on { 1.0 } else { 0.0 }, crit(620.0)) }
+
+fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    if t <= 0.002 { a } else if t >= 0.998 { b } else { ui.Color.mix_srgb(a, b, t) }
+}
+
+fn px(pt: f32) -> ui.Sizing { .Fixed { pt } }
+
+// `.absolute().left(x).top(y)`: a stack child whose padding is the offset (negative works too).
+// `v.col("k", pos(x, y)) { mut v => .. }` holds one child.
+fn pos(x: f32, y: f32) -> ui.Box {
+    ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }
+}
+
+// `.absolute().right(r).bottom(b)` for a stack child.
+fn pos_br(r: f32, b: f32) -> ui.Box {
+    ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: r, bottom: b } }
+}
+
+// `.absolute().bottom(b)` centered horizontally.
+fn pos_bc(b: f32) -> ui.Box {
+    ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: b } }
+}
+
+fn hline<Msg>(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(ink) })
+    v.rect(key, ui.Box { style: st, h: px(1.0) })
+}
+
+fn vline<Msg>(mut v: ui.View<Msg>, key: str, h: f32, ink: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(ink) })
+    v.rect(key, ui.Box { style: st, w: px(1.0), h: px(h) })
+}
+
+
+// `s_btn`: 32 high, 12.5 medium, bordered surface.
+fn btn<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, w: ui.Sizing, h: f32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), pressed_bg: .Some(p.inset), transition: .Snap })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, w, h: px(h), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        say(mut v, "l", label, 12.5, F_MED, p.ink)
+    }
+    v.on_click(move msg)
+}
+
+// `primary_btn`: 32 high, 12.5 semibold, filled.
+fn btn_primary<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.primary), hover_opacity: .Some(0.92), pressed_opacity: .Some(0.8), transition: .Snap })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, w: .Hug, h: px(32.0), pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+        say(mut v, "l", label, 12.5, F_SEMI, p.primary_ink)
+    }
+    v.on_click(move msg)
+}
+
+fn btn_danger<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    btn_danger_w(mut v, key, label, p, .Hug, move msg)
+}
+
+fn btn_danger_w<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, w: ui.Sizing, move msg: Msg) {
+    btn_danger_h(mut v, key, label, p, w, 32.0, move msg)
+}
+
+fn btn_danger_h<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, w: ui.Sizing, h: f32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), pressed_bg: .Some(p.inset), transition: .Snap })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, w, h: px(h), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        say(mut v, "l", label, 12.5, F_MED, p.danger)
+    }
+    v.on_click(move msg)
+}
+
+// Borderless text button, optionally with an icon.
+fn btn_ghost<Msg>(mut v: ui.View<Msg>, key: str, i: Option<Icon>, label: str, color: ui.Color, bg: ui.Color, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(blend(bg, p.hover, p.hover_a)), pressed_bg: .Some(blend(bg, p.hover, 2.0 * p.hover_a)), transition: .Snap })
+    v.row(key, ui.Box { style: st, w: .Hug, h: px(30.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        if i is .Some(which) { icon(mut v, "i", which, 16.0, p.sub) }
+        say(mut v, "t", label, 12.0, F_MED, color)
+    }
+    v.on_click(move msg)
+}
+
+// Square icon button, transparent until hovered.
+fn btn_icon<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, label: str, box_pt: f32, icon_pt: f32, ink: ui.Color, bg: ui.Color, p: Palette, move msg: Msg) {
+    btn_icon_rot(mut v, key, i, label, box_pt, icon_pt, ink, bg, p, 0.0, move msg)
+}
+
+fn btn_icon_rot<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, label: str, box_pt: f32, icon_pt: f32, ink: ui.Color, bg: ui.Color, p: Palette, rad: f32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(blend(bg, p.hover, p.hover_a)), pressed_bg: .Some(blend(bg, p.hover, 2.0 * p.hover_a)), transition: .Snap })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, w: px(box_pt), h: px(box_pt) }) { mut v =>
+        icon_rot(mut v, "i", i, icon_pt, ink, rad)
+    }
+    v.on_click(move msg)
+    v.describe(0u8, label)
+}
+
+// Segmented control with one sliding thumb. `ws` are the item widths; heights and paddings vary by call site.
+struct SegStyle { pad: f32 = 3.0, gap: f32 = 3.0, h: f32 = 28.0, r: f32 = 9.0, item_r: f32 = 6.5, size: f32 = 12.5 }
+
+fn segmented<Msg>(mut v: ui.View<Msg>, key: str, g: SegStyle, labels: [str], icons: [Icon], ws: [f32], sel: u64, track: ui.Color, p: Palette, pick: |u64| -> Msg) {
+    if labels.len == 0 { return }
+    let total = g.pad * 2.0 + g.gap * (labels.len - 1).to_f32()
+    let x = g.pad
+    for i in 0..ws.len {
+        total += ws[i]
+        if i < sel { x += ws[i] + g.gap }
+    }
+    let st = v.style(ui.Style { radius: g.r, bg: .Some(track) })
+    let thumb = v.style(subtle(p, ui.Style { radius: g.item_r, bg: .Some(p.pressed), transition: .Snap }))
+    v.stack(key, ui.Box { style: st, w: px(total), h: px(g.h + g.pad * 2.0) }) { mut v =>
+        // `sel` past the end: nothing is selected.
+        if sel < ws.len {
+            let tx = v.spring("tx", x, crit(720.0))
+            let tw = v.spring("tw", ws[sel], crit(720.0))
+            v.col("thumb", pos(tx, g.pad)) { mut v => v.rect("r", ui.Box { style: thumb, w: px(tw), h: px(g.h) }) }
+        }
+        v.row("items", ui.Box { gap: g.gap, pad: ui.Insets.all(g.pad) }) { mut v =>
+            for i in 0..labels.len {
+                let on_it = i == sel
+                let ink = if on_it { p.deep } else { p.sub }
+                let none = v.style(ui.Style {})
+                v.row_ix(i, ui.Box { style: none, w: px(ws[i]), h: px(g.h), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                    if i < icons.len { icon(mut v, "i", icons[i], 16.0, ink) }
+                    say(mut v, "l", labels[i], g.size, if on_it { F_SEMI } else { F_MED }, if icons.len > 0 { ink } else if on_it { p.ink } else { p.sub })
+                }
+                v.on_click(pick(i))
+            }
+        }
+    }
+}
+
+// Compact segments with widths taken from the labels.
+fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
+    let ws: Vec<f32> = []
+    for l in labels { ws.push(std.f32.ceil(v.measure_text(l, font(12.5, F_SEMI))) + 18.0) }
+    segmented(mut v, key, SegStyle {}, labels, [], ws, sel, p.inset, p, pick)
+}
+
+// Compact segments sharing `w` equally.
+fn segments_fill<Msg>(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
+    let n = labels.len.to_f32()
+    let ws = Vec.filled<f32>(labels.len, (w - 4.0 - 2.0 * (n - 1.0)) / n)
+    segmented(mut v, key, SegStyle { pad: 2.0, gap: 2.0, h: 26.0, r: 8.0, item_r: 6.0, size: 12.0 }, labels, [], ws, sel, p.inset, p, pick)
+}
+
+// `s_seg_track`: full-width segments in equal shares.
+fn seg_track<Msg>(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
+    let n = labels.len.to_f32()
+    let ws = Vec.filled<f32>(labels.len, (w - 6.0 - 3.0 * (n - 1.0)) / n)
+    segmented(mut v, key, SegStyle { size: 12.0 }, labels, [], ws, sel, p.inset, p, pick)
+}
+
+// `s_notice`: amber hint box of width `w`.
+fn notice<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, p: Palette) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.warn_bg) })
+    v.col(key, ui.Box { style: st, w: px(w), pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+        para(mut v, "t", text, 12.0, F_MED, p.warn, w - 24.0, line_h(12.0))
+    }
+}
+
+// `s_toggle`: 35x21 with a 17 thumb.
+fn toggle<Msg>(mut v: ui.View<Msg>, key: str, is_on: bool, p: Palette, move msg: Msg) {
+    v.stack(key, ui.Box { w: px(35.0), h: px(21.0) }) { mut v =>
+        let t = v.spring("t", if is_on { 1.0 } else { 0.0 }, crit(900.0))
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 35.0, 21.0), radius: 10.5, fill: ui.Color.mix_srgb(p.off, p.accent, t) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0 + 14.0 * t, 2.0, 17.0, 17.0), radius: 8.5, fill: ui.Color.mix_srgb(p.thumb, p.thumb_on, t) })
+    }
+    v.on_click(move msg)
+}
+
+// `s_slider_bar`, `w` points wide: 5 pt track, 17 pt thumb, 22 pt hit area. `direct` while dragging.
+fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, p: Palette, send: |f32, bool| -> Msg) {
+    v.stack(key, ui.Box { w: px(w), h: px(22.0) }) { mut v =>
+        let t = v.spring("t", ratio, if direct { ui.motion.INSTANT } else { crit(540.0) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w, 5.0), radius: 2.5, fill: p.track })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w * t, 5.0), radius: 2.5, fill: p.accent })
+        let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(p.thumb), border_w: 2.0, border: .Some(p.accent), transition: .Snap }))
+        v.col("th", pos(w * t - 8.5, 2.5)) { mut v => v.rect("r", ui.Box { style: th, w: px(17.0), h: px(17.0) }) }
+    }
+    v.on_drag({ ev => .Some(send(ev.ratio_x(), !(ev.kind is .End || ev.kind is .Cancel))) })
+}
+
+// Round color swatch with a selection ring.
+fn swatch<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, outer: f32, inner: f32, active: bool, ring: ui.Color, p: Palette, move msg: Msg) {
+    v.stack(key, ui.Box { w: px(outer), h: px(outer) }) { mut v =>
+        // The ring opens outwards from the color.
+        let t = lit(mut v, "on", active)
+        if t > 0.01 {
+            let at = (outer - inner) / 2.0 * (1.0 - t)
+            let d = outer - 2.0 * at
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, at, d, d), radius: d / 2.0, fill: ui.Color.clear(), border_w: 2.0, border_color: ui.Color { a: ring.a * t, ..ring } })
+        }
+        let o = (outer - inner) / 2.0
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(o, o, inner, inner), radius: inner / 2.0, fill: c, border_w: 1.0, border_color: p.ctrl_edge })
+    }
+    v.on_click(move msg)
+}
+
+// `s_scrollbar` thumb geometry inside a `view_h` tall viewport: `(y, h)`, or None when all fits.
+fn scroll_thumb(view_h: f32, most: f32, y: f32) -> Option<(f32, f32)> {
+    if most <= 0.5 || view_h <= 12.0 { return .None }
+    let room = view_h - 12.0
+    let h = std.f32.min(std.f32.max(room * view_h / (view_h + most), 30.0), room)
+    .Some((6.0 + (room - h) * std.f32.clamp(y / most, 0.0, 1.0), h))
+}
+
+// Dark one-line bubble, painted above everything; `x`,`y` in the enclosing stack.
+fn tooltip<Msg>(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, p: Palette) {
+    let come = v.style(arrive(4.0, ui.Style { overlay: true, blocks_input: false }))
+    v.col(key, ui.Box { style: come, ..pos(x, y) }) { mut v =>
+        let st = v.style(card_shadow(p, ui.Style { radius: 7.0, bg: .Some(p.toast), overlay: true, blocks_input: false }))
+        v.row("b", ui.Box { style: st, w: .Hug, h: px(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            say(mut v, "t", text, 12.0, F_MED, p.toast_ink)
+        }
+    }
+}
+

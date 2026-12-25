@@ -1,0 +1,92 @@
+namespace gearapp
+// `hz` is the fastest rate on the cable, `dongle` on the receiver.
+struct RyModel { name:str="", proto:str="", hz:u64=0, travel:u64=0, dongle:u64=1000 }
+
+fn ry_model(id:u64)->RyModel {
+    match id {
+        1367 | 1584 => RyModel {name:"Akko MOD 007B HE",proto:"Yc3121",hz:1000,travel:400}
+        1696 | 3160 | 3161 => RyModel {name:"Akko MOD 007B HE 8K",proto:"Yc3121",hz:8000,travel:400}
+        1498 | 1500 => RyModel {name:"Akko MOD 007B ISO HE",proto:"Yc3121",hz:1000,travel:400}
+        1697 | 1778 => RyModel {name:"Akko MOD 007B ISO HE 8K",proto:"Yc3121",hz:8000,travel:400}
+        1637 | 847 => RyModel {name:"Akko MOD 007B V3 HE",proto:"Yc3121",hz:8000,travel:400}
+        1570 => RyModel {name:"Akko MOD 007S HE",proto:"Yc3121",hz:8000,travel:400}
+        1579 => RyModel {name:"Akko MOD 007 ISO HE",proto:"Yc3121",hz:8000,travel:400}
+        1304 | 1583 => RyModel {name:"Akko MOD 007 PC HE",proto:"Yc3121",hz:1000,travel:400}
+        2683 | 2704 | 3321 | 3322 => RyModel {name:"Akko MOD 007S V3 HE",proto:"Ry5088",hz:8000,travel:340}
+        2871 | 2872 => RyModel {name:"Akko MOD 007B V3 HE",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        2453 | 2839 | 3113 | 3401 | 3402 => RyModel {name:"Akko MOD 007 V5 HE",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        3842 => RyModel {name:"Akko MOD 007 V5 HE TMR",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        4341 => RyModel {name:"Akko MOD 007 PC HE",proto:"Ry5088",hz:8000,travel:330}
+        2304 | 2464 | 2505 | 4180 | 4294 | 4372 => RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340}
+        2305 => RyModel {name:"MonsGeek FUN60 PRO Tri-Mode",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        2463 | 2600 | 2785 | 3722 => RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340}
+        2298 | 2299 => RyModel {name:"MonsGeek FUN60",proto:"Ry5088",hz:1000,travel:340}
+        2306 | 3299 | 3906 => RyModel {name:"MonsGeek FUN60 MAX",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        2307 | 2352 | 2381 | 2387 | 2506 | 2543 => RyModel {name:"MonsGeek FUN60 Ultra",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        3853 => RyModel {name:"MonsGeek FUN60 Ultra TMR",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
+        _ => RyModel {}
+    }
+}
+
+// A keyboard that cannot tell its model yet, because it sleeps or is newer than this list.
+fn ry_fallback(vid:u64,pid:u64,product:str,features:bool)->RyModel {
+    let fun = product.ascii_lower_str().contains("fun60") || (vid==0x3151 && pid>=0x502c && pid<=0x502e) || (vid==0x39ab && pid==0x9016)
+    let fast = (vid==0x3151 && (pid is 0x502b | 0x503b)) || (vid==0x38ee && pid==0)
+    let dongle:u64 = if fast {8000} else {1000}
+    if fun { return RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340,dongle} }
+    if features || (vid is 0x38ee | 0x39ab) || (vid==0x3151 && pid>=0x5000) { return RyModel {name:"Akko MOD 007 HE",proto:"Ry5088",hz:8000,travel:340,dongle} }
+    RyModel {name:"Akko MOD 007 HE",proto:"Yc3121",hz:if pid==0x4015 {1000} else {8000},travel:400}
+}
+
+/// One keyboard with a Sinowealth chip, by the six bytes that name its hardware.
+/// One keyboard with a Sinowealth chip, by the six bytes that name its hardware.
+struct SinoModel {
+    name: str = ""
+    proto: str = ""
+    /// For `sino_layout`; empty when a demo device has the same keys.
+    layout: str = ""
+    /// Where the 128-byte block holds the system, and what macOS is there.
+    mac: u64 = 27
+    on: u64 = 2
+    /// Highest brightness.
+    bright: u64 = 4
+    /// Report ID on the cable.
+    rid: u8 = 6
+    /// Keys in the key table, and its length with the closing 5A A5.
+    slots: u64 = 126
+    size: u64 = 512
+    /// Bytes 483 to 489 of the colour table.
+    footer: str = ""
+    /// Slots the firmware keeps for itself.
+    locked: Vec<u64> = []
+}
+
+fn sino_model(id: u64) -> SinoModel {
+    match id {
+        0x030000000115 => SinoModel { name: "MCHOSE G75 Pro", proto: "MchoseG75Pro", layout: "", mac: 27, on: 2, bright: 9, rid: 6, slots: 96, size: 512, footer: "03000000011501", locked: [23, 29, 41, 47, 65, 70, 71, 75, 76, 77, 84, 85, 86, 87] }
+        0x030000000335 => SinoModel { name: "MCHOSE G75 V2 (1K)", proto: "MchoseRid6", layout: "G75_V2", mac: 27, on: 2, bright: 4, rid: 6, slots: 96, size: 512, footer: "03000000009200", locked: [23, 29, 41, 47, 65, 70, 71, 75, 76, 77, 84, 85, 86, 87, 94] }
+        0x03000000021c => SinoModel { name: "MCHOSE G87", proto: "MchoseRid6", layout: "G87", mac: 27, on: 2, bright: 4, rid: 6, slots: 102, size: 512, footer: "03000000021c01", locked: [6, 23, 29, 41, 47, 70, 71, 75, 76, 77, 87, 88, 93, 99, 100] }
+        0x030000000132 => SinoModel { name: "MCHOSE G98", proto: "MchoseRid6", layout: "G98", mac: 27, on: 2, bright: 4, rid: 6, slots: 113, size: 512, footer: "03000000013201", locked: [23, 29, 41, 47, 70, 71, 75, 76, 77, 84, 85, 86, 87, 111] }
+        0x030000000174 => SinoModel { name: "MCHOSE GX87", proto: "MchoseRid6", layout: "GX87", mac: 27, on: 2, bright: 4, rid: 6, slots: 103, size: 512, footer: "03000000009200", locked: [6, 23, 29, 41, 47, 70, 71, 75, 76, 77, 87, 88, 93, 99, 100] }
+        0x0300000001ed => SinoModel { name: "MCHOSE GX87 V2", proto: "MchoseRid6", layout: "GX87", mac: 27, on: 2, bright: 4, rid: 6, slots: 103, size: 512, footer: "03000000009200", locked: [6, 23, 29, 41, 47, 70, 71, 75, 76, 77, 87, 88, 93, 99, 100] }
+        0x030000000135 => SinoModel { name: "MCHOSE K87", proto: "MchoseRid6", layout: "K87", mac: 0, on: 1, bright: 4, rid: 6, slots: 102, size: 504, footer: "03000000009200", locked: [6, 23, 29, 41, 47, 70, 71, 75, 76, 77, 87, 88, 93, 99, 100] }
+        0x030000000077 => SinoModel { name: "MCHOSE K99", proto: "MchoseRid6", layout: "G98", mac: 0, on: 1, bright: 4, rid: 6, slots: 113, size: 512, footer: "00000000000000", locked: [23, 29, 41, 47, 70, 71, 75, 76, 77, 84, 85, 86, 87, 111] }
+        0x0300000001df => SinoModel { name: "MCHOSE K99 V2", proto: "MchoseRid6", layout: "G98", mac: 27, on: 1, bright: 4, rid: 6, slots: 113, size: 512, footer: "0300000001df01", locked: [23, 29, 41, 47, 70, 71, 75, 76, 77, 84, 85, 86, 87, 111] }
+        0x0300000001c7 => SinoModel { name: "MCHOSE KX75", proto: "MchoseRid6", layout: "KX75", mac: 27, on: 2, bright: 4, rid: 6, slots: 96, size: 512, footer: "0300000001c701", locked: [6, 23, 29, 41, 47, 65, 70, 71, 75, 76, 77, 85, 86, 87, 94] }
+        0x0300000000d6 => SinoModel { name: "MCHOSE X75", proto: "MchoseRid6", layout: "X75", mac: 27, on: 2, bright: 4, rid: 6, slots: 96, size: 512, footer: "03000000013201", locked: [6, 23, 29, 41, 47, 70, 71, 75, 76, 77, 84, 85, 86, 87] }
+        0x0300000001c6 => SinoModel { name: "MCHOSE X75 V2", proto: "MchoseRid6", layout: "X75_V2", mac: 0, on: 1, bright: 4, rid: 6, slots: 96, size: 512, footer: "03000000009200", locked: [23, 29, 41, 47, 53, 70, 71, 75, 76, 78, 85, 86, 87] }
+        0x0a0000000034 => SinoModel { name: "MCHOSE G87 V2 (1K)", proto: "MchoseRid9", layout: "G87_V2", mac: 4, on: 1, bright: 4, rid: 9, slots: 126, size: 510, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 71, 75, 76, 77, 87, 88, 93, 99, 100, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125] }
+        0x0a0000000003 => SinoModel { name: "MCHOSE G98 Pro", proto: "MchoseRid9", layout: "G98_PRO", mac: 4, on: 1, bright: 4, rid: 9, slots: 113, size: 512, footer: "03000000013201", locked: [10, 23, 29, 41, 47, 71, 75, 76, 77, 84, 85, 86, 87, 111] }
+        0x0a0000000018 => SinoModel { name: "MCHOSE G98 V2", proto: "MchoseRid9", layout: "G98_V2", mac: 4, on: 1, bright: 4, rid: 9, slots: 113, size: 512, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 71, 75, 76, 77, 86, 87, 111] }
+        0x0a000000002b => SinoModel { name: "MCHOSE UT98", proto: "MchoseRid9", layout: "G98_V2", mac: 4, on: 1, bright: 4, rid: 9, slots: 113, size: 512, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 71, 75, 76, 77, 86, 87, 111] }
+        0x0a0000000001 => SinoModel { name: "MCHOSE Z75", proto: "MchoseRid9", layout: "Z75", mac: 4, on: 1, bright: 4, rid: 9, slots: 96, size: 512, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 53, 71, 75, 76, 77, 84, 85, 86, 87, 94] }
+        0x0a0000000009 => SinoModel { name: "MCHOSE Z75S", proto: "MchoseRid9", layout: "Z75", mac: 4, on: 1, bright: 4, rid: 9, slots: 96, size: 512, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 53, 71, 75, 76, 77, 84, 85, 86, 87, 94] }
+        0x0300000000cd | 0x0300000000c6 | 0x0300000000e1 | 0x030000000191 | 0x0300000003c2 | 0x030000000366 => SinoModel { name: "AULA F75", proto: "AulaF75", bright: 9 }
+        0x03000000008f => SinoModel { name: "AULA F87", proto: "AulaF87", layout: "F87" }
+        0x0300000003e3 | 0x03000000000b => SinoModel { name: "AULA F87 Pro", proto: "AulaF87", layout: "F87" }
+        0x0300000000a4 | 0x03000000009a | 0x0300000003c3 => SinoModel { name: "AULA F99", proto: "AulaF99" }
+        0x030000000158 => SinoModel { name: "AULA F99 Pro", proto: "AulaF99Pro", layout: "F99_PRO" }
+        0x0600000000b6 => SinoModel { name: "AULA F68", proto: "AulaF68", layout: "F68" }
+        _ => SinoModel {}
+    }
+}

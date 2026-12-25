@@ -1,0 +1,507 @@
+// The first start. A card in the middle of the screen, with the user's own keyboard and mouse on it, asks whether to set
+// GearApp up. Then the screen goes dark and out of focus except for one thing at a time: the battery strip on the
+// taskbar, the icon beside the clock, the corner where alerts come up. A card beside it says what that is, and its switches
+// act on the real thing in the light.
+//
+// native/intro_win.c gives the window, the blurred screen behind it and the places of those things. Where there is no
+// such stage, `welcome_layer` shows the same cards inside the app.
+// The choices are the preferences of the settings window: who updates finds what they had chosen before.
+namespace gearapp
+
+extern service IntroSys {
+    fn desk(mut out: [u8], mut info: [i32], w: u64, h: u64) -> i32 = "gearapp_intro_desk";
+    fn place(w: i32, h: i32) -> i32 = "gearapp_intro_place";
+    fn spot(what: i32, mut out: [i32]) -> i32 = "gearapp_intro_spot";
+    fn left() -> i32 = "gearapp_intro_left";
+    fn keys(mut down: [u8]) = "gearapp_intro_keys";
+}
+
+const BLUR_W: u64 = 240
+const BLUR_H: u64 = 135
+/// Milliseconds from the last choice until the app opens, and until the stage is gone.
+const INTRO_REVEAL: u64 = 240
+const INTRO_END: u64 = 520
+/// How long the first card needs to go before the screen darkens.
+const INTRO_GROW: u64 = 150
+const ENTER: u64 = 40
+
+/// The steps, the value of `State.welcome`; 0 is none.
+const STEP_START: u64 = 1
+const STEP_LOOK: u64 = 2
+const STEP_BATTERY: u64 = 3
+const STEP_TRAY: u64 = 4
+const STEP_ALERTS: u64 = 5
+
+const START_W: f32 = 640.0
+const START_H: f32 = 446.0
+/// Room for the shadow of the first card in its window.
+const START_ROOM: f32 = 44.0
+const LOOK_W: f32 = 640.0
+const STEP_W: f32 = 420.0
+const TOAST_W: f32 = 364.0
+
+struct Spot { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+struct Intro {
+    /// 0 off, 1 the window opens, 2 it is there.
+    phase: u64 = 0
+    tried: bool = false
+    calm: bool = false
+    scale: f32 = 1.0
+    /// The screen.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    picture: Vec<u8> = []
+    image: Option<ui.ImageId> = .None
+    at: u64 = 0
+    out: u64 = 0
+    /// When the first card began to go, and when the window filled the screen.
+    grow: u64 = 0
+    full: u64 = 0
+    step: u64 = 0
+    step_at: u64 = 0
+    /// The place in the light, where it came from and since when it moves. `lit`: whether there is one.
+    lit: bool = false
+    was_lit: bool = false
+    from: Spot = Spot {}
+    spot: Spot = Spot {}
+    spot_at: u64 = 0
+    looked: u64 = 0
+    /// The middle of the card, which stays while the thing in the light changes its width.
+    middle: f32 = 0.0
+    middle_from: f32 = 0.0
+    /// The screen without the taskbar.
+    work: Spot = Spot {}
+    /// Keys held down now, by their HID code.
+    held: Vec<u64> = []
+    moves: bool = true
+}
+
+fn Intro.on(i: Intro) -> bool { i.phase > 0 }
+
+/// Whether the app's own window must wait.
+fn Intro.holds(i: Intro, now: u64) -> bool { i.phase > 0 && (i.out == 0 || now < i.out + if i.calm { 0 } else { INTRO_REVEAL }) }
+
+fn part(t: f32, from: f32, long: f32) -> f32 { std.f32.clamp((t - from) / long, 0.0, 1.0) }
+fn ease_out(x: f32) -> f32 { let r = 1.0 - x; 1.0 - r * r * r * r }
+fn faint(c: ui.Color, a: f32) -> ui.Color { ui.Color { a, ..c } }
+
+/// How far something is that began at `at` and takes `long` milliseconds.
+fn Intro.since(i: Intro, now: u64, at: u64, long: f32) -> f32 {
+    if i.calm { 1.0 } else if now <= at { 0.0 } else { part((now - at).to_f32(), 0.0, long) }
+}
+
+fn Intro.spot_now(i: Intro, now: u64) -> Spot {
+    let k = ease_out(i.since(now, i.spot_at, 420.0))
+    Spot { x: i.from.x + (i.spot.x - i.from.x) * k, y: i.from.y + (i.spot.y - i.from.y) * k, w: i.from.w + (i.spot.w - i.from.w) * k, h: i.from.h + (i.spot.h - i.from.h) * k }
+}
+
+fn Intro.middle_now(i: Intro, now: u64) -> f32 { i.middle_from + (i.middle - i.middle_from) * ease_out(i.since(now, i.spot_at, 420.0)) }
+
+fn first_of(s: State, kind: str) -> Option<Device> {
+    for d in s.snapshot.devices { if d.kind == kind && (kind == "mouse" || !d.rows.is_empty()) { return .Some(d.clone()) } }
+    .None
+}
+
+/// Only Windows and macOS have a place for the battery.
+fn has_strip() -> bool { std.os.target() is .Windows || std.os.target() is .MacOs }
+
+fn step_after(step: u64) -> u64 { if step == STEP_LOOK && !has_strip() { STEP_TRAY } else if step >= STEP_ALERTS { 0 } else { step + 1 } }
+fn step_before(step: u64) -> u64 { if step == STEP_TRAY && !has_strip() { STEP_LOOK } else { step - 1 } }
+
+fn look_up(what: i32, scale: f32) -> Option<Spot> needs { IntroSys } {
+    let got = Vec.filled<i32>(4, 0)
+    if IntroSys.spot(what, mut got) != 1 { return .None }
+    .Some(Spot { x: got[0].to_f32() / scale, y: got[1].to_f32() / scale, w: got[2].to_f32() / scale, h: got[3].to_f32() / scale })
+}
+
+/// Turns the light to what the step is about. The strip moves and changes its width while it is on.
+fn follow_spot(mut s: State) needs { IntroSys } {
+    let now = s.now_ms
+    let fresh = s.intro.step != s.welcome
+    if fresh {
+        s.intro.step = s.welcome
+        s.intro.step_at = now
+        s.intro.was_lit = s.intro.lit
+    }
+    if !fresh && now < s.intro.looked + 200 { return }
+    s.intro.looked = now
+    if look_up(3, s.intro.scale) is .Some(work) { s.intro.work = work }
+    let what: i32 = if s.welcome == STEP_BATTERY { 1 } else if s.welcome == STEP_TRAY { 2 } else { 0 }
+    let found: Option<Spot> = if what > 0 { look_up(what, s.intro.scale) } else { .None }
+    if fresh { s.intro.lit = found is .Some(_) }
+    let .Some(raw) = found else { return }
+    // Inside the bar, so that the frame shows at the edge of the screen too.
+    let next = Spot { x: raw.x - 6.0, y: raw.y + 3.0, w: raw.w + 12.0, h: raw.h - 6.0 }
+    let old = s.intro.spot
+    // On the other side of the taskbar.
+    let far = (next.x - old.x).abs() > 400.0
+    // Switched off, its place stays in the light.
+    if !fresh && s.intro.lit && what == 1 && !s.prefs.taskbar_battery && !far { return }
+    if s.intro.lit && !fresh && (next.x - old.x).abs() + (next.w - old.w).abs() + (next.y - old.y).abs() < 2.0 { return }
+    s.intro.from = if s.intro.was_lit || !fresh { s.intro.spot_now(now) } else { Spot { x: next.x - 160.0, y: next.y - 160.0, w: next.w + 320.0, h: next.h + 320.0 } }
+    let middle = next.x + next.w / 2.0
+    s.intro.middle_from = s.intro.middle_now(now)
+    if fresh || !s.intro.lit || far { s.intro.middle = middle }
+    if fresh || !s.intro.lit { s.intro.middle_from = middle }
+    s.intro.lit = true
+    s.intro.spot = next
+    s.intro.spot_at = now
+}
+
+/// Opens, feeds and closes the stage. Returns whether something changed.
+fn run_intro(mut s: State, mut r: ui.app.Runner<u8, Msg>) -> bool needs { ui.WindowHost, IntroSys } {
+    if !has_strip() { return false }
+    let card_w = START_W + 2.0 * START_ROOM
+    let card_h = START_H + 2.0 * START_ROOM
+    if s.intro.phase == 0 {
+        if s.welcome == 0 || s.hidden || s.intro.tried { return false }
+        s.intro.tried = true
+        let picture = Vec.filled<u8>(BLUR_W * BLUR_H * 4, 0)
+        let info = Vec.filled<i32>(4, 0)
+        let got = IntroSys.desk(mut picture, mut info, BLUR_W, BLUR_H)
+        if got == 0 { return false }
+        s.intro.scale = info[2].to_f32() / 100.0
+        s.intro.w = info[0].to_f32() / s.intro.scale
+        s.intro.h = info[1].to_f32() / s.intro.scale
+        s.intro.calm = info[3] == 0
+        if got == 1 { s.intro.picture = move picture }
+        s.intro.phase = 1
+        return true
+    }
+    let scale = s.intro.scale
+    if s.intro.phase == 1 {
+        if !r.is_open(1) || IntroSys.place((card_w * scale).to_i32(), (card_h * scale).to_i32()) != 1 { return true }
+        let picture = std.mem.take(mut s.intro.picture)
+        if !picture.is_empty() { let _ = r.with_window(1) { mut w => s.intro.image = .Some(w.upload_image(picture, BLUR_W, BLUR_H)) } }
+        s.intro.at = s.now_ms
+        s.intro.phase = 2
+        return true
+    }
+    if s.intro.out > 0 {
+        if s.now_ms >= s.intro.out + if s.intro.calm { 1 } else { INTRO_END } { s.intro = Intro { tried: true } }
+        return true
+    }
+    let moves = s.now_ms < s.intro.at + 700
+    if s.intro.full == 0 {
+        if s.welcome > STEP_START {
+            if s.intro.grow == 0 { s.intro.grow = s.now_ms }
+            if (s.intro.calm || s.now_ms >= s.intro.grow + INTRO_GROW) && IntroSys.place(0, 0) == 1 { s.intro.full = s.now_ms }
+            moves = true
+        }
+    } else {
+        if IntroSys.left() == 1 {
+            // The steps wait inside the app for the user to come back.
+            s.intro = Intro { tried: true }
+            return true
+        }
+        follow_spot(mut s)
+        if s.now_ms < std.num.max(std.num.max(s.intro.full, s.intro.step_at), s.intro.spot_at) + 700 { moves = true }
+    }
+    let down = Vec.filled<u8>(32, 0)
+    IntroSys.keys(mut down)
+    let held: Vec<u64> = [c for c in 0u64..256u64 if (down[c / 8].to_u64() >> (c % 8)) & 1 == 1]
+    if held != s.intro.held {
+        s.intro.held = move held
+        moves = true
+    }
+    s.intro.moves = moves
+    moves
+}
+
+fn intro_view(s: State, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let i = s.intro
+    if i.phase < 2 { return }
+    let now = s.now_ms
+    let gone = if i.out == 0 { 0.0f32 } else { i.since(now, i.out, 180.0) }
+    if i.full == 0 {
+        let k = ease_out(i.since(now, i.at + 60, 420.0))
+        let going = if i.grow == 0 { gone } else { i.since(now, i.grow, 130.0) }
+        let st = v.style(ui.Style { opacity: k * (1.0 - going) })
+        v.stack("intro", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            v.col("at", pos(START_ROOM, START_ROOM + 14.0 * (1.0 - k))) { mut v => start_card(s, p, mut v) }
+        }
+        return
+    }
+    let shade = ease_out(i.since(now, i.full, 380.0)) * (1.0 - if i.out == 0 { 0.0f32 } else { i.since(now, i.out + 160, 320.0) })
+    let root = v.style(ui.Style { blocks_input: true })
+    v.stack("intro", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        let vw = v.width()
+        let vh = v.height()
+        let c = i.spot_now(now)
+        // The light opens and closes; between two lit steps it glides from one to the other.
+        let k = i.since(now, i.step_at, 260.0)
+        let open = if i.lit && i.was_lit { 1.0 } else if i.lit { k } else if i.was_lit { 1.0 - k } else { 0.0f32 }
+        if open == 0.0 {
+            dim_part(i, mut v, "all", Spot { w: vw, h: vh }, shade)
+        } else {
+            let x0 = std.f32.round(std.f32.clamp(c.x, 0.0, vw))
+            let y0 = std.f32.round(std.f32.clamp(c.y, 0.0, vh))
+            let x1 = std.f32.round(std.f32.clamp(c.x + c.w, x0, vw))
+            let y1 = std.f32.round(std.f32.clamp(c.y + c.h, y0, vh))
+            dim_part(i, mut v, "above", Spot { w: vw, h: y0 }, shade)
+            dim_part(i, mut v, "below", Spot { y: y1, w: vw, h: vh - y1 }, shade)
+            dim_part(i, mut v, "before", Spot { y: y0, w: x0, h: y1 - y0 }, shade)
+            dim_part(i, mut v, "after", Spot { x: x1, y: y0, w: vw - x1, h: y1 - y0 }, shade)
+            if open < 1.0 { dim_part(i, mut v, "lid", Spot { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, shade * (1.0 - open)) }
+            let ring = v.style(ui.Style { radius: 5.0, border_w: 2.0, border: .Some(p.accent), opacity: shade * open })
+            v.col("ring-at", pos(x0 - 2.0, y0 - 2.0)) { mut v => v.rect("ring", ui.Box { w: px(x1 - x0 + 4.0), h: px(y1 - y0 + 4.0), style: ring }) }
+        }
+        let come = ease_out(i.since(now, i.step_at + 90, 360.0))
+        let card = v.style(ui.Style { opacity: come * (1.0 - gone) })
+        v.stack("step-${i.step}", ui.Box { w: .Fill, h: .Fill, style: card }) { mut v => placed_step(s, p, vw, vh, 16.0 * (1.0 - come), mut v) }
+    }
+}
+
+/// A part of the blurred, dark screen.
+fn dim_part(i: Intro, mut v: ui.View<Msg>, key: str, at: Spot, shade: f32) {
+    if at.w < 0.5 || at.h < 0.5 { return }
+    let clip = v.style(ui.Style { clip_children: true, opacity: shade })
+    v.col(key, pos(at.x, at.y)) { mut v =>
+        v.stack("part", ui.Box { w: px(at.w), h: px(at.h), style: clip }) { mut v =>
+            if i.image is .Some(image) {
+                v.col("desk-at", pos(-at.x, -at.y)) { mut v => v.image_styled("desk", ui.Size { w: i.w, h: i.h }, image, v.style(ui.Style {})) }
+            }
+            let veil = v.style(ui.Style { bg: .Some(faint(ink(0x0a100e), if i.image is .Some(_) { 0.66 } else { 0.78 })) })
+            v.rect("veil", ui.Box { w: .Fill, h: .Fill, style: veil })
+        }
+    }
+}
+
+/// The card of a step where it belongs: beside what is in the light, else in the middle. `rise`: how far it still has to come.
+fn placed_step(s: State, p: Palette, vw: f32, vh: f32, rise: f32, mut v: ui.View<Msg>) {
+    let i = s.intro
+    if i.step == STEP_ALERTS {
+        let right = vw - i.work.x - i.work.w + 14.0
+        // macOS shows them at the top.
+        let top = std.os.target() is .MacOs
+        let place = ui.Box { h: .Fill, align: .End, justify: if top { .Start } else { .End }, pad: ui.Insets { left: 0.0, top: i.work.y + 14.0 + rise, right, bottom: vh - i.work.y - i.work.h + 14.0 - rise } }
+        v.col("toasts-at", place) { mut v => sample_alerts(s, p, mut v) }
+        v.col("card-at", ui.Box { pad: ui.Insets { right: right + TOAST_W + 28.0, ..place.pad }, ..place }) { mut v => step_card(s, p, mut v) }
+        return
+    }
+    if !i.lit {
+        v.col("card-at", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: rise, right: 0.0, bottom: 0.0 } }) { mut v => step_card(s, p, mut v) }
+        return
+    }
+    let c = i.spot_now(s.now_ms)
+    let mid = c.x + c.w / 2.0
+    let x = std.f32.round(std.f32.clamp(i.middle_now(s.now_ms) - STEP_W / 2.0, 14.0, vw - STEP_W - 14.0))
+    let tip = std.f32.clamp(mid - x - 11.0, 16.0, STEP_W - 38.0)
+    if c.y > vh / 2.0 {
+        v.col("card-at", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: vh - c.y + 10.0 - rise } }) { mut v =>
+            step_card(s, p, mut v)
+            card_tip(mut v, tip, true, p)
+        }
+    } else {
+        v.col("card-at", pos(x, c.y + c.h + 10.0 + rise)) { mut v =>
+            v.col("in", ui.Box { w: .Hug }) { mut v =>
+                card_tip(mut v, tip, false, p)
+                step_card(s, p, mut v)
+            }
+        }
+    }
+}
+
+/// The corner of a card that points at what it explains.
+fn card_tip(mut v: ui.View<Msg>, x: f32, down: bool, p: Palette) {
+    v.col("tip", ui.Box { w: px(x + 22.0), pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.canvas_static(if down { "down" } else { "up" }, ui.Size { w: 22.0, h: 11.0 }) { mut c =>
+            fill_poly(mut c, if down { [point(0.0, 0.0), point(22.0, 0.0), point(11.0, 11.0)] } else { [point(0.0, 11.0), point(11.0, 0.0), point(22.0, 11.0)] }, p.paper)
+        }
+    }
+}
+
+/// Inside the app, for systems without the stage.
+fn welcome_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.welcome == 0 || s.intro.on() { return }
+    let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.soft) })
+    v.stack("welcome", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
+        v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if s.welcome == STEP_START { start_card(s, p, mut v) } else { step_card(s, p, mut v) }
+        }
+    }
+}
+
+fn card_style(p: Palette, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: 14.0, bg: .Some(p.paper), shadow_blur: 40.0, shadow_dy: 10.0, shadow_alpha: 0.3 })
+}
+
+fn card_keys(step: u64, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Welcome { step: 0, tour: false })
+    v.key(.Enter, ui.Mods {}, .Welcome { step: step_after(step), tour: false })
+}
+
+/// The first card, small enough to leave the desktop alone.
+fn start_card(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let board = first_of(s, "keyboard")
+    let mouse = first_of(s, "mouse")
+    card_keys(STEP_START, mut v)
+    let st = card_style(p, mut v)
+    v.col("start", ui.Box { w: px(START_W), h: px(START_H), style: st }) { mut v =>
+        device_picture(s, p, START_W, 262.0, mut v)
+        v.col("text", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: 26.0, right: 32.0, bottom: 26.0 } }) { mut v =>
+            say_fill(mut v, "head", welcome_head(s, board is .Some(_), mouse is .Some(_)), 23.0, F_SEMI, p.ink)
+            v.spacer("a", px(1.0), px(6.0))
+            para(mut v, "body", if has_strip() {
+                tr(s, "Bốn bước để chọn giao diện, chỗ hiện pin và thông báo. Mọi thứ đổi lại được trong Cài đặt.", "Four steps: appearance, where the battery shows, and alerts. You can change everything later in Settings.")
+            } else {
+                tr(s, "Ba bước để chọn giao diện, chạy nền và thông báo. Mọi thứ đổi lại được trong Cài đặt.", "Three steps: appearance, background and alerts. You can change everything later in Settings.")
+            }, 13.5, F_REG, p.sub, START_W - 64.0, 21.0)
+            v.space()
+            v.row("go", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                go_button(s, tr(s, "Bắt đầu thiết lập", "Start setup"), STEP_LOOK, p, mut v)
+                btn_ghost(mut v, "skip", .None, tr(s, "Bỏ qua", "Skip"), p.sub, p.paper, p, .Welcome { step: 0, tour: false })
+            }
+        }
+    }
+}
+
+/// The keyboard and the mouse of the user, side by side on the upper part of a card.
+fn device_picture(s: State, p: Palette, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let board = first_of(s, "keyboard")
+    let mouse = first_of(s, "mouse")
+    let back = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 14.0, tr: 14.0, br: 0.0, bl: 0.0 }), bg: .Some(p.soft), clip_children: true })
+    let room = w - 48.0 - if mouse is .Some(_) { 116.0 } else { 0.0 }
+    v.row("picture", ui.Box { w: px(w), h: px(h), style: back, align: .Center, justify: .Center, gap: 20.0 }) { mut v =>
+        if board is .Some(d) { v.col("board", ui.Box { w: .Hug }) { mut v => kb_board(s, d, .Keymap, board_size(d, room, h - 44.0), p, mut v) } }
+        if mouse is .Some(d) { v.col("mouse", ui.Box { w: .Hug }) { mut v => mouse_diagram(d, if board is .Some(_) { 0.6 } else { 0.9 }, p, mut v) } }
+        if board is .None && mouse is .None { icon(mut v, "logo", .Logo, 72.0, p.accent) }
+    }
+}
+
+fn welcome_head(s: State, board: bool, mouse: bool) -> str {
+    if board && mouse { tr(s, "Bàn phím và chuột của bạn đã kết nối", "Your keyboard and mouse are connected") }
+    else if board { tr(s, "Bàn phím của bạn đã kết nối", "Your keyboard is connected") }
+    else if mouse { tr(s, "Chuột của bạn đã kết nối", "Your mouse is connected") }
+    else { tr(s, "Cắm chuột hoặc bàn phím của bạn vào", "Plug in your mouse or keyboard") }
+}
+
+fn step_card(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let step = s.welcome
+    if step < STEP_LOOK { return }
+    let wide = step == STEP_LOOK
+    let w = if wide { LOOK_W } else { STEP_W }
+    card_keys(step, mut v)
+    let st = card_style(p, mut v)
+    v.col("card", ui.Box { w: px(w), style: st }) { mut v =>
+        if wide { device_picture(s, p, w, 262.0, mut v) }
+        v.col("in", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 18.0 } }) { mut v =>
+            say_fill(mut v, "title", step_title(s, step), 18.0, F_SEMI, p.ink)
+            v.spacer("a", px(1.0), px(4.0))
+            para(mut v, "body", step_body(s, step), 13.5, F_REG, p.sub, w - 48.0, 21.0)
+            v.spacer("b", px(1.0), px(12.0))
+            step_choices(s, p, step, mut v)
+            v.spacer("c", px(1.0), px(16.0))
+            v.row("foot", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let steps: u64 = if has_strip() { 4 } else { 3 }
+                let at = if step > STEP_BATTERY && !has_strip() { step - 2 } else { step - 1 }
+                say(mut v, "count", "$at/$steps", 12.5, F_MED, p.sub)
+                v.space()
+                if step == STEP_ALERTS {
+                    btn_ghost(mut v, "tour", .None, tr(s, "Xem hướng dẫn", "Take the tour"), p.sub, p.paper, p, .Welcome { step: 0, tour: true })
+                } else {
+                    btn_ghost(mut v, "skip", .None, tr(s, "Bỏ qua", "Skip"), p.sub, p.paper, p, .Welcome { step: 0, tour: false })
+                }
+                if step > STEP_LOOK { btn(mut v, "back", tr(s, "Quay lại", "Back"), p, .Hug, 36.0, .Welcome { step: step_before(step), tour: false }) }
+                go_button(s, if step == STEP_ALERTS { tr(s, "Mở GearApp", "Open GearApp") } else { tr(s, "Tiếp", "Next") }, step_after(step), p, mut v)
+            }
+        }
+    }
+}
+
+fn step_title(s: State, step: u64) -> str {
+    let mac = std.os.target() is .MacOs
+    if step == STEP_LOOK { tr(s, "Giao diện", "Appearance") }
+    else if step == STEP_BATTERY { if mac { tr(s, "Pin trên thanh menu", "Battery in the menu bar") } else { tr(s, "Pin trên thanh tác vụ", "Battery on the taskbar") } }
+    else if step == STEP_TRAY { tr(s, "GearApp chạy nền ở đây", "GearApp keeps running here") }
+    else { tr(s, "Thông báo và cập nhật", "Alerts and updates") }
+}
+
+fn step_body(s: State, step: u64) -> str {
+    let mac = std.os.target() is .MacOs
+    if step == STEP_LOOK { return tr(s, "Màu và ngôn ngữ đổi ngay khi bạn chọn.", "Colors and language change as you choose.") }
+    if step == STEP_TRAY {
+        return if mac { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại.", "It watches battery and DPI after you close the window. Click the icon to open it again.") }
+            else { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại, nếu không thấy thì tìm trong mũi tên ^.", "It watches battery and DPI after you close the window. Click the icon to open it again; it may be behind the ^ arrow.") }
+    }
+    if step == STEP_ALERTS { return tr(s, "Thông báo hiện ở góc này của màn hình. Đây là các mẫu.", "Alerts come up in this corner of the screen. These are samples.") }
+    let any = false
+    for d in s.snapshot.devices { if d.n.contains("battery") { any = true } }
+    if !any { return tr(s, "Khi có thiết bị dùng pin, mức pin hiện ở đây.", "The level of a device with a battery shows here.") }
+    if mac { tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt. Bấm vào để xem tất cả.", "The level of each device, always in view. Click it to see them all.") }
+    else { tr(s, "Mức pin của từng thiết bị. Kéo để đổi thứ tự, thả vào ··· để cất bớt, bấm ··· để xem tất cả.", "The level of each device. Drag to reorder, drop on ··· to put away, click ··· to see all.") }
+}
+
+fn step_choices(s: State, p: Palette, step: u64, mut v: ui.View<Msg>) {
+    let high: f32 = 44.0
+    if step == STEP_LOOK {
+        choice_row(mut v, "language", tr(s, "Ngôn ngữ", "Language"), high, p) { mut v => language_picker(s, p, mut v) }
+        choice_row(mut v, "theme", tr(s, "Chủ đề", "Theme"), high, p) { mut v =>
+            seg_track(mut v, "themes", 184.0, [tr(s, "Sáng", "Light"), tr(s, "Tối", "Dark")], if s.prefs.dark_mode { 1 } else { 0 }, p) { i => .SetPref { pref: .DarkMode, on: i == 1 } }
+        }
+    } else if step == STEP_BATTERY {
+        choice_row(mut v, "strip", if std.os.target() is .MacOs { tr(s, "Hiện trên thanh menu", "Show in the menu bar") } else { tr(s, "Hiện trên thanh tác vụ", "Show on the taskbar") }, high, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
+        if std.os.target() is .Windows { choice_row(mut v, "side", tr(s, "Vị trí", "Position"), high, p) { mut v => side_picker(s, p, mut v) } }
+    } else if step == STEP_TRAY {
+        choice_row(mut v, "tray", tr(s, "Chạy nền khi đóng cửa sổ", "Keep running in tray"), high, p) { mut v => pref_switch(s, mut v, .RunInBackground, true, p) }
+        choice_row(mut v, "login", tr(s, "Khởi chạy cùng hệ thống", "Launch at login"), high, p) { mut v => pref_switch(s, mut v, .LaunchAtLogin, true, p) }
+        choice_row(mut v, "hidden", tr(s, "Khởi động ẩn", "Start hidden"), high, p) { mut v => pref_switch(s, mut v, .StartMinimized, s.prefs.launch_at_login, p) }
+    } else {
+        choice_row(mut v, "low", tr(s, "Cảnh báo pin yếu", "Low battery alert"), high, p) { mut v => pref_switch(s, mut v, .LowBattery, true, p) }
+        choice_row(mut v, "charging", tr(s, "Trạng thái sạc", "Charging status"), high, p) { mut v => pref_switch(s, mut v, .Charging, true, p) }
+        choice_row(mut v, "dpi", tr(s, "Thay đổi DPI", "DPI changes"), high, p) { mut v => pref_switch(s, mut v, .DpiChange, true, p) }
+        choice_row(mut v, "every", tr(s, "Tìm bản mới mỗi", "Check for updates every"), high, p) { mut v => interval_picker(s, p, 192.0, mut v) }
+    }
+}
+
+/// What each alert looks like, in its corner. One that is switched off leaves.
+fn sample_alerts(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let name = if first_of(s, "mouse") is .Some(d) { device_title(d) } else if first_of(s, "keyboard") is .Some(d) { device_title(d) } else { tr(s, "Chuột của bạn", "Your mouse") }
+    let dpi = dpi_notice(s, name, 1, 1600)
+    v.col("toasts", ui.Box { w: px(TOAST_W), gap: 10.0 }) { mut v =>
+        if s.prefs.low_battery_alert { sample_alert(mut v, "low", tf(s, "notify.low_battery_title", [("device", name.clone()), ("battery", "20")]), t(s, "notify.low_battery_20"), p) }
+        if s.prefs.charging_alert { sample_alert(mut v, "charging", tf(s, "notify.charging_title", [("device", name.clone())]), tf(s, "notify.charging_body", [("battery", "64")]), p) }
+        if is_on(s.prefs, .DpiChange) { sample_alert(mut v, "dpi", dpi.title, dpi.body, p) }
+    }
+}
+
+fn sample_alert(mut v: ui.View<Msg>, key: str, title: str, body: str, p: Palette) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.paper), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.3, animate: true, fade_enter: true, fade_exit: true })
+    v.row(key, ui.Box { w: .Fill, style: st, gap: 14.0, align: .Center, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 13.0 } }) { mut v =>
+        icon(mut v, "logo", .Logo, 30.0, p.accent)
+        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+            para(mut v, "title", title, 13.5, F_SEMI, p.ink, TOAST_W - 76.0, 19.0)
+            para(mut v, "body", body, 12.5, F_REG, p.sub, TOAST_W - 76.0, 18.0)
+        }
+    }
+}
+
+/// The look of a key on the desk: the one that starts the app is lit, held ones are down.
+fn desk_key(s: State, code: u64, p: Palette) -> KeyLook {
+    let down = s.intro.held.contains(code)
+    if code == ENTER { return KeyLook { face: p.key_sel_bg, edge: p.key_sel_skirt, text: ink(0xffffff), down } }
+    if down { return KeyLook { face: ui.Color.mix_srgb(p.key_face, p.accent, 0.32), edge: ui.Color.mix_srgb(p.key_skirt, p.accent, 0.4), text: p.key_text, down } }
+    KeyLook { face: p.key_face, edge: p.key_skirt, text: p.key_text }
+}
+
+fn go_button(s: State, label: str, step: u64, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.primary), hover_opacity: .Some(0.92), transition: .Snap })
+    v.row("go", ui.Box { style: st, align: .Center, gap: 12.0, w: .Hug, h: px(36.0), pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        say(mut v, "l", label, 13.5, F_SEMI, p.primary_ink)
+        let cap = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(faint(p.primary_ink, 0.45)) })
+        v.row("key", ui.Box { style: cap, w: .Hug, h: px(21.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v => say(mut v, "k", "Enter", 11.0, F_MED, p.primary_ink) }
+    }
+    v.on_click(.Welcome { step, tour: false })
+}
+
+fn choice_row(mut v: ui.View<Msg>, key: str, label: str, high: f32, p: Palette, control: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: px(high) }) { mut v =>
+        hline(mut v, "line", p.edge)
+        v.row("row", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+            say_fill(mut v, "label", label, 13.5, F_MED, p.ink)
+            control(mut v)
+        }
+    }
+}

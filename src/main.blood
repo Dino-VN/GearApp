@@ -1,0 +1,136 @@
+namespace gearapp
+
+struct Options {
+    demo: bool = false
+    background: bool = false
+    relaunch: bool = false
+    size: ui.app.Size = ui.app.Size.new(1000.0, 701.0)
+    setup: TestSetup = TestSetup {}
+}
+
+fn read_options() -> Options needs { std.sys.Env } {
+    let args = std.os.args()
+    let o = Options { demo: args.contains("--demo"), background: args.contains("--background"), relaunch: args.contains("--relaunch") }
+    o.setup.force_demo = std.sys.Env.var("GEARAPP_FORCE_DEMO") is .Some(_)
+    o.setup.initial_device = std.sys.Env.var("GEARAPP_INITIAL_DEVICE") ?? ""
+    if o.setup.force_demo {
+        o.setup.initial_view = std.sys.Env.var("GEARAPP_INITIAL_VIEW") ?? ""
+        o.setup.dark = (std.sys.Env.var("GEARAPP_DARK_MODE") ?? "0") == "1"
+    }
+    if std.sys.Env.var("GEARAPP_WINDOW_SIZE") is .Some(size) {
+        let parts = size.split("x")
+        if parts.len() == 2 {
+            let w = std.num.parse_u64(parts[0]) ?? 1000
+            let h = std.num.parse_u64(parts[1]) ?? 701
+            o.size = ui.app.Size.new(w.to_f32(), h.to_f32())
+        }
+    }
+    move o
+}
+
+fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
+    // The capacities grow on their own; larger ones only reserve memory.
+    let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.app.Size.new(1000.0, 701.0)) }
+    sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, capacity: 1024 })
+    sh.on_close(.Hide)
+    if s.intro.on() {
+        let stage = ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(START_W + 2.0 * START_ROOM, START_H + 2.0 * START_ROOM) }
+        sh.window_with(1, "GearApp intro", ui.app.WindowSpec { kind: stage, capacity: 512 })
+        sh.on_close(.Welcome { step: 0, tour: false })
+    }
+}
+
+fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>) -> (u8, bool) needs { ui.WindowHost, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
+    let r = ui.app.Runner.open<u8, Msg>()
+    defer r.close()
+    defer close_tray()
+    load_fonts(mut r)
+    let core = Core { setup: o.setup.clone(), temp_dir: std.sys.temp_dir() }
+    let s = State { demo: o.demo, hidden: true, prefs: gearapp.settings.AppSettings.load(), i18n: gearapp.i18n.I18n.load() }
+    s.prefs.launch_at_login = gearapp.autostart.is_enabled()
+    if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
+    core.start(mut s)
+    let shown = false
+    let rest = Rest {}
+    let started = std.sys.Clock.now()
+    while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
+        if r.open_error_count() > 0 { return (2, false) }
+        // The window opens hidden, so the native caption never shows.
+        if !shown && install_title_bar() {
+            shown = true
+            s.hidden = o.background
+        }
+        let now = std.sys.Clock.now()
+        let changed = core.turn(mut s, now)
+        while move hid.try_recv() is .Ok(event) { core.on_hid(mut s, move event, now); changed = true }
+        while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
+        core.check_updates_when_due(mut s, now)
+        if !s.effects.is_empty() || !core.notices.is_empty() { core.run_effects(mut s, now); changed = true }
+        for request in std.mem.take(mut core.outbox) { let _ = requests.send(request.clone()) }
+        for job in std.mem.take(mut core.jobs) { let _ = jobs.send(job.clone()) }
+        let chosen = run_tray(mut s)
+        if chosen != 0 { changed = true }
+        if tray_actions(mut s, chosen) { break }
+        if guard.drain() { bring_up(mut s); changed = true }
+        if core.relaunch { break }
+        load_backdrop(mut s, mut r)
+        let was_maximized = s.maximized
+        run_window_ops(mut s)
+        if s.maximized != was_maximized { changed = true }
+        s.now_ms = (now - started) / MS
+        if lab_turn(mut s) { changed = true }
+        if run_intro(mut s, mut r) { changed = true }
+        let moving = s.lab.sim_at > 0 || board_moves(s)
+        // Short movements the engine does not run itself: the theme, the camera and the refresh icons.
+        let gliding = theme_turn(mut s)
+        if pages_turn(mut s) { gliding = true }
+        if !s.hidden && !s.settings && glide_model(mut s.model, s.now_ms) { gliding = true }
+        if s.reload_at == AT_NEXT_TURN { s.reload_at = std.num.max(s.now_ms, 1) }
+        if s.scan_at == AT_NEXT_TURN { s.scan_at = std.num.max(s.now_ms, 1) }
+        if s.sync_at == AT_NEXT_TURN { s.sync_at = std.num.max(s.now_ms, 1) }
+        for at in [s.reload_at, s.scan_at, s.sync_at] { if turning(s, at) { gliding = true } }
+        if moving || gliding { changed = true }
+        refresh_model(mut s, mut r)
+        if probe(mut s, mut r) { changed = true }
+        if changed { r.invalidate_all() }
+        rest_turn(mut rest, s.hidden, changed)
+        r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if core.writes.pending.is_empty() { 100 } else { 40 })
+    }
+    stop_live(mut s)
+    for raw in s.queue { let _ = requests.send(parse_request(raw)) }
+    for request in core.writes.flush_all() { let _ = requests.send(request.clone()) }
+    (0, core.relaunch)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, std.Unsafe } {
+        gearapp.updater.cleanup_old_binary()
+        let o = read_options()
+        let .Primary { guard } = gearapp.single_instance.acquire(!o.background, o.relaunch) else { return 0 }
+        let requests = std.sync.Channel.unbounded<Request>()
+        let hid = std.sync.Channel.unbounded<HidEvent>()
+        let jobs = std.sync.Channel.unbounded<UpdateJob>()
+        let updates = std.sync.Channel.unbounded<UpdateEvent>()
+        let code = 0u8
+        let relaunch = false
+        scope {
+            let scripted = o.setup.force_demo
+            let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
+            let update_task = fork { run_updater(jobs, updates) }
+            let result = run(o, guard, requests, hid, jobs, updates)
+            code = result.0
+            relaunch = result.1
+            requests.close()
+            jobs.close()
+            hid_task.join_ok()
+            update_task.join_ok()
+        }
+        std.sync.Channel.release(move requests)
+        std.sync.Channel.release(move hid)
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move updates)
+        guard.release()
+        if relaunch { let _ = gearapp.process.relaunch(o.background) }
+        code
+    }
+}

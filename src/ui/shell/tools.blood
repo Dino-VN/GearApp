@@ -1,0 +1,102 @@
+// Device tools: which ones exist, their names and icons, and the bottom dock.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum Tool { Dpi, MousePerf, Buttons, Test, Light, Keymap, Hall, Advanced, KeyPerf }
+
+fn tools_for(d: Device) -> Vec<Tool> {
+    if d.kind == "mouse" { return [Tool.Dpi, Tool.MousePerf, Tool.Buttons, Tool.Test] }
+    if flag(d, "has_hall_effect") { return [Tool.Hall, Tool.Advanced, Tool.Keymap, Tool.Light, Tool.KeyPerf] }
+    let proto = txt(d, "proto")
+    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" { return [Tool.Keymap, Tool.Light, Tool.KeyPerf] }
+    if flag(d, "supports_keymap") { return [Tool.Keymap, Tool.Light] }
+    [Tool.Light]
+}
+
+// The `picks` entry which selects a tool: mouse pages 0..3, keyboard pages 0..3 and 5.
+fn tool_page(tool: Tool) -> (str, u64) {
+    match tool {
+        .Dpi => ("mouse", 0)
+        .MousePerf => ("mouse", 1)
+        .Buttons => ("mouse", 2)
+        .Test => ("mouse", 3)
+        .Light => ("kb.tab", 0)
+        .Keymap => ("kb.tab", 1)
+        .Hall => ("kb.tab", 2)
+        .Advanced => ("kb.tab", 3)
+        .KeyPerf => ("kb.tab", 5)
+    }
+}
+
+fn active_tool(s: State, d: Device) -> Tool {
+    let tools = tools_for(d)
+    let page = if d.kind == "mouse" { pick(s, "mouse") } else { kb_tab(s, d) }
+    for tool in tools {
+        let (_, value) = tool_page(tool)
+        if value == page { return tool }
+    }
+    tools[0]
+}
+
+fn tool_label(s: State, tool: Tool) -> str {
+    match tool {
+        .Dpi => tr(s, "Độ nhạy", "Sensitivity")
+        .MousePerf | .KeyPerf => tr(s, "Hiệu suất", "Performance")
+        .Buttons => tr(s, "Gán nút", "Buttons")
+        .Test => tr(s, "Kiểm tra", "Test")
+        .Light => tr(s, "Đèn nền", "Lighting")
+        .Keymap => tr(s, "Gán phím", "Keymap")
+        .Hall => tr(s, "Phím từ", "Actuation")
+        .Advanced => tr(s, "Nâng cao", "Advanced")
+    }
+}
+
+fn tool_icon(tool: Tool) -> Icon {
+    match tool {
+        .Dpi => .Dpi
+        .MousePerf | .KeyPerf => .Perf
+        .Buttons => .MouseClick
+        .Test => .Test
+        .Light => .Backlight
+        .Keymap => .Keymap
+        .Hall => .Actuation
+        .Advanced => .Extra
+    }
+}
+
+fn tool_dock(s: State, d: Device, wide: bool, p: Palette, mut v: ui.View<Msg>) {
+    let tools = tools_for(d)
+    let active = active_tool(s, d)
+    let item_w = if wide { 132.0f32 } else { 85.0f32 }
+    let item_h = if wide { 51.0f32 } else { 61.0f32 }
+    let gap = if wide { 4.0f32 } else { 2.0f32 }
+    let pad = if wide { 8.0f32 } else { 6.0f32 }
+    let count = tools.len().to_f32()
+    let at: u64 = 0
+    for i in 0..tools.len() { if tools[i] == active { at = i } }
+    let st = v.style(subtle(p, ui.Style { radius: 14.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge) }))
+    v.stack("dock", ui.Box { style: st, w: px(count * item_w + (count - 1.0) * gap + 2.0 * pad), h: px(item_h + 2.0 * pad) }) { mut v =>
+        let x = v.spring("x", pad + at.to_f32() * (item_w + gap), crit(420.0))
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, pad, item_w, item_h), radius: 10.0, fill: p.pale })
+        v.row("items", ui.Box { gap, pad: ui.Insets.all(pad) }) { mut v =>
+            for i in 0..tools.len() {
+                let tool = tools[i]
+                let color = mix(p.sub, p.deep, lit(mut v, "on$i", tool == active))
+                let waiting = (tool == .Keymap || tool == .Buttons) && draft_count(s.drafts, d.id) > 0
+                let box = ui.Box { w: px(item_w), h: px(item_h), gap: if wide { 7.0 } else { 5.0 }, align: .Center, justify: .Center }
+                let g = if wide { v.open_row_ix(i, box) } else { v.open_col_ix(i, box) }
+                v.stack("icon", ui.Box { w: px(21.0), h: px(21.0) }) { mut v =>
+                    icon(mut v, "i", tool_icon(tool), 21.0, color)
+                    if waiting {
+                        let come = v.style(arrive(0.0, ui.Style {}))
+                        v.col("waiting", ui.Box { style: come, ..pos(16.0, -2.0) }) { mut v => status_dot(mut v, 7.0, p) }
+                    }
+                }
+                say(mut v, "t", tool_label(s, tool), if wide { 15.0 } else { 12.5 }, if tool == active { F_SEMI } else { F_MED }, color)
+                v.end(move g)
+                let (key, value) = tool_page(tool)
+                v.on_click(.Pick { key, value })
+            }
+        }
+    }
+}

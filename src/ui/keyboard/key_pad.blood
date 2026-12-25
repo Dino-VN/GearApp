@@ -1,0 +1,144 @@
+// The picture of a full keyboard on which a key is chosen, shared by keymaps, advanced keys and
+// mouse buttons. Codes are HID usages.
+namespace gearapp
+
+/// Not a HID usage: the Fn key of the keyboard itself.
+const PAD_FN: u64 = 1000
+/// Empty space.
+const PAD_GAP: u64 = 1001
+
+// (code, hundredths of a key width); every row is 15 keys wide.
+fn pad_rows() -> Vec<Vec<(u64, u64)>> {
+    [
+        [(41u64, 100u64), (PAD_GAP, 100), (58, 100), (59, 100), (60, 100), (61, 100), (PAD_GAP, 50), (62, 100), (63, 100), (64, 100), (65, 100), (PAD_GAP, 50), (66, 100), (67, 100), (68, 100), (69, 100)]
+        [(53, 100), (30, 100), (31, 100), (32, 100), (33, 100), (34, 100), (35, 100), (36, 100), (37, 100), (38, 100), (39, 100), (45, 100), (46, 100), (42, 200)]
+        [(43, 150), (20, 100), (26, 100), (8, 100), (21, 100), (23, 100), (28, 100), (24, 100), (12, 100), (18, 100), (19, 100), (47, 100), (48, 100), (49, 150)]
+        [(57, 175), (4, 100), (22, 100), (7, 100), (9, 100), (10, 100), (11, 100), (13, 100), (14, 100), (15, 100), (51, 100), (52, 100), (40, 225)]
+        [(225, 225), (29, 100), (27, 100), (6, 100), (25, 100), (5, 100), (17, 100), (16, 100), (54, 100), (55, 100), (56, 100), (229, 275)]
+        [(224, 125), (227, 125), (226, 125), (44, 595), (230, 125), (PAD_FN, 125), (101, 155), (228, 125)]
+        [(70, 210), (71, 210), (72, 210), (PAD_GAP, 70), (83, 200), (84, 200), (85, 200), (86, 200)]
+        [(73, 210), (74, 210), (75, 210), (PAD_GAP, 70), (95, 200), (96, 200), (97, 200), (87, 200)]
+        [(76, 210), (77, 210), (78, 210), (PAD_GAP, 70), (92, 200), (93, 200), (94, 200), (99, 200)]
+        [(PAD_GAP, 210), (82, 210), (PAD_GAP, 280), (89, 200), (90, 200), (91, 200), (88, 200)]
+        [(80, 210), (81, 210), (79, 210), (PAD_GAP, 70), (98, 800)]
+    ]
+}
+
+fn pad_label(code: u64) -> str {
+    match code {
+        PAD_FN => "Fn", 42 => "⌫", 224 | 228 => "Ctrl", 225 | 229 => "Shift", 226 | 230 => "Alt", 40 => "Enter"
+        83 => "NumLk", 84 => "/", 85 => "*", 86 => "−", 87 => "+", 88 => "Enter", 99 => "."
+        _ => if code >= 89 && code <= 98 { "${(code - 88) % 10}" } else { hid_label(code) }
+    }
+}
+
+// `fn_key`: whether the Fn key can be chosen. `sel`: the code of the present choice.
+fn key_pad(mut v: ui.View<Msg>, key: str, w: f32, sel: u64, fn_key: bool, p: Palette, send: |u64| -> Msg) {
+    let gap: f32 = 3.0
+    let inset: f32 = 6.0
+    let unit = (w - inset * 2.0 + gap) / 15.0
+    let h = std.f32.clamp(unit * 0.98, 21.0, 30.0)
+    let size = std.f32.clamp(unit * 0.41, 9.0, 12.0)
+    let tray = v.style(ui.Style { radius: 11.0, bg: .Some(p.inset) })
+    let plain = v.style(ui.Style { radius: 5.0, bg: .Some(p.surface), hover_bg: .Some(p.pale), border_w: 1.0, border: .Some(p.ctrl_edge), hover_border: .Some(p.accent), transition: .Snap })
+    let dim = v.style(ui.Style { radius: 5.0, bg: .Some(p.soft), hover_bg: .Some(p.pale), border_w: 1.0, border: .Some(p.ctrl_edge), hover_border: .Some(p.accent), transition: .Snap })
+    let chosen = v.style(ui.Style { radius: 5.0, bg: .Some(p.key_sel_bg), border_w: 1.0, border: .Some(p.key_sel_skirt), transition: .Snap })
+    let ink_plain = v.style(ui.Style { font: font(size, F_MED), color: .Some(p.ink), text_align: .Some(.Center) })
+    let ink_dim = v.style(ui.Style { font: font(std.f32.max(size - 1.0, 9.0), F_MED), color: .Some(p.sub), text_align: .Some(.Center) })
+    let ink_on = v.style(ui.Style { font: font(size, F_BOLD), color: .Some(ink(0xffffff)), text_align: .Some(.Center) })
+    let rows = pad_rows()
+    v.col(key, ui.Box { style: tray, w: px(w), gap, pad: ui.Insets.all(inset) }) { mut v =>
+        for r in 0..rows.len() {
+            if r == 1 || r == 6 { v.spacer("s$r", .Fill, px(3.0)) }
+            v.row_ix(r, ui.Box { h: px(h) }) { mut v =>
+                let x: u64 = 0
+                for i in 0..rows[r].len() {
+                    let (code, width) = rows[r][i]
+                    // Each key ends where the next one starts, so the rows stay flush on whole pixels.
+                    let from = std.f32.round(x.to_f32() / 100.0 * unit)
+                    x += width
+                    let to = std.f32.round(x.to_f32() / 100.0 * unit)
+                    if code == PAD_GAP || (code == PAD_FN && !fn_key) { v.spacer("g$i", px(to - from), px(1.0)); continue }
+                    let word = is_modifier(code) || r > 5 && code < 84
+                    let st = if code == sel { chosen } else if word { dim } else { plain }
+                    let text = if code == sel { ink_on } else if word { ink_dim } else { ink_plain }
+                    v.row("k$code", ui.Box { style: st, w: px(to - from - gap), h: px(h), align: .Center }) { mut v =>
+                        v.text_box("l", pad_label(code), .Fill, px(line_h(size)), text)
+                    }
+                    v.on_click(send(code))
+                    v.spacer("e$i", px(gap), px(1.0))
+                }
+            }
+        }
+    }
+}
+
+const MODS: [(u64, str); 4] = [(1, "Ctrl"), (2, "Shift"), (4, "Alt"), (8, "Win")]
+
+// "Held with": the modifiers which go with the chosen key.
+fn mods_row(s: State, mut v: ui.View<Msg>, w: f32, mods: u64, able: bool, p: Palette, send: |u64| -> Msg) {
+    let label = tr(s, "Giữ kèm", "Held with")
+    let lw = std.f32.ceil(v.measure_text(label, font(12.0, F_MED))) + 6.0
+    v.row("mods", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        v.row("l", ui.Box { w: px(lw) }) { mut v => say(mut v, "t", label, 12.0, F_MED, p.sub) }
+        for (bit, name) in MODS { option_h(mut v, name, name, able && mods & bit != 0, able, (w - lw - 20.0) / 4.0, 30.0, p, send(bit)) }
+    }
+}
+
+// Common shortcuts as (modifiers, code).
+fn pad_shortcuts() -> Vec<(u64, u64)> { [(1u64, 6u64), (1, 25), (1, 27), (1, 29), (1, 4), (4, 43), (8, 7), (10, 22), (3, 41)] }
+
+fn shortcut_row(s: State, mut v: ui.View<Msg>, w: f32, mods: u64, code: u64, p: Palette, send: |u64, u64| -> Msg) {
+    let list = pad_shortcuts()
+    let labels: Vec<str> = []
+    let sel = list.len()
+    for i in 0..list.len() {
+        labels.push(kb_label(kb_entry(list[i].1, list[i].0), ""))
+        if list[i].0 == mods && list[i].1 == code { sel = i }
+    }
+    v.col("shortcuts", ui.Box { gap: 7.0 }) { mut v =>
+        say(mut v, "t", tr(s, "Tổ hợp hay dùng", "Common shortcuts"), 12.0, F_MED, p.sub)
+        chip_flow(mut v, "o", 5.0, w, labels, sel, p) { i => send(list[i].0, list[i].1) }
+    }
+}
+
+// Waits for the next key or shortcut while `on`. A click has given it the focus.
+fn capture_button(s: State, mut v: ui.View<Msg>, on: bool, p: Palette, move toggle: Msg, move cancel: Msg, send: |u64, u64| -> Msg) {
+    let st = v.style(ui.Style {
+        radius: 9.0, border_w: 1.0, border: .Some(if on { p.accent } else { p.ctrl_edge })
+        bg: .Some(if on { p.pale } else { p.surface }), hover_bg: .Some(if on { p.pale } else { p.soft }), transition: .Snap
+    })
+    let label = if on { tr(s, "Đang chờ… nhấn phím hoặc tổ hợp (Esc để hủy)", "Waiting… press a key or shortcut (Esc cancels)") } else { tr(s, "Nhấn phím thật để chọn", "Press a real key to choose it") }
+    v.row("record", ui.Box { style: st, h: px(34.0), align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+        icon(mut v, "i", .Keyboard, 16.0, if on { p.deep } else { p.sub })
+        say(mut v, "l", label, 12.5, F_MED, if on { p.deep } else { p.ink })
+    }
+    v.on_input { move e =>
+        let (mods, code) = match e.kind {
+            .Down { button: .Left, .. } => return .Send(toggle.clone())
+            .Key { key, repeat } => if repeat || !on { return .Pass } else { (hid_mods(e.mods), hid_of_key(key)) }
+            .Text { text } => if text.is_empty() || !on { return .Pass } else { (hid_mods(e.mods), hid_of_char(text.byte(0).to_u32())) }
+            _ => return .Pass
+        }
+        if code == 0x29 && mods == 0 { return .Send(cancel.clone()) }
+        if code == 0 { return .Take }
+        .Send(send(mods, code))
+    }
+}
+
+// What a key does now: its cap, an arrow and its function.
+fn bind_head(mut v: ui.View<Msg>, name: str, value: str, state: str, tint: ui.Color, p: Palette) {
+    v.row("now", ui.Box { h: px(44.0), align: .Center, gap: 10.0 }) { mut v =>
+        let skirt = v.style(ui.Style { radius: 8.0, bg: .Some(p.key_skirt) })
+        let face = v.style(ui.Style { radius: 8.0, bg: .Some(p.key_face), border_w: 1.0, border: .Some(p.key_skirt) })
+        v.col("cap", ui.Box { style: skirt, w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 } }) { mut v =>
+            let w = std.f32.max(std.f32.ceil(v.measure_text(name, font(14.0, F_BOLD))) + 22.0, 42.0)
+            v.row("face", ui.Box { style: face, w: px(w), h: px(38.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", name, 14.0, F_BOLD, p.key_text) }
+        }
+        icon(mut v, "to", .ChevronRight, 16.0, p.sub)
+        v.col("value", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            say_fill(mut v, "t", value, 14.5, F_SEMI, p.ink)
+            say_fill(mut v, "s", state, 11.5, F_MED, tint)
+        }
+    }
+}

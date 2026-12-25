@@ -1,0 +1,298 @@
+namespace gearapp
+
+// The firmware reserves two bits per DKS point.
+fn kb_trigger(point: u64) -> u64 {
+    if point < 4 { 1u64 << (point * 2) } else { 0 }
+}
+const KIND_DKS: u64 = 1
+const KIND_TAP: u64 = 2
+const KIND_TOGGLE: u64 = 3
+const KIND_SOCD: u64 = 4
+
+// Travel curve of a behavior, 61x41.
+fn kind_curve(mut v: ui.View<Msg>, kind: u64, p: Palette) {
+    let kx: f32 = 61.0 / 64.0
+    let ky: f32 = 41.0 / 42.0
+    let line: Vec<(f32, f32)> = match kind {
+        1 => [(6.0, 7.0), (21.0, 31.0), (42.0, 31.0), (57.0, 7.0)]
+        2 => [(6.0, 33.0), (6.0, 12.0), (16.0, 12.0), (16.0, 33.0), (28.0, 33.0), (28.0, 12.0), (57.0, 12.0), (57.0, 33.0)]
+        3 => [(5.0, 32.0), (15.0, 32.0), (15.0, 10.0), (48.0, 10.0), (48.0, 32.0), (58.0, 32.0)]
+        _ => [(7.0, 11.0), (27.0, 31.0), (37.0, 31.0), (57.0, 11.0)]
+    }
+    let dots: Vec<(f32, f32)> = match kind {
+        1 => [(13.0, 18.0), (21.0, 31.0), (42.0, 31.0), (50.0, 18.0)]
+        2 => [(11.0, 12.0), (43.0, 12.0)]
+        3 => [(15.0, 10.0), (48.0, 32.0)]
+        _ => [(7.0, 11.0), (57.0, 11.0)]
+    }
+    v.stack("curve", ui.Box { w: px(61.0), h: px(41.0) }) { mut v =>
+        v.canvas_static("c", ui.Size { w: 61.0, h: 41.0 }) { mut c =>
+            for y in [10.0f32, 34.0] {
+                for i in 0..8u64 {
+                    let x = 4.0 + i.to_f32() * 7.0
+                    c.line(point(x * kx, y * ky), point((x + 3.0) * kx, y * ky), ui.canvas.StrokeStyle { width: 1.0, ink: blend(p.paper, p.tick, 0.55) })
+                }
+            }
+            for i in 1..line.len() { c.line(point(line[i - 1].0 * kx, line[i - 1].1 * ky), point(line[i].0 * kx, line[i].1 * ky), ui.canvas.StrokeStyle { width: 2.2, ink: p.accent }) }
+        }
+        v.stack("dots", ui.Box { h: .Fill }) { mut v =>
+            for (x, y) in dots { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x * kx - 3.2, y * ky - 3.2, 6.4, 6.4), radius: 3.2, fill: p.accent }) }
+        }
+    }
+}
+
+fn number_dot(mut v: ui.View<Msg>, key: str, n: u64, p: Palette) {
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(p.primary) })
+    v.row(key, ui.Box { style: st, w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "n", "$n", 10.5, F_BOLD, p.primary_ink) }
+}
+
+// The four DKS points over the key travel, `w` x 108.
+fn dks_plot(s: State, mut v: ui.View<Msg>, travel: u64, label: str, w: f32, p: Palette) {
+    let deep = 40.0 + 36.0 * std.f32.clamp(um(travel), 0.1, 4.0) / 4.0
+    let k = w / 300.0
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge), clip_children: true })
+    v.stack("plot", ui.Box { style: st, w: px(w), h: px(108.0) }) { mut v =>
+        v.canvas_static("c", ui.Size { w, h: 108.0 }) { mut c =>
+            for y in [34.0f32, deep] { c.line(point(14.0 * k, y), point(286.0 * k, y), ui.canvas.StrokeStyle { width: 1.0, ink: blend(p.surface, p.tick, 0.65) }) }
+            let at = [(35.0f32, 12.0f32), (59.0, 34.0), (100.0, deep), (200.0, deep), (241.0, 34.0), (265.0, 12.0)]
+            for i in 1..6u64 { c.line(point(at[i - 1].0 * k, at[i - 1].1), point(at[i].0 * k, at[i].1), ui.canvas.StrokeStyle { width: 2.4, ink: p.accent }) }
+        }
+        let right = tr(s, "Nhả ↑", "Release ↑")
+        v.col("press", pos(49.0 * k + 3.0, 5.0)) { mut v => say(mut v, "t", tr(s, "Nhấn ↓", "Press ↓"), 10.5, F_MED, p.mut_text) }
+        v.col("lift", pos(w - 49.0 * k - 3.0 - std.f32.ceil(v.measure_text(right, font(10.5, F_MED))), 5.0)) { mut v => say(mut v, "t", right, 10.5, F_MED, p.mut_text) }
+        v.col("deep", pos_bc(5.0)) { mut v => say(mut v, "t", label, 11.0, F_SEMI, p.deep) }
+        let dots = [(0.196f32, 34.0f32), (0.333, deep), (0.666, deep), (0.803, 34.0)]
+        for i in 0..4u64 { v.col("d$i", pos(dots[i].0 * w - 10.0, dots[i].1 - 10.0)) { mut v => number_dot(mut v, "n", i + 1, p) } }
+    }
+}
+
+// Bordered figure with two captioned keycaps.
+fn pair_figure(mut v: ui.View<Msg>, w: f32, h: f32, a: str, a_note: str, b: str, b_note: str, arrow: bool, p: Palette) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge) })
+    v.row("figure", ui.Box { style: st, w: px(w), h: px(h), align: .Center }) { mut v =>
+        captioned_key(mut v, "a", a, a_note, p)
+        if arrow { say(mut v, "m", "↔", 16.0, F_BOLD, p.accent) } else { vline(mut v, "m", 34.0, p.edge) }
+        captioned_key(mut v, "b", b, b_note, p)
+    }
+}
+
+fn captioned_key(mut v: ui.View<Msg>, key: str, name: str, text: str, p: Palette) {
+    v.col(key, ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+        key_badge(mut v, "k", name, true, p)
+        say(mut v, "t", text, 11.0, F_REG, p.sub)
+    }
+}
+
+// Label on the left, button with the current action on the right.
+fn action_row(mut v: ui.View<Msg>, key: str, n: u64, title: str, action: str, dim: bool, p: Palette, move msg: Msg) {
+    v.row(key, ui.Box { h: px(30.0), align: .Center, gap: 8.0 }) { mut v =>
+        if n > 0 { number_dot(mut v, "n", n, p) }
+        say_fill(mut v, "t", title, 12.5, F_REG, p.ink)
+        let st = v.style(ui.Style { opacity: if dim { 0.75 } else { 1.0 } })
+        v.row("b", ui.Box { style: st, w: .Hug }) { mut v => btn(mut v, "pick", "$action  ›", p, .Hug, 30.0, move msg) }
+    }
+}
+
+fn open_picker(d: Device, slot: u64, target: u64, step: str, current: str) -> Msg {
+    kb_send(.Pick { picker: .Some(Picker { slot, target, step: "${kb_name(d, slot)} · $step", current: current.clone() }) })
+}
+
+fn kind_of(mode: u64) -> u64 { match mode { 2 => KIND_DKS, 3 => KIND_TAP, 4 | 5 => KIND_TOGGLE, 7 => KIND_SOCD, _ => 0 } }
+
+// The SOCD pair behind the selection.
+fn active_pair(s: State, d: Device) -> Option<(u64, u64)> {
+    if s.kb_sel.is_empty() || s.kb_sel.len() > 2 { return .None }
+    let slot = s.kb_sel[0]
+    let partner = num(d, "keys.$slot.socd_partner", 255)
+    if num(d, "keys.$slot.mode") != 7 || partner > 127 || partner == slot { return .None }
+    if s.kb_sel.len() == 2 && s.kb_sel[1] != partner { return .None }
+    .Some((slot, partner))
+}
+
+fn kb_advanced(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let single = s.kb_sel.len() == 1
+    let mode = if single { num(d, "keys.${s.kb_sel[0]}.mode") } else { 0u64 }
+    let kind = kind_of(mode)
+    let pair = active_pair(s, d)
+    if pick(s, "kb.change") == 1 || (pair is .None && (!single || kind == 0 || kind == KIND_SOCD)) {
+        advanced_choice(s, d, kind, pair is .Some(_), w, p, mut v)
+        return
+    }
+    if pair is .Some(both) {
+        socd_editor(s, d, both.0, both.1, w, p, mut v)
+        return
+    }
+    let slot = s.kb_sel[0]
+    kb_group(mut v, "head", p) { mut v =>
+        v.row("r", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+            v.row("l", ui.Box { w: .Fill, align: .Center, gap: 7.0 }) { mut v =>
+                key_badge(mut v, "k", kb_name(d, slot), true, p)
+                say(mut v, "t", match kind { KIND_DKS => "DKS", KIND_TAP => "Mod-Tap", _ => "Toggle" }, 14.0, F_SEMI, p.ink)
+                btn_help(mut v, "h", p, help_msg(HELP_DKS + kind - 1))
+            }
+            btn(mut v, "change", tr(s, "Đổi kiểu", "Change type"), p, .Hug, 28.0, kb_pick("kb.change", 1))
+        }
+    }
+    kb_group(mut v, "edit$kind", p) { mut v =>
+        match kind {
+            KIND_DKS => dks_editor(s, d, slot, w, p, mut v)
+            KIND_TAP => tap_editor(s, d, slot, w, p, mut v)
+            _ => toggle_editor(s, d, slot, mode, w, p, mut v)
+        }
+    }
+    v.col("clear", ui.Box { pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        btn_danger_w(mut v, "b", tr(s, "Xóa cấu hình nâng cao", "Clear advanced behavior"), p, .Fill, kb_send(.ClearAdvanced))
+    }
+}
+
+fn advanced_choice(s: State, d: Device, kind: u64, paired: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let n = s.kb_sel.len()
+    v.col("choose", ui.Box { gap: 10.0, pad: ui.Insets.xy(0.0, 15.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if n == 1 || n == 2 { key_badge(mut v, "a", kb_name(d, s.kb_sel[0]), true, p) }
+            if n == 2 {
+                say(mut v, "m", "↔", 13.0, F_REG, p.sub)
+                key_badge(mut v, "b", kb_name(d, s.kb_sel[1]), true, p)
+            }
+            say(mut v, "t", if n == 2 { tr(s, "Ghép cặp SOCD", "Pair SOCD") } else if n == 1 { tr(s, "Chọn kiểu", "Choose behavior") } else { tr(s, "Bốn cách dùng một phím", "Four ways to use a key") }, 13.5, F_SEMI, p.ink)
+        }
+        if n == 2 {
+            kb_hint(mut v, "two", tr(s, "Đang chọn 2 phím: bấm SOCD / Snap Tap bên dưới để ghép cặp, hoặc chọn 1 phím cho DKS / Mod-Tap / Toggle.", "Two keys selected: click SOCD / Snap Tap below to pair them, or select 1 key for DKS / Mod-Tap / Toggle."), 12.0, w, p)
+        } else if n != 1 {
+            kb_hint(mut v, "none", tr(s, "Chọn một phím trên sơ đồ trước khi thiết lập.", "Select a single key on the board to configure it."), 12.0, w, p)
+        }
+        v.col("kinds", ui.Box {}) { mut v =>
+            kind_row(s, KIND_DKS, "DKS", tr(s, "Gán tối đa 4 hành động theo độ sâu khi nhấn và nhả.", "Assign up to 4 actions across press and release depth."), kind, paired, w, p, mut v)
+            kind_row(s, KIND_TAP, "Mod-Tap", tr(s, "Bấm nhanh ra một phím, giữ lâu ra phím khác.", "Tap for one key, hold for another."), kind, paired, w, p, mut v)
+            kind_row(s, KIND_TOGGLE, "Toggle", tr(s, "Bấm 1 lần để giữ liên tục hoặc nhấn lặp, bấm lại để dừng.", "Tap once to hold continuously or auto-repeat, tap again to stop."), kind, paired, w, p, mut v)
+            kind_row(s, KIND_SOCD, "SOCD / Snap Tap", tr(s, "Ghép hai phím để ưu tiên phím được nhấn sau.", "Pair two keys so the most recently pressed key wins."), kind, paired, w, p, mut v)
+        }
+        if pick(s, "kb.change") == 1 && (n == 1 || paired) { btn(mut v, "cancel", tr(s, "Hủy", "Cancel"), p, .Hug, 32.0, kb_pick("kb.change", 0)) }
+    }
+}
+
+fn kind_row(s: State, which: u64, name: str, text: str, kind: u64, paired: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let n = s.kb_sel.len()
+    let live = which == KIND_SOCD || n == 1
+    let on = kind == which || (which == KIND_SOCD && paired)
+    v.row("kind$which", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        let st = v.style(ui.Style { hover_bg: if live { .Some(blend(p.paper, p.hover, p.hover_a)) } else { .None }, transition: .Snap })
+        v.row("card", ui.Box { style: st, w: .Fill, align: .Center, gap: 15.0, pad: ui.Insets.xy(4.0, 16.0) }) { mut v =>
+            kind_curve(mut v, which, p)
+            v.col("l", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                say(mut v, "n", name, 14.0, F_SEMI, p.ink)
+                para(mut v, "t", text, 12.0, F_REG, p.mut_text, w - 36.0 - 8.0 - 76.0 - if live { 25.0 } else { 0.0 }, 17.5)
+            }
+            if live { say(mut v, "go", if on { "✓" } else { "›" }, 14.0, F_BOLD, if on { p.deep } else { p.mut_text }) }
+        }
+        if which == KIND_SOCD {
+            v.on_click(kb_send(if n == 2 { .Socd { a: s.kb_sel[0], b: s.kb_sel[1], on: !paired } } else { .NeedPair }))
+        } else if live {
+            v.on_click(kb_send(.Advanced { kind: which }))
+        }
+        v.row("help", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { mut v =>
+            btn_help(mut v, "h", p, help_msg(if which == KIND_SOCD { HELP_SOCD } else { HELP_DKS + which - 1 }))
+        }
+    }
+    hline(mut v, "line$which", p.edge)
+}
+
+fn socd_editor(s: State, d: Device, a: u64, b: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let one = kb_name(d, a)
+    let two = kb_name(d, b)
+    kb_group(mut v, "head", p) { mut v =>
+        v.row("r", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.row("l", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                key_badge(mut v, "a", one, true, p)
+                say(mut v, "m", "↔", 12.5, F_REG, p.sub)
+                key_badge(mut v, "b", two, true, p)
+                say(mut v, "t", "SOCD", 14.0, F_SEMI, p.ink)
+                btn_help(mut v, "h", p, help_msg(HELP_SOCD))
+            }
+            if s.kb_sel.len() == 1 { btn(mut v, "change", tr(s, "Đổi kiểu", "Change type"), p, .Hug, 28.0, kb_pick("kb.change", 1)) }
+        }
+    }
+    kb_group(mut v, "pair", p) { mut v =>
+        say(mut v, "t", tr(s, "Cặp Snap Tap đang bật", "Active Snap Tap pair"), 13.0, F_SEMI, p.ink)
+        pair_figure(mut v, w, 82.0, one, tr(s, "Phím 1", "Key 1"), two, tr(s, "Phím 2", "Key 2"), true, p)
+        kb_hint(mut v, "d", tr(s, "Khi nhấn đồng thời $one và $two, phím bấm sau sẽ được ưu tiên ngay lập tức mà không cần nhả phím trước.", "When $one and $two are held at the same time, the most recently pressed key takes priority immediately without needing to release the first key."), 12.0, w, p)
+    }
+    v.col("clear", ui.Box { pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        btn_danger_w(mut v, "b", tr(s, "Gỡ cặp SOCD", "Unpair SOCD"), p, .Fill, kb_send(.Socd { a, b, on: false }))
+    }
+}
+
+fn dks_editor(s: State, d: Device, slot: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let c = kb_dks_of(d, slot)
+    dks_plot(s, mut v, c.travel, kb_mm(d, c.travel), w, p)
+    kb_slider(mut v, "deep", s, tr(s, "Điểm nhấn sâu", "Deep press"), kb_mm(d, c.travel), KbSlide { which: .Dks, value: c.travel, lo: kb_travel_min(d), hi: kb_travel_max(d), step: kb_step_of(d) }, w, p)
+    kb_hint(mut v, "t", tr(s, "Chọn hành động theo số trên hình. Bỏ trống mốc không dùng.", "Assign actions matching the numbered points. Leave unused points empty."), 11.5, w, p)
+    let names = [tr(s, "Nhấn nông", "Light press"), tr(s, "Nhấn sâu", "Deep press"), tr(s, "Nhả sâu", "Deep release"), tr(s, "Nhả nông", "Light release")]
+    for i in 0..4u64 {
+        let empty = c.keys[i] == NO_KEY_ENTRY
+        action_row(mut v, "stage$i", i + 1, names[i], kb_label(c.keys[i], tr(s, "Chọn phím", "Choose key")), empty, p, open_picker(d, slot, i, names[i], c.keys[i]))
+    }
+}
+
+fn tap_editor(s: State, d: Device, slot: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let c = kb_tap_of(d, slot)
+    let none = tr(s, "Chọn phím", "Choose key")
+    let tap = kb_label(c.tap, none)
+    let hold = kb_label(c.hold, none)
+    let short = tr(s, "Bấm nhanh", "Tap")
+    let long = tr(s, "Giữ lâu", "Hold")
+    pair_figure(mut v, w, 78.0, tap, short, hold, long, false, p)
+    action_row(mut v, "tap", 0, short, tap, false, p, open_picker(d, slot, 4, short, c.tap))
+    action_row(mut v, "hold", 0, long, hold, false, p, open_picker(d, slot, 5, long, c.hold))
+    kb_slider(mut v, "ms", s, tr(s, "Ngưỡng giữ", "Hold threshold"), "${c.ms} ms", KbSlide { which: .Hold, value: c.ms, lo: 50, hi: 1000, step: 10 }, w, p)
+    kb_hint(mut v, "t", tr(s, "Thả trước ${c.ms} ms để gửi $tap. Giữ từ ${c.ms} ms để gửi $hold.", "Release before ${c.ms} ms for $tap. Hold for ${c.ms} ms or more for $hold."), 11.5, w, p)
+}
+
+fn toggle_editor(s: State, d: Device, slot: u64, mode: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let hold = mode != 5
+    let entry = kb_toggle_entry(d, slot)
+    let out = kb_label(entry, tr(s, "Chưa gán", "Unassigned"))
+    let title = tr(s, "Phím đầu ra", "Output key")
+    say(mut v, "t", tr(s, "Chế độ bật / tắt", "Toggle mode"), 13.0, F_SEMI, p.ink)
+    action_row(mut v, "out", 0, title, out, false, p, open_picker(d, slot, 6, title, entry))
+    seg_track(mut v, "mode", w, [tr(s, "Giữ liên tục", "Toggle hold"), tr(s, "Nhấn lặp", "Auto-repeat")], if hold { 0 } else { 1 }, p) { i => kb_send(.Toggle { hold: i == 0 }) }
+    pair_figure(mut v, w, 78.0, if hold { "$out ↓" } else { "$out ×∞" }, tr(s, "Lần bấm 1", "1st tap"), if hold { "$out ↑" } else { tr(s, "Dừng", "Stop") }, tr(s, "Lần bấm 2", "2nd tap"), false, p)
+    kb_hint(mut v, "d", if hold { tr(s, "Bấm 1 lần để giữ phím liên tục kể cả khi thả tay. Bấm lần nữa để nhả.", "Tap once to keep the key held down after lifting your finger. Tap again to release.") }
+        else { tr(s, "Bấm 1 lần để tự động nhấn lặp phím liên tục. Bấm lần nữa để dừng.", "Tap once for continuous automatic rapid-fire presses. Tap again to stop.") }, 11.5, w, p)
+}
+
+// Chooses the action of a DKS stage, a Mod-Tap half or a Toggle key.
+fn picker_modal(s: State, a: Picker, p: Palette, mut v: ui.View<Msg>) {
+    let e = entry_bytes(a.current)
+    let sel = if a.current == kb_entry(0) { PAD_FN } else if e[0] == 0 { e[2] } else { 0 }
+    let close = kb_send(.Pick { picker: .None })
+    modal_card(mut v, "picker", 540.0, p, close) { mut v =>
+        v.col("in", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            modal_head(mut v, a.step, p, close.clone())
+            key_pad(mut v, "pad", 500.0, sel, true, p) { code => kb_send(.Choose { entry: if code == PAD_FN { kb_entry(0) } else { kb_entry(code) } }) }
+            v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let text = if a.listen { tr(s, "Nhấn phím bất kỳ…", "Press any key…") } else { tr(s, "Nhấn phím thật để chọn", "Press a real key to choose it") }
+                choice(mut v, "listen", text, a.listen, .Hug, 32.0, p, kb_send(.PickListen))
+                if a.listen { capture_key(mut v) }
+                v.spacer("s", .Fill, px(1.0))
+                if a.target < 4 && a.current != NO_KEY_ENTRY { btn_danger(mut v, "clear", tr(s, "Bỏ gán", "Unassign"), p, kb_send(.Choose { entry: NO_KEY_ENTRY })) }
+                btn(mut v, "cancel", tr(s, "Hủy", "Cancel"), p, .Hug, 32.0, close.clone())
+            }
+        }
+    }
+}
+
+// The next key pressed while the button just drawn has the focus becomes the action.
+fn capture_key(mut v: ui.View<Msg>) {
+    v.on_input { move e =>
+        let hid = match e.kind {
+            .Key { key, .. } => hid_of_key(key)
+            .Text { text } => if text.is_empty() { 0 } else { hid_of_char(text.byte(0).to_u32()) }
+            .Mods => mods_hid(e.mods)
+            _ => return .Pass
+        }
+        if hid == 0 { .Pass } else { .Send(kb_send(.Choose { entry: kb_entry(hid) })) }
+    }
+}
+
+fn mods_hid(m: ui.Mods) -> u64 { if m.shift { 225 } else if m.ctrl { 224 } else if m.opt { 226 } else if m.cmd { 227 } else { 0 } }

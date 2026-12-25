@@ -1,0 +1,106 @@
+// Reads back where the last frame put a few nodes: the main scroll area for its scrollbar and the
+// control the guide points at. The interface gets both one frame later through `State`.
+namespace gearapp
+
+@derive(Copy, Eq)
+struct Scroller { view: f32 = 0.0, most: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy, Eq)
+struct Mark { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+const WORKSPACE: str = "page/workspace"
+
+fn content_path(s: State) -> str { "$WORKSPACE/stage/column/content/${s.selected}" }
+
+// Path of the scrolling panel below the root node.
+fn scroll_path(s: State) -> str {
+    if s.settings { return "page/settings/pane/scroll${std.num.min(pick(s, "settings"), 2)}" }
+    for d in s.snapshot.devices {
+        if d.id == s.selected { return "$WORKSPACE/inspector/body/${panel_key(s, d)}" }
+    }
+    ""
+}
+
+fn target_path(s: State) -> str {
+    if s.tour == 0 { return if pick(s, "dialog") == DIALOG_HELP { "page/header/in/guide" } else { "" } }
+    match tour_step(s).target {
+        .Connect => "page/stage/empty/card"
+        .Devices => "$WORKSPACE/rail"
+        .Tools => "$WORKSPACE/stage/column/tools/dock"
+        .Inspector => "$WORKSPACE/inspector"
+        .MousePreview => "${content_path(s)}/model-stage/visual"
+        .BoardPreview => "${content_path(s)}/keyboard/board"
+        .Lab => "${content_path(s)}/keyboard/lab-at/lab"
+        .Dpi => "${scroll_path(s)}/active"
+        .Actuation => "${scroll_path(s)}/act"
+        .RapidTrigger => "${scroll_path(s)}/rt"
+        .SavedKeys => ""
+    }
+}
+
+fn node_id(path: str) -> ui.Id {
+    let id = ui.key("root")
+    for part in path.split("/") { id = id.child(part) }
+    id
+}
+
+fn node_mark(scene: ui.Scene<Msg>, path: str) -> Option<Mark> {
+    if path.is_empty() { return .None }
+    let r = scene.rect_of(node_id(path))?
+    .Some(Mark { x: r.x, y: r.y, w: r.w, h: r.h })
+}
+
+// True when something moved and the window must be drawn again.
+fn probe(mut s: State, mut r: ui.app.Runner<u8, Msg>) -> bool {
+    let .Some(ix) = r.find_slot(0) else { return false }
+    let path = scroll_path(s)
+    let aim = target_path(s)
+    let seen = s.scroller
+    let mark: Option<Mark> = .None
+    let lab_h: f32 = 0.0
+    if r.take_slot(ix) is .Some(slot) {
+        defer r.restore_slot(ix, move slot)
+        let area = node_mark(slot.session.scene, path)
+        if area is .Some(a) {
+            seen.view = a.h
+            // Nothing is reported while a dialog covers the panel; the last range stays valid.
+            if slot.session.scene.scroll_range(a.x + 2.0, a.y + a.h / 2.0) is .Some(range) { seen.most = range.most }
+            seen.y = slot.session.scene.scroll_of(node_id(path))
+        } else {
+            seen = Scroller {}
+        }
+        mark = node_mark(slot.session.scene, aim)
+        if node_mark(slot.session.scene, "${content_path(s)}/keyboard/lab-at/lab") is .Some(m) { lab_h = m.h }
+        // The tour brings its row into view; the panel can't be scrolled by hand meanwhile.
+        if s.tour > 0 && mark is .Some(m) && area is .Some(a) && aim.starts_with("$path/") {
+            let below = std.f32.min(m.y + m.h + 12.0 - a.y - a.h, m.y - a.y - 12.0)
+            let by = if m.y < a.y { m.y - a.y - 12.0 } else { std.f32.max(below, 0.0) }
+            let to = std.f32.clamp(seen.y + by, 0.0, seen.most)
+            if std.f32.abs(to - seen.y) > 0.5 && slot.session.scene.eph.scroll_by(node_id(path), to - seen.y, seen.most, slot.session.scene.now_ns) {
+                mark = .Some(Mark { y: m.y - (to - seen.y), ..m })
+                seen.y = to
+            }
+        }
+        // Rows below the fold are cut off at the edge of the panel.
+        if mark is .Some(m) && area is .Some(a) && aim.starts_with(path) {
+            let top = std.f32.max(m.y, a.y)
+            let end = std.f32.min(m.y + m.h, a.y + a.h)
+            mark = if end > top { .Some(Mark { x: std.f32.max(m.x, a.x), y: top, w: std.f32.min(m.w, a.w), h: end - top }) } else { .None }
+        }
+    }
+    if lab_h > 100.0 { s.lab_h = lab_h }
+    let first = s.tour > 0 && !s.tour_aimed
+    if first { s.tour_aimed = true }
+    if seen == s.scroller && mark == s.mark { return first }
+    s.scroller = seen
+    s.mark = mark
+    true
+}
+
+// Thumb of the main scroll area at the right edge of its `w` wide stack.
+fn scrollbar(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    if scroll_thumb(s.scroller.view, s.scroller.most, s.scroller.y) is .Some(thumb) {
+        let st = v.style(ui.Style { radius: 2.5, bg: .Some(blend(p.paper, ink(if p.dark > 0.5 { 0xd9f0e8 } else { 0x21332e }), if p.dark > 0.5 { 0.28 } else { 0.24 })) })
+        v.col("thumb", pos(w - 8.0, thumb.0)) { mut v => v.rect("r", ui.Box { style: st, w: px(5.0), h: px(thumb.1) }) }
+    }
+}

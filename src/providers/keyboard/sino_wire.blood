@@ -1,0 +1,211 @@
+/// Packets of the Sinowealth keyboards (AULA and MCHOSE), and what their bytes mean.
+/// Port of src/providers/{aula,mchose}/protocol.rs. Nothing here talks to hardware.
+namespace gearapp
+
+/// The 520-byte feature report of the cable. `size` is the length in the header.
+fn sino_report(rid: u8, cmd: u8, sub: u8, size: u64, data: [u8]) -> Vec<u8> {
+    if size > 512 || data.len() > 512 { return [] }
+    let packet = Vec.filled<u8>(520, 0)
+    packet[0] = rid
+    packet[1] = cmd
+    packet[2] = sub
+    packet[4] = 1
+    packet[6] = (size % 256).to_u8()
+    packet[7] = (size / 256).to_u8()
+    for i in 0..data.len() { packet[i + 8] = data[i] }
+    move packet
+}
+
+/// How a receiver packet states its length: the bytes it carries, always 14, or without the zeros
+/// that end the last one.
+@derive(Copy, Eq)
+enum SinoLen { Bytes, Full, Trim }
+
+/// The 20-byte report of the receiver.
+fn sino_frame(cmd: u8, total: u64, index: u64, length: u8, data: [u8]) -> Vec<u8> {
+    let f = Vec.filled<u8>(20, 0)
+    f[0] = 0x13
+    f[1] = cmd
+    f[2] = total.to_u8()
+    f[3] = index.to_u8()
+    f[4] = length
+    for i in 0..std.num.min(data.len(), 14) { f[5 + i] = data[i] }
+    f[19] = sino_sum(f, 19)
+    move f
+}
+
+/// The low byte of the sum of the first `count` bytes.
+fn sino_sum(b: [u8], count: u64) -> u8 {
+    let sum = 0u64
+    for i in 0..count { sum += b[i].to_u64() }
+    (sum % 256).to_u8()
+}
+
+fn sino_frames(cmd: u8, sub: u8, data: [u8], style: SinoLen) -> Vec<Vec<u8>> {
+    let high = sub * 16
+    if data.is_empty() { return [sino_frame(cmd, 1, 0, high, [])] }
+    let total = (data.len() + 13) / 14
+    let out: Vec<Vec<u8>> = []
+    for index in 0..total {
+        let part = data[(index * 14)..std.num.min(index * 14 + 14, data.len())]
+        let length = high + 14
+        if index + 1 == total && style != .Full {
+            let count = part.len()
+            if style == .Trim {
+                let zeros = 0u64
+                while zeros < count && part[count - 1 - zeros] == 0 { zeros += 1 }
+                length = if zeros == count { 0 } else { high + 14 - zeros.to_u8() }
+            } else {
+                length = high + count.to_u8()
+            }
+        }
+        out.push(sino_frame(cmd, total, index, length, part))
+    }
+    move out
+}
+
+fn sino_valid(b: [u8]) -> bool { b.len() == 128 && b[126] == 0x5a && b[127] == 0xa5 }
+
+fn sino_mchose(spec: SinoModel) -> bool { spec.proto.starts_with("Mchose") }
+
+/// The effect that lights every key in its own colour.
+fn sino_custom(spec: SinoModel) -> u64 { if spec.proto is "AulaF68" | "MchoseRid9" { 19 } else { 21 } }
+
+/// Where the brightness of an effect is; speed and colour share the next byte. 128 for effects the model lacks.
+fn sino_offset(spec: SinoModel, b: [u8], mode: u64) -> u64 {
+    if !sino_mchose(spec) {
+        if mode == 0 || mode > 34 { return 128 }
+        let start = 58u64
+        for i in 0..124u64 { if b[i] == 255 && (b[i + 1] is 255 | 240) { start = i + 2; break } }
+        let at = start + 2 * (mode - 1)
+        return if at + 1 < 126 { at } else { 128 }
+    }
+    if spec.rid == 9 { return if mode is 1 | 2 | 3 | 4 | 5 | 7 | 8 | 10 | 11 | 12 | 14 | 15 | 16 | 17 { 83 + mode * 2 } else { 128 } }
+    match mode {
+        1 | 2 | 3 | 4 | 5 | 7 | 8 | 10 | 11 | 12 | 13 => 56 + mode * 2
+        6 if spec.name.contains("G75 V2") => 68
+        15 => 84
+        16 => 88
+        17 => 90
+        _ => 128
+    }
+}
+
+/// Effects a MCHOSE keyboard only plays in rainbow colours.
+fn sino_rainbow(mode: u64) -> bool { mode is 3 | 6 | 15 | 16 | 17 }
+
+/// The effect AULA firmware plays instead of one it dropped.
+fn sino_aula_mode(mode: u64) -> u64 {
+    match mode {
+        0 | 1 | 2 | 3 | 4 | 5 | 7 | 8 | 10 | 11 | 12 | 13 | 15 | 16 | 17 => mode
+        9 => 12
+        14 => 13
+        18 => 15
+        _ => 11
+    }
+}
+
+const SINO_PALETTE: [u8; 21] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255]
+
+fn sino_hex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let digits = "0123456789abcdef"
+    for i in 0..(text.len() / 2) {
+        let value = 0u64
+        for j in 0..2u64 { for k in 0..16u64 { if digits[k..(k + 1)] == text[(i * 2 + j)..(i * 2 + j + 1)] { value = value * 16 + k } } }
+        out.push(value.to_u8())
+    }
+    move out
+}
+
+/// What is written back for a colour table that was read from the keyboard.
+fn sino_tab(spec: SinoModel, tab: [u8], dongle: bool) -> Vec<u8> {
+    let mchose = sino_mchose(spec)
+    let body = if mchose && spec.rid == 9 { 483u64 } else if mchose || dongle { 490 } else { 512 }
+    let out = Vec.filled<u8>(if !dongle { 512 } else if mchose { 518 } else { 490 }, 0)
+    for i in 0..std.num.min(body, tab.len()) { out[i] = tab[i] }
+    if mchose {
+        let blank = true
+        for i in 483..490u64 { if out[i] != 0 { blank = false } }
+        if blank && (spec.rid == 6 || dongle) {
+            let footer = sino_hex(spec.footer)
+            for i in 0..footer.len() { out[483 + i] = footer[i] }
+        }
+    }
+    if mchose || !dongle { out[506] = 0x5a; out[507] = 0xa5 }
+    if mchose && dongle && spec.rid == 9 { out[509] = 16 }
+    move out
+}
+
+/// A key table as it is written: both links end it with 5A A5, except AULA over the receiver.
+fn sino_keys(spec: SinoModel, table: [u8], dongle: bool) -> Vec<u8> {
+    let mchose = sino_mchose(spec)
+    let bare = !mchose && dongle
+    let size = if mchose { spec.size } else if bare { 504 } else { 512 }
+    let out = Vec.filled<u8>(size, 0)
+    for i in 0..std.num.min(table.len(), if bare { 504 } else { std.num.min(spec.slots * 4, size - 2) }) { out[i] = table[i] }
+    if !bare { out[size - 2] = 0x5a; out[size - 1] = 0xa5 }
+    move out
+}
+
+/// The app's four bytes of a binding to those of the keyboard.
+fn sino_encode_key(spec: SinoModel, slot: u64, e: [u8]) -> Vec<u8> {
+    if spec.proto == "AulaF75" && slot == 84 && e[0] == 3 && e[2] == 226 && e[3] == 0 { return [7, 0, 0, 0x1d] }
+    match e[0] {
+        0 if e[2] >= 224 && e[2] <= 231 => [0, e[1] | (1u8 << (e[2] - 224)), 0, 0]
+        0 => [0, e[1], 0, e[2]]
+        1 => {
+            let button = if e[2] >= 240 && e[2] <= 244 { e[2] - 239 } else if e[2] == 245 { if e[3] == 1 { 8u8 } else { 9 } } else { e[1] }
+            if button == 0 { [0, 0, 0, 0] } else { [1, button, 1, 0] }
+        }
+        3 => [2, 0, e[3], e[2]]
+        9 => [3, e[1], e[3], e[2]]
+        10 => [13, if e[1] == 0 { 0 } else { e[1] - 1 }, 0, 0]
+        11 | 12 => [e[0] - 4, e[1], e[2], e[3]]
+        _ => [0, 0, 0, 0]
+    }
+}
+
+fn sino_decode_key(spec: SinoModel, slot: u64, w: [u8]) -> Vec<u8> {
+    if spec.proto == "AulaF75" && slot == 84 && w[0] == 7 && w[1] == 0 && w[2] == 0 && w[3] == 0x1d { return [3, 0, 226, 0] }
+    match w[0] {
+        0 => {
+            let hid = if w[3] != 0 { w[3] } else { w[2] }
+            if hid == 0 { for bit in 0..8u8 { if w[1] == 1u8 << bit { return [0, 0, 224 + bit, 0] } } }
+            [0, w[1], hid, 0]
+        }
+        1 => {
+            if w[1] >= 1 && w[1] <= 5 { return [1, 0, 239 + w[1], 0] }
+            if w[1] == 8 { return [1, 0, 245, 1] }
+            if w[1] == 9 { return [1, 0, 245, 255] }
+            [1, w[1], 0, 0]
+        }
+        2 => {
+            // AULA keyboards also hold media codes with the low byte first.
+            let code = w[2].to_u64() * 256 + w[3].to_u64()
+            let swapped = !sino_mchose(spec) && (code is 0x6f00 | 0x7000 | 0xb500 | 0xb600 | 0xb700 | 0xcd00 | 0xe200 | 0xe900 | 0xea00
+                | 0x8301 | 0x8a01 | 0x9201 | 0x9401 | 0x2302 | 0x2a02)
+            if swapped { [3, 0, w[2], w[3]] } else { [3, 0, w[3], w[2]] }
+        }
+        3 => [9, w[1], w[3], w[2]]
+        7 | 8 => [w[0] + 4, w[1], w[2], w[3]]
+        13 => [10, if w[1] == 255 { 255 } else { w[1] + 1 }, 0, 0]
+        _ => [0, 0, 0, 0]
+    }
+}
+
+/// The rows of `sino_layout` as key caps.
+fn sino_rows(keys: str) -> Vec<Vec<Cap>> {
+    let rows: Vec<Vec<Cap>> = [[]]
+    for line in keys.split("\n") {
+        if line.is_empty() { rows.push([]); continue }
+        let part = line.split(" ")
+        if part.len() < 5 { continue }
+        // The legend comes last and may hold spaces.
+        let at = part[0].len() + part[1].len() + part[2].len() + part[3].len() + 4
+        let cap = Cap { legend: line[at..].clone(), slot: std.num.parse_u64(part[0]) ?? 0, code: std.num.parse_u64(part[1]) ?? 0,
+            width: std.num.parse_u64(part[2]) ?? 100, gap: std.num.parse_u64(part[3]) ?? 0 }
+        rows[rows.len() - 1].push(move cap)
+    }
+    move rows
+}

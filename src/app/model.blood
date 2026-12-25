@@ -1,0 +1,165 @@
+namespace gearapp
+
+@derive(std.Json, Eq)
+struct Cap { legend: str, slot: u64, code: u64, width: u64 = 100, gap: u64 = 0 }
+
+@derive(std.Json, Eq)
+struct Device {
+    id: str = ""
+    name: str = ""
+    kind: str = ""
+    connection: str = ""
+    info: str = ""
+    status: str = ""
+    online: bool = false
+    rates: Vec<u64> = []
+    n: Map<str,u64> = Map.new<str,u64>()
+    t: Map<str,str> = Map.new<str,str>()
+    rows: Vec<Vec<Cap>> = []
+}
+
+@derive(std.Json, Eq)
+struct Snapshot {
+    devices: Vec<Device> = []
+    notice: str = ""
+    scanning: bool = false
+}
+
+/// Start of an animation begun by `update`: `now_ms` may be old there, the main loop sets the real time.
+const AT_NEXT_TURN: u64 = 18446744073709551615
+
+struct State {
+    glow_light: ui.ImageId = ui.ImageId.none()
+    glow_dark: ui.ImageId = ui.ImageId.none()
+    backdrop_ready: bool = false
+    prefs: gearapp.settings.AppSettings = gearapp.settings.AppSettings {}
+    i18n: gearapp.i18n.I18n = gearapp.i18n.I18n.builtin()
+    model: ModelStage = ModelStage {}
+    effects: Vec<Effect> = []
+    hidden: bool = false
+    /// Title bar requests for `run_window_ops`; `window_manager` is set where they work.
+    window_ops: Vec<u64> = []
+    window_manager: bool = false
+    maximized: bool = false
+    /// Whether a tray icon exists, see `run_tray`. Without one, closing the window quits.
+    tray: bool = false
+    /// The devices in its menu, in order.
+    tray_ids: Vec<str> = []
+    update: gearapp.updater.UpdateStatus = .Idle
+    toast: str = ""
+    toast_connected: bool = false
+    toast_fresh: bool = false
+    tour: u64 = 0
+    /// False until `probe` has looked for the first control the guide points at.
+    tour_aimed: bool = true
+    /// The step of the first start, see ui/modals/welcome.blood, and its stage on the desktop, see ui/modals/welcome.blood.
+    welcome: u64 = 0
+    intro: Intro = Intro {}
+    /// Where the last frame put the main scroll area and the control the guide points at, see `probe`.
+    scroller: Scroller = Scroller {}
+    mark: Option<Mark> = .None
+    /// When the translations were last reloaded, in `now_ms`.
+    reload_at: u64 = 0
+    /// Likewise for the last search for devices, reading of a device and change of the theme,
+    /// which begins `theme_gone` milliseconds into its fade.
+    scan_at: u64 = 0
+    sync_at: u64 = 0
+    theme_at: u64 = 0
+    theme_gone: u64 = 0
+    /// When the middle and the right side of the window last changed their content.
+    stage_in: Arrival = Arrival {}
+    panel_in: Arrival = Arrival {}
+    /// Height of the switch simulator, see `probe`.
+    lab_h: f32 = 190.0
+    /// Milliseconds since the start, for the animations the interface computes itself.
+    now_ms: u64 = 0
+    /// Selected keys in click order.
+    kb_sel: Vec<u64> = []
+    pulse_slot: u64 = 255
+    pulse_at: u64 = 0
+    lab: Lab = Lab {}
+    picker: Option<Picker> = .None
+    live_device: str = ""
+    pending: str = ""
+    confirm: str = ""
+    ask: Option<Ask> = .None
+    dpi_edit: Option<str> = .None
+    queue: Vec<str> = []
+    /// Edits shown but not sent yet, see app/drafts.blood.
+    drafts: Vec<Draft> = []
+    restart: bool = false
+    snapshot: Snapshot = Snapshot {}
+    selected: str = ""
+    picks: Map<str,u64> = Map.new<str,u64>()
+    demo: bool = false
+    settings: bool = false
+    message: str = ""
+    message_error: bool = false
+}
+
+// A question with its title, text and the commands sent on "OK".
+struct Ask { title: str = "", body: str = "", ok: str = "", danger: bool = false, commands: Vec<str> = [] }
+
+enum Msg {
+    Kb { edit: KbEdit }
+    Ask { ask: Ask }
+    /// The typed DPI value; `.None` leaves the text field.
+    DpiEdit { text: Option<str> }
+    DpiCommit { id: str, stage: u64, dpi: u64 }
+    Orbit { event: OrbitEvent }
+    Desktop { op: u32 }
+    Window { op: u64 }
+    SetPref { pref: Pref, on: bool }
+    Threshold { percent: u8 }
+    UpdateInterval { minutes: u32 }
+    /// A step of the first start, from 1; 0 ends it, with the guide after it if `tour`.
+    Welcome { step: u64, tour: bool }
+    Language { code: str }
+    MouseColor { id: str, color: str }
+    Run { effect: Effect }
+    Hide
+    Tour { step: u64 }
+    Dismiss
+    MouseTest { action: u64, time_ns: u64 }
+    Pick { key: str, value: u64 }
+    Write { id: str, op: str, args: str }
+    Select { id: str }
+    Settings
+    Scan
+    Demo
+    Quit
+    /// Sends the waiting edits of every device, or forgets them.
+    Apply
+    Revert
+    Accept
+    Cancel
+}
+
+fn num(d: Device, key: str, fallback: u64 = 0) -> u64 { d.n.lookup(key) ?? fallback }
+fn txt(d: Device, key: str) -> str { d.t.lookup(key) ?? "" }
+fn flag(d: Device, key: str) -> bool { num(d, key) != 0 }
+fn pick(s: State, key: str, fallback: u64 = 0) -> u64 { s.picks.lookup(key) ?? fallback }
+fn write(d: Device, op: str, args: str) -> Msg {
+    .Write { id: d.id.clone(), op: op.clone(), args: args.clone() }
+}
+
+fn select_device(mut s: State, id: str) {
+    if s.selected != id {
+        s.picks = Map.new<str,u64>()
+        s.pending = ""
+        s.confirm = ""
+        s.ask = .None
+        s.kb_sel = []
+        s.lab = Lab {}
+        s.picker = .None
+        s.pulse_slot = 255
+        s.dpi_edit = .None
+        s.selected = id.clone()
+        s.message = ""
+    }
+    s.settings = false
+}
+
+fn command(id: str, op: str, args: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"op\":${std.json.encode(op)},\"args\":${std.json.encode(args)}}"
+}

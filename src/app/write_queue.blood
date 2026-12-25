@@ -1,0 +1,159 @@
+/// Debounced writes to real devices: quick edits of one setting become a single HID write, and
+/// a snapshot read before that write cannot make the interface jump back.
+/// Port of the Rust app/write_queue.rs. Times are `Clock.now()` nanoseconds.
+namespace gearapp
+
+const MS: u64 = 1_000_000
+const WRITE_SHIELD: u64 = 1_400_000_000
+
+@derive(std.Json, Eq)
+struct Request { id: str, op: str, args: str }
+
+fn parse_request(raw: str) -> Request { std.json.decode<Request>(raw) ?? Request { id: "", op: "", args: "" } }
+
+struct QueuedWrite { key: str, request: Request, at: u64 }
+
+/// Both lists are in the order of the last edit.
+struct WriteQueue {
+    pending: Vec<QueuedWrite> = []
+    sent: Vec<QueuedWrite> = []
+}
+
+/// Requests with the same key replace each other; `""` is sent as is, in order.
+fn write_key(request: Request) -> str {
+    let a = std.json.Value.parse(request.args) ?? return ""
+    let part = match request.op {
+        "SetStageDpi" | "SetStageColor" => "${arg(a, "stage_index")}"
+        "SetButtonBinding" => arg_json(a, "slot")
+        "KbSetKeyMagnetism" | "KbSetKeyBinding" | "KbSetFnKeyBinding" => "${arg(a, "matrix_index")}"
+        "KbSetDks" | "KbSetModTap" | "KbSetToggleKey" | "KbClearAdvancedKey" => return "${request.id}|advanced|${arg(a, "matrix_index")}"
+        "KbSetSocdPair" => {
+            let first = arg(a, "key_a")
+            let second = arg(a, "key_b")
+            "${std.num.min(first, second)}-${std.num.max(first, second)}"
+        }
+        // One request may colour only some keys, so different sets must both be sent.
+        "KbSetPerKeyRgb" => per_key_slots(a)
+        "KbWriteMacro" => "${arg(a, "macro_slot")}"
+        "KbFactoryReset" | "KbCalibrateStart" | "KbSetMagnetismReport" => return ""
+        "RefreshDevice" | "SyncDeviceOnOpen" | "RescanAll" => return ""
+        _ => ""
+    }
+    "${request.id}|${request.op}|$part"
+}
+
+fn per_key_slots(a: std.json.Value) -> str {
+    let out = ""
+    if a.get_view("colors") is .Some(colors) {
+        for i in 0..colors.len() {
+            if colors.at_view(i) is .Some(pair) { if pair.at_view(0) is .Some(slot) { out.push("${slot.encode()},") } }
+        }
+    }
+    out
+}
+
+fn write_delay(op: str) -> u64 {
+    match op {
+        "SetStageDpi" | "SetLod" | "SetStageColor" | "SetDebounceMs" | "SetSleep" | "SetDpiLed" => 220 * MS
+        "KbSetGlobalActuation" | "KbSetGlobalRapidTrigger" | "KbSetGlobalDeadzone" => 220 * MS
+        "KbSetKeyMagnetism" | "KbSetRgb" | "KbSetPerKeyRgb" => 220 * MS
+        "SetProfile" => 160 * MS
+        _ => 140 * MS
+    }
+}
+
+/// Queues an edit and returns what must be sent right now.
+fn WriteQueue.enqueue(mut q: WriteQueue, move request: Request, now: u64) -> Vec<Request> {
+    let key = write_key(request)
+    let out: Vec<Request> = []
+    let id = request.id.clone()
+    if request.op == "RefreshDevice" || request.op == "SetProfile" || request.op == "KbFactoryReset" {
+        // Edits made before a profile switch belong to the old profile.
+        let same = "$id|SetProfile|"
+        out = q.take_due(now, .Some(id.clone()), if request.op == "SetProfile" { same.clone() } else { "" })
+        q.sent.retain { w => w.request.id != id || (request.op == "SetProfile" && w.key == same) }
+    }
+    if key.is_empty() {
+        out.push(move request)
+        return move out
+    }
+    q.pending.retain { w => w.key != key }
+    let at = now + write_delay(request.op)
+    q.pending.push(QueuedWrite { key, request, at })
+    move out
+}
+
+/// Moves pending writes to `sent`: all of one device (except `keep`), or those whose time has come.
+fn WriteQueue.take_due(mut q: WriteQueue, now: u64, device: Option<str>, keep: str) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let later: Vec<QueuedWrite> = []
+    for w in std.mem.take(mut q.pending) {
+        let due = match device {
+            .Some(id) => w.request.id == id && w.key != keep
+            .None => now >= w.at
+        }
+        if !due { later.push(w.clone()); continue }
+        out.push(w.request.clone())
+        q.sent.retain { old => old.key != w.key }
+        q.sent.push(QueuedWrite { key: w.key.clone(), request: w.request.clone(), at: now + WRITE_SHIELD })
+    }
+    q.pending = move later
+    move out
+}
+
+/// Sends edits at once and in order, after whatever still waits for these devices.
+fn WriteQueue.send(mut q: WriteQueue, requests: Vec<Request>, now: u64) -> Vec<Request> {
+    let out: Vec<Request> = []
+    for r in requests { for w in q.take_due(now, .Some(r.id.clone()), "") { out.push(w.clone()) } }
+    for r in requests {
+        let key = write_key(r)
+        q.sent.retain { old => old.key != key }
+        q.sent.push(QueuedWrite { key, request: r.clone(), at: now + WRITE_SHIELD })
+        out.push(r.clone())
+    }
+    move out
+}
+
+fn WriteQueue.flush_due(mut q: WriteQueue, now: u64) -> Vec<Request> { q.take_due(now, .None, "") }
+
+fn WriteQueue.flush_all(mut q: WriteQueue) -> Vec<Request> { q.take_due(1u64 << 62, .None, "") }
+
+/// Puts edits the hardware has not confirmed yet back on top of a fresh snapshot.
+fn WriteQueue.protect(mut q: WriteQueue, mut devices: Vec<Device>, now: u64) {
+    let open: Vec<QueuedWrite> = []
+    for w in std.mem.take(mut q.sent) { if now < w.at && !shows(devices, w.request) { open.push(w.clone()) } }
+    q.sent = move open
+    for w in q.sent { apply_to(mut devices, w.request) }
+    for w in q.pending { apply_to(mut devices, w.request) }
+}
+
+fn apply_to(mut devices: Vec<Device>, request: Request) -> bool {
+    for i in 0..devices.len() {
+        if devices[i].id == request.id { return apply_command(mut devices[i], request.op, request.args) }
+    }
+    false
+}
+
+/// Whether the device already has the values of `request`.
+fn shows(devices: Vec<Device>, request: Request) -> bool {
+    for d in devices {
+        if d.id == request.id {
+            let after = d.clone()
+            return !apply_command(mut after, request.op, request.args) || after == d
+        }
+    }
+    true
+}
+
+fn WriteQueue.touches_dpi(q: WriteQueue, id: str) -> bool {
+    for w in q.pending { if w.request.id == id && is_dpi_op(w.request.op) { return true } }
+    for w in q.sent { if w.request.id == id && is_dpi_op(w.request.op) { return true } }
+    false
+}
+
+fn is_dpi_op(op: str) -> bool { op is "SetActiveDpiStage" | "SetStageDpi" | "SetProfile" }
+
+fn WriteQueue.forget(mut q: WriteQueue, id: str) {
+    q.pending.retain { w => w.request.id != id }
+    q.sent.retain { w => w.request.id != id }
+}

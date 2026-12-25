@@ -1,0 +1,112 @@
+// The "?" dialogs, texts of src/ui/modals/explainers.rs.
+namespace gearapp
+
+const HELP_ACT: u64 = 0
+const HELP_RT: u64 = 1
+const HELP_SOCD: u64 = 2
+const HELP_DEAD: u64 = 3
+const HELP_PRESET: u64 = 4
+const HELP_LAYER: u64 = 5
+const HELP_DPI: u64 = 6
+const HELP_HZ: u64 = 7
+const HELP_LOD: u64 = 8
+const HELP_DEBOUNCE: u64 = 9
+const HELP_MOTION: u64 = 10
+const HELP_RIPPLE: u64 = 11
+const HELP_SNAP: u64 = 12
+const HELP_RANGE: u64 = 13
+const HELP_DKS: u64 = 14
+const HELP_MODTAP: u64 = 15
+const HELP_TOGGLE: u64 = 16
+
+const DIALOG_HELP_TOPIC: u64 = 100
+
+fn help_msg(topic: u64) -> Msg { open_dialog(DIALOG_HELP_TOPIC + topic) }
+
+fn selected_rate(s: State) -> u64 {
+    for d in s.snapshot.devices { if d.id == s.selected { return std.num.max(num(d, "polling_rate_hz", 1000), 125) } }
+    1000
+}
+
+fn polling_tip(s: State) -> str {
+    let hz = selected_rate(s)
+    let us = 1000000 / hz
+    let digits = "${us % 1000 + 1000}"
+    let ms = "${us / 1000}.${digits[1..4]}"
+    tr(s, "Ở ${group_digits(hz)} Hz, mỗi chu kỳ dài $ms ms. Tần số 4K–8K giúp mượt hơn nhưng tốn pin hơn.", "At ${group_digits(hz)} Hz each report cycle takes $ms ms. Higher rates consume more battery.")
+}
+
+// (title, description, tip)
+fn help_text(s: State, topic: u64) -> (str, str, str) {
+    match topic {
+        HELP_ACT => (tr(s, "Khi nào máy nhận phím?", "When does a key register?"),
+            tr(s, "Điểm nhận là độ sâu mà máy bắt đầu tính một lần nhấn. Vạch cam càng gần đầu hành trình, bạn càng ít phải nhấn sâu.", "Actuation is the depth where a press registers. A line closer to the top takes less travel."),
+            tr(s, "Thử 2.0 mm khi gõ văn bản. Nếu muốn chạm nhẹ đã nhận, thử 0.5 mm rồi bấm Nhấn thử.", "Try 2.0 mm for typing. For a lighter touch, try 0.5 mm and click Simulate."))
+        HELP_RT => (tr(s, "Rapid Trigger", "Rapid Trigger"),
+            tr(s, "Sau lần nhận đầu tiên, cảm biến đo quãng đường bạn vừa nhấc lên hoặc nhấn xuống. Bạn không cần đưa phím về vị trí ban đầu giữa hai lần nhấn.", "After the first press, the switch tracks relative lift and press distance so you can repeat without returning to the top."),
+            tr(s, "Ví dụ với ngưỡng 0.2 mm: nhấn đến 3.0 mm rồi nhấc lên 2.8 mm để nhả, nhấn xuống lại 3.0 mm để nhận ngay.", "At 0.2 mm: press to 3.0 mm, lift to 2.8 mm to release, then press down 0.2 mm to reactivate."))
+        HELP_SOCD => (tr(s, "SOCD / Snap Tap", "SOCD / Snap Tap"),
+            tr(s, "Khi hai phím đối hướng cùng được giữ, chỉ phím nhấn sau có hiệu lực. Ví dụ đang đi trái bằng A rồi nhấn D, nhân vật lập tức chuyển sang phải.", "When two opposing directions are held together, the most recent press wins immediately."),
+            tr(s, "Chỉ bật nếu trò chơi hoặc giải đấu bạn tham gia cho phép ưu tiên hướng cuối.", "Only enable this when permitted by your game or tournament rules."))
+        HELP_DEAD => (tr(s, "Vùng chết", "Dead zones"),
+            tr(s, "Đoạn hành trình sát đáy hoặc sát đỉnh mà cảm biến bỏ qua. Tăng nhẹ nếu phím tự nhấp nháy khi bạn vẫn đang giữ yên.", "Small ranges near the bottom or top ignored by the sensor to prevent flicker while holding steady."),
+            tr(s, "Vùng chết quá lớn làm ngắn hành trình hữu ích. Nên bắt đầu từ giá trị nhỏ (0.1 mm).", "Large dead zones shorten usable travel. Start with a small value like 0.1 mm."))
+        HELP_PRESET => (tr(s, "Cấu hình nhanh và chế độ từ", "Presets & magnetic modes"),
+            tr(s, "Cả hai đều đặt lại điểm nhận và Rapid Trigger trên toàn bàn phím. Khi bạn chỉnh riêng từng phím, bàn phím tự chuyển sang Tùy chỉnh.", "Both apply actuation and Rapid Trigger globally. Editing individual keys switches to Custom."),
+            tr(s, "Êm ái (2.0 mm) phù hợp gõ chữ; Nhạy (0.5 mm) phản hồi sớm; Gaming bật thêm Rapid Trigger.", "Soft (2.0 mm) suits typing; Sensitive (0.5 mm) triggers early; Gaming adds Rapid Trigger."))
+        HELP_LAYER => (tr(s, "Hai lớp phím", "Two key layers"),
+            tr(s, "Lớp chính dùng khi bấm bình thường. Lớp Fn chỉ kích hoạt khi bạn giữ phím Fn, mỗi lớp lưu cách gán độc lập.", "The main layer is active normally. Hold Fn to access separate assignments on the Fn layer."),
+            tr(s, "Ví dụ: giữ nguyên F1 ở lớp chính và gán Tắt âm cho F1 ở lớp Fn.", "Example: keep F1 on the main layer and bind Mute to Fn + F1."))
+        HELP_DPI => (tr(s, "DPI thay đổi điều gì?", "What does DPI change?"),
+            tr(s, "Cùng một quãng rê chuột, DPI cao hơn gửi nhiều tín hiệu di chuyển hơn nên con trỏ đi xa hơn.", "Higher DPI sends more movement counts for the same physical travel, moving the pointer farther."),
+            tr(s, "Chọn một mức để kích hoạt ngay. Nút DPI trên chuột sẽ xoay vòng qua các mức đã bật.", "Select any stage to activate it now. The mouse DPI button cycles through active stages."))
+        HELP_HZ => (tr(s, "Tần số quét", "Polling rate"),
+            tr(s, "Số lần thiết bị gửi dữ liệu trạng thái về máy tính mỗi giây. Tần số càng cao, độ trễ giữa hai gói càng nhỏ.", "How many times per second the device reports to your computer. Higher rates lower input intervals."),
+            polling_tip(s))
+        HELP_LOD => (tr(s, "Nhấc chuột khỏi bàn (LOD)", "Lift-off distance (LOD)"),
+            tr(s, "LOD là độ cao mà cảm biến ngừng theo dõi khi bạn nhấc chuột. LOD thấp hạn chế lệch tâm ngắm khi nhấc đặt lại chuột.", "LOD is the height where tracking cuts off when lifting. Lower LOD reduces cursor drift when repositioning."),
+            tr(s, "Nếu cảm biến bị mất dấu trên lót chuột của bạn, hãy tăng LOD lên từng nấc nhỏ.", "If tracking skips on your mousepad, raise LOD one step at a time."))
+        HELP_DEBOUNCE => (tr(s, "Lọc tín hiệu nhấp (Debounce)", "Debounce filter"),
+            tr(s, "Công tắc chuột có thể nảy tiếp điểm khi bấm một lần. Độ trễ lọc giúp bỏ qua các xung nhiễu thừa trong vài mili giây.", "Switches can bounce briefly on click. Debounce filters stray duplicate signals within a few milliseconds."),
+            tr(s, "Nếu một lần bấm bị nhận thành hai (double-click), hãy tăng nhẹ Debounce rồi thử lại ở mục Kiểm tra.", "If single clicks register twice, raise debounce slightly and retest in the Tester tab."))
+        HELP_MOTION => (tr(s, "Motion Sync", "Motion Sync"),
+            tr(s, "Chuột đọc cảm biến nhiều lần giữa hai lần gửi dữ liệu. Motion Sync căn thời điểm lấy mẫu trùng nhịp gửi USB để chuyển động đều đặn hơn.", "Motion Sync aligns sensor sampling with USB polling intervals for smoother, more consistent motion timing."),
+            tr(s, "Mỗi chấm tròn là một mẫu cảm biến; các vạch đứng là lúc chuột gửi báo cáo về máy.", "Each dot represents a sensor sample; vertical lines mark USB report intervals."))
+        HELP_RIPPLE => (tr(s, "Lọc rung (Ripple Control)", "Ripple Control"),
+            tr(s, "Làm mượt các dao động siêu nhỏ trên đường rê ở DPI rất cao trong khi vẫn giữ nguyên đường cong của tay bạn.", "Smooths micro-jitter at very high DPI while preserving the overall curve of your hand motion."),
+            tr(s, "Bật nếu con trỏ hơi rung ở DPI cao; tắt nếu bạn muốn tín hiệu thô tuyệt đối khi ngắm bắn.", "Try enabling at high DPI if tracking jitters; turn off for raw unfiltered aim."))
+        HELP_SNAP => (tr(s, "Gióng thẳng (Angle Snapping)", "Angle Snapping"),
+            tr(s, "Khi bạn rê gần ngang hoặc gần dọc, cảm biến tự kéo nhẹ đường đi về trục thẳng hơn.", "When moving nearly horizontally or vertically, the sensor nudges tracking toward a straight axis."),
+            tr(s, "Hữu ích khi vẽ đường thẳng trong thiết kế. Nên tắt khi chơi game FPS để giữ trọn điều chỉnh nhỏ.", "Helpful for drawing straight lines; keep off in FPS games to preserve micro-adjustments."))
+        HELP_RANGE => (tr(s, "Chế độ tầm xa (Ultra Long Range)", "Ultra Long Range"),
+            tr(s, "Tăng công suất thu phát không dây khi chuột đặt xa đầu thu 2.4 GHz hoặc có nhiều vật cản.", "Boosts wireless radio stability when the mouse is farther from the 2.4 GHz receiver."),
+            tr(s, "Ưu tiên đặt đầu thu gần chuột hơn bằng cáp nối dài; bật chế độ này nếu vẫn cần khoảng cách xa.", "Placing the receiver closer is best; turn this on when you must sit farther away."))
+        _ => ("", "", "")
+    }
+}
+
+fn explainer(s: State, topic: u64, p: Palette, mut v: ui.View<Msg>) {
+    let wide = is_wide(mut v)
+    let shown = topic == HELP_DKS || topic == HELP_MODTAP || topic == HELP_TOGGLE
+    let sample = example_of(s)
+    let (title, text, tip) = if shown {
+        let (text, tip) = example_text(s, topic, sample)
+        (example_title(s, topic, sample), text, tip)
+    } else { help_text(s, topic) }
+    let w = if wide { 512.0f32 } else { 446.0f32 }
+    let close = open_dialog(DIALOG_NONE)
+    modal_card(mut v, "help", w, p, close) { mut v =>
+        v.col("in", ui.Box { gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            modal_head(mut v, title, p, close.clone())
+            if shown { example_figure(s, topic, sample, w - 50.0, p, mut v) } else { figure(s, topic, p, mut v) }
+            para(mut v, "text", text, if wide { 15.0 } else { 13.5 }, F_REG, p.sub, w - 50.0, if wide { 23.0 } else { 21.0 })
+            v.col("tip", ui.Box { gap: 12.0 }) { mut v =>
+                hline(mut v, "line", p.edge)
+                para(mut v, "t", tip, if wide { 14.0 } else { 12.5 }, F_REG, p.mut_text, w - 50.0, if wide { 21.0 } else { 19.0 })
+            }
+            v.row("foot", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                btn_primary(mut v, "ok", tr(s, "Đã hiểu", "Got it"), p, close.clone())
+            }
+        }
+    }
+}

@@ -1,0 +1,175 @@
+// Overlay hooks called by the shell (`draw`), bottom to top: modals, tour, toast. The banner sits below the header.
+namespace gearapp
+
+const DIALOG_NONE: u64 = 0
+const DIALOG_INFO: u64 = 1
+const DIALOG_HELP: u64 = 2
+const DIALOG_CHANGED: u64 = 3
+
+const BANNER_H: f32 = 41.0
+
+fn open_dialog(which: u64) -> Msg { .Pick { key: "dialog", value: which } }
+
+fn modal_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if !s.pending.is_empty() {
+        confirm_modal(mut v, tr(s, "Xác nhận", "Confirm"), label_for(s, s.confirm), tr(s, "Hủy", "Cancel"), tr(s, "Xác nhận", "Confirm"), true, p, .Cancel, .Accept)
+        return
+    }
+    if s.ask is .Some(ask) {
+        confirm_modal(mut v, ask.title, ask.body, tr(s, "Hủy", "Cancel"), ask.ok, ask.danger, p, .Cancel, .Accept)
+        return
+    }
+    if s.picker is .Some(picker) {
+        picker_modal(s, picker, p, mut v)
+        return
+    }
+    if pick(s, "dialog") >= DIALOG_HELP_TOPIC {
+        explainer(s, pick(s, "dialog") - DIALOG_HELP_TOPIC, p, mut v)
+        return
+    }
+    if pick(s, "dialog") == DIALOG_HELP { help_menu(s, p, mut v); return }
+    if pick(s, "dialog") == DIALOG_INFO {
+        for d in s.snapshot.devices {
+            if d.id == s.selected { info_modal(s, d, p, mut v) }
+        }
+    }
+    if pick(s, "dialog") == DIALOG_CHANGED {
+        for d in s.snapshot.devices { if d.id == s.selected { changed_modal(s, d, p, mut v) } }
+    }
+}
+
+// "75% · 82 phím + núm xoay"
+fn layout_text(s: State, d: Device) -> str {
+    let raw = txt(d, "layout")
+    let count: u64 = 0
+    for row in d.rows { count += row.len() }
+    let size = if raw.starts_with("TKL Aluminum") { tr(s, "TKL Nhôm", "TKL Aluminum") } else { raw.split(" ")[0].clone() }
+    let out = "$size · $count ${tr(s, "phím", "keys")}"
+    if has_knob(d) { out.push(tr(s, " + núm xoay", " + knob")) }
+    if raw.contains("Roller") { out.push(tr(s, " + con lăn", " + roller")) }
+    if raw.contains("TFT") { out.push(" + TFT") }
+    if raw.contains("LCD") { out.push(" + LCD") }
+    out
+}
+
+fn protocol_name(d: Device) -> str {
+    let proto = txt(d, "proto")
+    match proto {
+        "Ry5088" => "RY5088 HE"
+        "Yc3121" => "YC3121 HE"
+        "RoyalKludge" => if flag(d, "supports_rgb_color") { "Royal Kludge RGB" } else { "Royal Kludge Single" }
+        "AulaF75" => "AULA F75 HID"
+        "AulaF87" => "AULA F87 HID"
+        "AulaF99" => "AULA F99 HID"
+        "AulaF99Pro" => "AULA F99 Pro HID"
+        "AulaF68" => "AULA F68 HID"
+        "AulaS75Pro" => "AULA S75 Pro HID"
+        "MchoseG75Pro" => "MCHOSE G75 Pro HID"
+        "MchoseRid6" => "MCHOSE Sinowealth HID"
+        "MchoseRid9" => "MCHOSE Sinowealth R9 HID"
+        "Zuoya" => "Zuoya VIA HID"
+        _ => proto
+    }
+}
+
+fn firmware_text(s: State, d: Device) -> str {
+    let own = txt(d, "firmware")
+    let dongle = txt(d, "dongle_firmware")
+    let known = !own.is_empty() && std.text.lower(own) != "unknown"
+    if dongle.is_empty() { return if known { own } else { "" } }
+    if known { tf(s, "overview.firmware_with_dongle", [("fw", own), ("dongle", dongle)]) } else { tf(s, "overview.firmware_dongle_only", [("dongle", dongle)]) }
+}
+
+// "0.1", from 100ths of a millimetre.
+fn tenths(um10: u64) -> str { "${um10 / 100}.${um10 % 100 / 10}" }
+
+fn info_rows(s: State, d: Device) -> Vec<(str, str)> {
+    let link = if !d.online { "short_sleeping" } else if is_wired(d) { "short_usb" } else { "short_wireless" }
+    let rows: Vec<(str, str)> = [(tr(s, "Kết nối", "Connection"), t(s, "connection.$link"))]
+    if d.kind == "mouse" {
+        rows.push((tr(s, "Cảm biến", "Sensor"), txt(d, "sensor")))
+        rows.push((tr(s, "Firmware đầu thu", "Receiver firmware"), txt(d, "dongle_firmware")))
+    } else {
+        let hall = flag(d, "has_hall_effect")
+        let proto = txt(d, "proto")
+        rows.push((tr(s, "Giao thức", "Protocol"), protocol_name(d)))
+        rows.push((tr(s, "Bố cục", "Layout"), layout_text(s, d)))
+        if hall || proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" { rows.push((tr(s, "Tần số quét", "Polling rate"), "${group_digits(num(d, "polling_rate_hz"))} Hz")) }
+        if hall {
+            let step = num(d, "travel_step_um10", 10)
+            rows.push((tr(s, "Hành trình", "Travel"), "${tenths(num(d, "min_travel_um10", 10))}–${tenths(num(d, "max_travel_um10", 400))} mm · ${tr(s, "bước", "step")} ${step / 100}.${"${step % 100 + 100}"[1..3]} mm"))
+        }
+        if num(d, "firmware_device_id") != 0 { rows.push(("Device ID", "${num(d, "firmware_device_id")}")) }
+    }
+    rows.push(("Firmware", firmware_text(s, d)))
+    if d.n.contains("battery") { rows.push((tr(s, "Pin", "Battery"), "${num(d, "battery")}%")) }
+    rows
+}
+
+fn info_modal(s: State, d: Device, p: Palette, mut v: ui.View<Msg>) {
+    let close = open_dialog(DIALOG_NONE)
+    modal(mut v, "info", device_title(d), 440.0, p, close) { mut v =>
+        let st = v.style(ui.Style { radius: 11.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge) })
+        v.col("rows", ui.Box { style: st, pad: ui.Insets.all(1.0) }) { mut v =>
+            let first = true
+            for (name, value) in info_rows(s, d) {
+                if value.is_empty() { continue }
+                v.col(name, ui.Box {}) { mut v =>
+                    if !first { hline(mut v, "line", p.edge) }
+                    v.row("in", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                        say_fill(mut v, "k", name, 12.5, F_REG, p.sub)
+                        say(mut v, "v", value, 12.5, F_SEMI, p.ink)
+                    }
+                }
+                first = false
+            }
+        }
+        v.row("foot", ui.Box { align: .Center }) { mut v =>
+            btn(mut v, "refresh", tr(s, "Làm mới", "Refresh"), p, .Hug, 32.0, write(d, "RefreshDevice", "{}"))
+            v.space()
+            btn_primary(mut v, "done", tr(s, "Đóng", "Close"), p, close.clone())
+        }
+    }
+}
+
+fn toast_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.toast.is_empty() { return }
+    let st = v.style(card_shadow(p, ui.Style { overlay: true, blocks_input: false, radius: 10.0, bg: .Some(p.toast), fade_exit: true }))
+    let text = label_for(s, s.toast)
+    // Grows with the text and wraps the longest ones.
+    let w = std.f32.min(std.f32.ceil(v.measure_text(text, font(12.5, F_MED))) + 1.0, std.f32.min(v.width() - 80.0, 420.0))
+    let come = v.style(arrive(14.0, ui.Style { overlay: true, blocks_input: false }))
+    v.col("toast", ui.Box { style: come, ..pos_bc(20.0) }) { mut v =>
+        v.row("card", ui.Box { style: st, w: px(std.f32.max(w + 32.0, 280.0)), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            // Leaves together with the card.
+            let ink = v.style(ui.Style { font: font(12.5, F_MED), color: .Some(p.toast_ink), fade_exit: true })
+            let lines = wrap_lines(mut v, text, font(12.5, F_MED), w)
+            v.col("t", ui.Box { w: px(w) }) { mut v =>
+                for i in 0..lines.len() { v.text_box("l$i", lines[i], .Fill, px(line_h(12.5)), ink) }
+            }
+        }
+    }
+}
+
+// Only failures get the banner, like in the Rust app; a new version gets it while nothing failed.
+fn banner_shown(s: State) -> bool { failure_shown(s) || s.update is .Available { .. } }
+
+fn failure_shown(s: State) -> bool { !s.message.is_empty() && s.message_error }
+
+// `h` points of it show while it opens or closes.
+fn banner(s: State, h: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.pale), clip_children: true })
+    v.stack("banner", ui.Box { h: px(h), style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h - 1.0, 8000.0, 1.0), fill: p.active_edge })
+        v.row("in", ui.Box { h: px(BANNER_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if failure_shown(s) {
+                icon(mut v, "i", .Alert, 15.0, p.deep)
+                say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep)
+                btn_icon(mut v, "close", .Close, "OK", 26.0, 15.0, p.sub, p.pale, p, .Dismiss)
+            } else if s.update is .Available { release } {
+                say_fill(mut v, "t", tf(s, "settings.update_banner_available", [("version", release.version.clone())]), 12.5, F_MED, p.deep)
+                btn(mut v, "view", tr(s, "Xem cập nhật", "View update"), p, .Hug, 26.0, .Pick { key: "settings", value: 2 })
+            }
+        }
+    }
+}

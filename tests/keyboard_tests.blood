@@ -1,0 +1,238 @@
+namespace gearapp
+
+test "keyboard effect ids follow the firmware revision" {
+    assert kb_modes("RoyalKludge", false, false).len() == 16
+    assert kb_modes("RoyalKludge", true, false).len() == 22
+    assert kb_modes("AulaF75", true, false)[3].0 == 21
+    assert kb_modes("AulaF68", true, false)[3].0 == 19
+    assert kb_modes("AulaS75Pro", true, false)[3].0 == 128
+    assert kb_modes("MchoseRid6", true, true).len() == 17
+    assert kb_modes("MchoseRid9", true, false)[3].0 == 19
+    assert kb_modes("Zuoya", true, false)[1].0 == 6
+}
+
+test "keyboard Fn commands respect the protocol" {
+    assert kb_actions("RoyalKludge").is_empty()
+    assert kb_actions("AulaS75Pro").is_empty()
+    assert kb_actions("AulaF75").len() == kb_actions("AulaF68").len() + 1
+    assert kb_actions("Ry5088")[0].1 == "[14,0,0,0]"
+    assert kb_actions("MchoseRid9")[0].1 == "[11,0,0,5]"
+    assert kb_entry(4,3) == "[0,3,4,0]"
+    assert kb_entry(0) == "[10,1,0,0]"
+}
+
+test "keyboard lighting keeps zone distinct and wakes dark LEDs" {
+    let d = Device {}
+    d.t.insert("proto","AulaF75")
+    d.n.insert("max_brightness",9)
+    d.n.insert("rgb.color.2",170)
+    let main_light = kb_light(d,"rgb","mode",1)
+    assert main_light is .Write { .. }
+    if main_light is .Write { op,args,.. } {
+        assert op == "KbSetRgb"
+        assert args.contains("\"brightness\":9")
+        assert args.contains("\"color\":[0,0,170]")
+    }
+    let side = kb_light(d,"side_rgb","mode",2)
+    if side is .Write { op,args,.. } {
+        assert op == "KbSetSideRgb"
+        assert args.contains("\"brightness\":4")
+    }
+}
+
+test "keyboard MCHOSE entering Mac mode releases Win lock" {
+    let d = Device {}
+    d.t.insert("proto","MchoseRid9")
+    d.n.insert("win_key_lock",1)
+    let mac = kb_option(d,"mac_mode")
+    if mac is .Write { op,args,.. } {
+        assert op == "KbSetOptions"
+        assert args.contains("\"win_lock\":false")
+        assert args.contains("\"mac_mode\":true")
+    }
+}
+
+test "keyboard DKS trigger masks use two bits per stage" {
+    assert kb_trigger(0) == 1
+    assert kb_trigger(1) == 4
+    assert kb_trigger(2) == 16
+    assert kb_trigger(3) == 64
+    assert kb_trigger(4) == 0
+}
+
+
+fn hall_state() -> State {
+    let d = Device { id: "he", kind: "keyboard", rows: [
+        [Cap { legend: "A", slot: 9, code: 4 }, Cap { legend: "D", slot: 21, code: 7 }]
+        [Cap { legend: "Space", slot: 2, code: 44, width: 625, gap: 25 }]
+    ] }
+    d.t.insert("proto", "Ry5088")
+    d.n.insert("travel_step_um10", 10)
+    d.n.insert("min_travel_um10", 10)
+    d.n.insert("max_travel_um10", 400)
+    d.n.insert("has_hall_effect", 1)
+    for slot in [9u64, 21, 2] {
+        d.n.insert("keys.$slot.actuation_um10", 100)
+        d.n.insert("keys.$slot.release_um10", 100)
+        d.n.insert("keys.$slot.socd_partner", 255)
+    }
+    State { demo: true, selected: "he", snapshot: Snapshot { devices: [move d] } }
+}
+
+test "keyboard sliders write every selected key and keep a linked release" {
+    let s = hall_state()
+    kb_apply(mut s, .Select { slots: [9, 21] })
+    s.snapshot.devices[0].n.insert("keys.21.release_um10", 130)
+    kb_apply(mut s, .Param { which: .Actuation, value: 83, drag: false })
+    assert s.queue.len() == 2
+    assert s.queue[0].contains("actuation_um10\\\":80,\\\"release_um10\\\":80")
+    assert s.queue[1].contains("actuation_um10\\\":80,\\\"release_um10\\\":130")
+    s.queue = []
+    // Unchanged keys are not written again.
+    kb_apply(mut s, .Param { which: .Actuation, value: 100, drag: false })
+    assert s.queue.is_empty()
+}
+
+test "keyboard Yc3121 leaves its preset once before per-key writes" {
+    let s = hall_state()
+    s.snapshot.devices[0].t.insert("proto", "Yc3121")
+    s.snapshot.devices[0].n.insert("mag_preset_mode", 2)
+    s.kb_sel = [9, 21]
+    kb_apply(mut s, .Rapid)
+    assert s.queue.len() == 3
+    assert s.queue[0].contains("KbSetMagPreset")
+    assert s.queue[2].contains("rapid_trigger\\\":true")
+}
+
+test "keyboard selection toggles, adds and completes a SOCD pair" {
+    let s = hall_state()
+    kb_apply(mut s, .Key { slot: 9, add: false })
+    kb_apply(mut s, .Key { slot: 21, add: true })
+    assert s.kb_sel == [9u64, 21]
+    kb_apply(mut s, .Key { slot: 9, add: true })
+    assert s.kb_sel == [21u64]
+    kb_apply(mut s, .Key { slot: 21, add: false })
+    assert s.kb_sel.is_empty()
+    s.picks.insert("kb.tab", 3)
+    kb_apply(mut s, .Key { slot: 9, add: false })
+    kb_apply(mut s, .Key { slot: 21, add: false })
+    assert s.kb_sel == [9u64, 21]
+}
+
+test "keyboard DKS starts with the key's own output" {
+    let s = hall_state()
+    s.kb_sel = [9]
+    kb_apply(mut s, .Advanced { kind: 1 })
+    assert s.queue[0].contains("[[0,0,4,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]")
+    assert s.queue[0].contains("triggers\\\":[1,0,0,0]")
+    kb_apply(mut s, .Pick { picker: .Some(Picker { slot: 9, target: 2 }) })
+    kb_apply(mut s, .Choose { entry: "[0,0,5,0]" })
+    assert s.picker is .None
+    assert s.queue[1].contains("triggers\\\":[1,0,16,0]")
+}
+
+test "switch simulator follows actuation and Rapid Trigger" {
+    let d = Device {}
+    d.n.insert("keys.14.actuation_um10", 100)
+    d.n.insert("keys.14.rapid_trigger", 1)
+    d.n.insert("keys.14.rt_press_um10", 20)
+    d.n.insert("keys.14.rt_release_um10", 20)
+    let k = kb_magnet(d, 14)
+    let l = Lab {}
+    l.move_to(0.9, k, 4.0, false)
+    assert !l.active
+    l.move_to(3.0, k, 4.0, false)
+    assert l.active
+    l.move_to(2.9, k, 4.0, false)
+    assert l.active
+    l.move_to(2.8, k, 4.0, false)
+    assert !l.active && l.triggered
+    l.move_to(3.0, k, 4.0, false)
+    assert l.active
+    l.move_to(0.0, k, 4.0, true)
+    assert !l.active && !l.triggered
+}
+
+test "keymap labels and changed keys" {
+    let s = hall_state()
+    assert kb_label("[0,3,4,0]", "-") == "Ctrl+Shift+A"
+    assert kb_label("[0,0,0,0]", "Off") == "Off"
+    assert kb_label("[3,0,146,1]", "") == "Calc"
+    assert kb_label("[12,3,2,2]", "") == "Side LED −"
+    for proto in ["Ry5088", "AulaF75", "MchoseRid6", "MchoseRid9", "Zuoya"] {
+        for (name, entry) in kb_actions(proto) { assert kb_label(entry, "") == name }
+    }
+    s.snapshot.devices[0].t.insert("keymap.9", "[0,0,5,0]")
+    assert kb_changed(s.snapshot.devices[0], false) == [9u64]
+    kb_apply(mut s, .Restore { slots: [9], all: false })
+    assert s.queue[0].contains("[0,0,4,0]")
+}
+
+test "keyboard board fits its room and per-key light is shown" {
+    let s = hall_state()
+    let d = s.snapshot.devices[0].clone()
+    let m = board_size(d, 600.0, 345.0)
+    assert m.w <= 600.5
+    d.n.insert("supports_per_key_rgb", 1)
+    d.n.insert("supports_rgb_color", 1)
+    d.n.insert("per_key_rgb_mode", 21)
+    d.n.insert("rgb.mode", 21)
+    d.n.insert("rgb.brightness", 3)
+    d.n.insert("per_key_rgb.9.0", 127)
+    d.n.insert("per_key_rgb.9.2", 255)
+    let l = lamp_of(d, 0)
+    let lit = lamp_key(d, l, 0.0, 0.0, 9)
+    assert lit is .Some(_)
+    if lit is .Some(led) { assert led.0 == 0x7f00ff }
+    assert lamp_key(d, l, 0.0, 0.0, 21) is .None
+    assert !lamp_moves(d)
+    d.n.insert("rgb.brightness", 0)
+    assert lamp_key(d, lamp_of(d, 0), 0.0, 0.0, 9) is .None
+}
+
+test "the key picture has even rows and every key once" {
+    let seen: Vec<u64> = []
+    for row in pad_rows() {
+        let width: u64 = 0
+        for (code, w) in row {
+            width += w
+            if code == PAD_GAP { continue }
+            assert !seen.contains(code) && pad_label(code) != "?"
+            seen.push(code)
+        }
+        assert width == 1500
+    }
+    // Everything a keyboard could be remapped to before.
+    for code in 4..=58u64 { if code != 50 { assert seen.contains(code) } }
+    for code in 59..=99u64 { assert seen.contains(code) }
+    for code in 224..=230u64 { assert seen.contains(code) }
+}
+
+test "held modifiers keep each key, and the light returns to its effect" {
+    let s = hall_state()
+    s.picks.insert("record", 1)
+    s.kb_sel = [9, 21]
+    let own = entry_bytes(kb_bound(s.snapshot.devices[0], 21, false))
+    kb_apply(mut s, .HoldWith { bit: 1 })
+    assert s.queue.len() == 2 && s.queue[1].contains("[0,1,${own[2]},0]") && !s.queue[0].contains("[0,1,${own[2]},0]")
+    kb_apply(mut s, .Bind { entry: kb_entry(5) })
+    assert s.queue.len() == 4 && pick(s, "record") == 0
+    s.queue = []
+    s.snapshot.devices[0].n.insert("rgb.mode", 5)
+    s.snapshot.devices[0].n.insert("rgb.brightness", 3)
+    kb_apply(mut s, .Light)
+    assert s.queue[0].contains("mode\\\":0")
+    s.snapshot.devices[0].n.insert("rgb.mode", 0)
+    kb_apply(mut s, .Light)
+    assert s.queue[1].contains("mode\\\":5")
+}
+
+test "colors survive the hue and saturation sliders" {
+    for color in [0xff0000u32, 0x00ff00, 0x0000ff, 0xffff00] {
+        let (hue, sat) = hue_sat(color)
+        assert sat == 1.0 && hue_rgb(hue, sat) == color
+    }
+    assert hue_sat(0xffffff).1 == 0.0 && hex_color(0x0a0bff) == "#0A0BFF"
+    assert combo_of("KeyCombo { modifiers: 3, keycode: 41 }") == (3u64, 41u64) && combo_of("Mute") == (0u64, 0u64)
+    assert mouse_key_args("Back", 1, 6).contains("\"modifiers\":1,\"keycode\":6") && mouse_key_args("Back", 0, 227).contains("\"modifiers\":8,\"keycode\":0")
+}

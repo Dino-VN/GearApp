@@ -1,0 +1,231 @@
+// The guided tour: a dimmed page with one control left bright and a card beside it. Also the help menu.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum TourTarget { Connect, Devices, Tools, Inspector, MousePreview, BoardPreview, Lab, Dpi, Actuation, RapidTrigger, SavedKeys }
+
+struct TourStep { target: TourTarget, title: str, body: str, at: u64, total: u64 }
+
+fn tour_page(target: TourTarget, title: str, body: str) -> TourStep { TourStep { target, title: title.clone(), body: body.clone(), at: 0, total: 4 } }
+
+// The step number `s.tour` (from 1) for the selected device and tool.
+fn tour_step(s: State) -> TourStep {
+    let at = std.num.min(std.num.max(s.tour, 1) - 1, 3)
+    for d in s.snapshot.devices {
+        if d.id == s.selected { return TourStep { at, ..tour_page_of(s, d, at) } }
+    }
+    TourStep { target: .Connect, title: tr(s, "Kết nối thiết bị", "Connect your device"), at: 0, total: 1
+        body: tr(s, "Cắm chuột hoặc bàn phím rồi bấm Quét lại. Bạn cũng có thể chọn Xem thử Demo để khám phá các thiết bị mẫu.", "Connect a mouse or keyboard and rescan, or try Demo to explore sample devices.") }
+}
+
+fn tour_page_of(s: State, d: Device, at: u64) -> TourStep {
+    let tool = active_tool(s, d)
+    let tools = tour_page(.Tools, tr(s, "Chọn việc cần làm", "Pick a tool"), tr(s, "Dùng thanh dưới cùng để đổi công cụ. Bảng bên phải sẽ hiện các tùy chọn phù hợp với thiết bị.", "Choose a tool below to change the controls on the right."))
+    if tool == .Hall {
+        return match at {
+            0 => tour_page(.BoardPreview, tr(s, "Chọn phím cần chỉnh", "Choose keys"), tr(s, "Bấm một phím hoặc giữ Shift để chọn nhiều phím. Các phím màu cam sẽ cùng nhận thay đổi.", "Select one key or Shift-click several. Orange keys share your edits."))
+            1 => tour_page(.Actuation, tr(s, "Chọn độ sâu cần nhấn", "Set the trigger depth"), tr(s, "Sau khi chọn phím, kéo thanh sang trái để phím nhận sớm hơn. Thử 2 mm khi gõ văn bản hoặc 0,5 mm khi chơi game.", "After selecting keys, drag left for a lighter touch. Try 2 mm for typing or 0.5 mm for games."))
+            2 => tour_page(.Lab, tr(s, "Xem lúc máy nhận phím", "See when it registers"), tr(s, "Quan sát mũi tên đi qua vạch cam. Sau khi kết thúc hướng dẫn, bạn có thể kéo nắp phím xuống để thử mà không đổi cài đặt.", "Watch the arrow cross the orange line. After the tour, drag the keycap to test without changing settings."))
+            _ => tour_page(.RapidTrigger, tr(s, "Nhả nhanh để nhấn lại", "Release and repeat"), tr(s, "Rapid Trigger cho phép nhấn lại sau khi nhấc nhẹ. Bấm dấu hỏi cạnh tên để xem ví dụ.", "Rapid Trigger lets you press again after a small lift. Open the question mark for an example."))
+        }
+    }
+    if tool == .Advanced {
+        return match at {
+            0 => tour_page(.BoardPreview, tr(s, "Chọn đúng một phím", "Pick one key"), tr(s, "Chọn một phím trên sơ đồ. Mỗi thiết lập nâng cao chỉ áp dụng cho phím đó.", "Choose one key on the board. Only that key will change."))
+            1 => tour_page(.Inspector, tr(s, "Chọn cách hoạt động", "Choose a behavior"), tr(s, "DKS dựa vào độ sâu, Mod-Tap dựa vào thời gian giữ, Toggle dựa vào từng lần bấm. Bấm dấu hỏi để xem ví dụ.", "DKS uses depth, Mod-Tap uses hold time and Toggle uses successive presses. Open a question mark for examples."))
+            2 => tour_page(.SavedKeys, tr(s, "Tìm lại phím đã chỉnh", "Find configured keys"), tr(s, "Chọn một phím đã thiết lập bên dưới sơ đồ để xem lại hoặc xóa cấu hình nâng cao.", "Use the shortcuts below the board to revisit configured keys."))
+            _ => tools
+        }
+    }
+    match at {
+        0 => tour_page(.Devices, tr(s, "Chọn thiết bị", "Choose a device"), tr(s, "Chọn chuột hoặc bàn phím bên trái. Trong Demo, bạn có thể thử các thiết lập mà không ghi vào thiết bị thật.", "Choose a mouse or keyboard on the left. Demo lets you try settings without writing to hardware."))
+        1 => tour_page(if d.kind == "mouse" { .MousePreview } else { .BoardPreview }, tr(s, "Thử trên mô hình", "Try the preview"), tour_preview_text(s, d, tool))
+        2 => if tool == .Dpi {
+            tour_page(.Dpi, tr(s, "Chỉnh độ nhạy", "Adjust sensitivity"), tr(s, "DPI càng cao, con trỏ đi càng xa với cùng một lần rê chuột. Kéo thanh hoặc nhập số để chỉnh mức đang dùng.", "Higher DPI moves the pointer farther for the same motion. Drag the slider or enter a value."))
+        } else if has_profiles(d) {
+            tour_page(.Inspector, tr(s, "Chỉnh ngay tại đây", "Edit in place"), tr(s, "Đổi hồ sơ ở trên để lưu các thiết lập khác nhau. Bấm dấu hỏi cạnh tên tính năng để xem ví dụ.", "Switch profiles at the top to keep different setups. Open the question marks for examples."))
+        } else {
+            tour_page(.Inspector, tr(s, "Chỉnh ngay tại đây", "Edit in place"), tr(s, "Các tùy chọn của công cụ nằm ở đây. Bấm Thông tin để xem phiên bản phần cứng.", "Adjust this tool here. Open Details for hardware information."))
+        }
+        _ => tools
+    }
+}
+
+fn tour_preview_text(s: State, d: Device, tool: Tool) -> str {
+    if d.kind == "mouse" {
+        return if s.prefs.show_3d_models && !s.model.mesh.vertices.is_empty() {
+            tr(s, "Kéo để xoay, nhấp đúp để về góc ban đầu. Chọn một nút trên thân chuột để đổi chức năng.", "Drag to rotate and double-click to reset. Select a mouse button to change its assignment.")
+        } else {
+            tr(s, "Bạn đang xem ảnh 2D. Mở Gán nút bên dưới để đổi chức năng từng nút chuột.", "In 2D mode, use Buttons below to change assignments.")
+        }
+    }
+    match tool {
+        .Light => tr(s, "Xem trước hiệu ứng trên bàn phím. Dùng bảng bên phải để đổi hiệu ứng và độ sáng.", "Preview the lighting on the keyboard. Use the panel on the right to adjust the effect and brightness.")
+        .KeyPerf => tr(s, "Kiểm tra bố cục bàn phím ở đây. Các tùy chọn hiệu suất áp dụng cho cả bàn phím.", "Check the layout here. Performance settings apply to the entire keyboard.")
+        _ => tr(s, "Chọn phím trên sơ đồ rồi gán chức năng ở bảng bên phải.", "Select a key on the board and assign its action in the right panel.")
+    }
+}
+
+// Beside the focus where there is room: right, left, above, else below.
+fn tour_position(vw: f32, vh: f32, focus: Option<Mark>, w: f32, h: f32) -> (f32, f32) {
+    let r = focus ?? Mark { w: vw, h: vh }
+    let x = r.x + (r.w - w) / 2.0
+    let y = r.y + (r.h - h) / 2.0
+    if r.x + r.w + 16.0 + w <= vw - 14.0 { x = r.x + r.w + 16.0 }
+    else if r.x - 16.0 - w >= 14.0 { x = r.x - 16.0 - w }
+    else if r.y - 16.0 - h >= 14.0 { y = r.y - 16.0 - h }
+    else if focus is .Some(_) { y = r.y + r.h + 16.0 }
+    (std.f32.max(std.f32.min(x, vw - 14.0 - w), 14.0), std.f32.max(std.f32.min(y, vh - 14.0 - h), 14.0))
+}
+
+// The marked control plus 4 pt, inside the window.
+fn tour_focus(s: State, vw: f32, vh: f32) -> Option<Mark> {
+    let m = s.mark?
+    let x = std.f32.max(m.x - 4.0, 2.0)
+    let y = std.f32.max(m.y - 4.0, 2.0)
+    let w = std.f32.min(m.x + m.w + 4.0, vw - 2.0) - x
+    let h = std.f32.min(m.y + m.h + 4.0, vh - 2.0) - y
+    if w <= 0.0 || h <= 0.0 { .None } else { .Some(Mark { x, y, w, h }) }
+}
+
+fn tour_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.tour == 0 || s.settings { return }
+    let wide = is_wide(mut v)
+    let vw = v.width()
+    let vh = v.height()
+    let step = tour_step(s)
+    let last = step.at + 1 == step.total
+    let focus = tour_focus(s, vw, vh)
+    let pad = if wide { 23.0f32 } else { 18.0f32 }
+    let w = if wide { 384.0f32 } else { 308.0f32 }
+    let text = if wide { 14.0f32 } else { 13.0f32 }
+    let pitch = if wide { 22.0f32 } else { 20.0f32 }
+    let lines = wrap_lines(mut v, step.body, font(text, F_REG), w - 2.0 * pad).len().to_f32()
+    let h = 2.0 * pad + 19.0 + line_h(if wide { 19.0 } else { 17.0 }) + lines * pitch + 42.0 + 21.0
+    let (x, y) = tour_position(vw, vh, focus, w, h)
+    let back = v.style(arrive(0.0, ui.Style { overlay: true, blocks_input: true }))
+    v.stack("tour", ui.Box { h: .Fill, style: back }) { mut v =>
+        let shade = veil(ink(0x071812), 0.60, p.paper)
+        // The first control is known one frame later.
+        if !s.tour_aimed {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, vw, vh), fill: shade })
+            return
+        }
+        // The bright area and the card travel from one step to the next.
+        let pace = crit(210.0)
+        let to = focus ?? Mark { x, y, w, h }
+        let r = Mark { x: v.spring("fx", to.x, pace), y: v.spring("fy", to.y, pace), w: v.spring("fw", to.w, pace), h: v.spring("fh", to.h, pace) }
+        let x = v.spring("x", x, pace)
+        let y = v.spring("y", y, pace)
+        if focus is .Some(_) {
+            // The shade is one very wide border, so the bright area gets round corners.
+            let out = vw + vh
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x - out, r.y - out, r.w + 2.0 * out, r.h + 2.0 * out), radius: 12.0 + out, fill: ui.Color.clear(), border_w: out, border_color: shade })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, r.y, r.w, r.h), radius: 12.0, fill: ui.Color.clear(), border_w: 2.0, border_color: p.accent })
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, vw, vh), fill: shade })
+        }
+        v.rect("outside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Tour { step: 0 })
+        v.key(.Escape, ui.Mods {}, .Tour { step: 0 })
+        v.decorative()
+        v.col("at", pos(x, y)) { mut v =>
+            let card = v.style(card_shadow(p, ui.Style { overlay: true, blocks_input: true, radius: 17.0, bg: .Some(p.paper) }))
+            v.col("card", ui.Box { style: card, w: px(w), gap: 7.0, pad: ui.Insets.all(pad) }) { mut v => 
+                let turn = v.style(arrive(0.0, ui.Style {}))
+                v.col("step${step.at}", ui.Box { gap: 7.0, style: turn }) { mut v => tour_card(s, step, last, wide, w - 2.0 * pad, text, pitch, p, mut v) }
+            }
+        }
+    }
+}
+
+fn tour_card(s: State, step: TourStep, last: bool, wide: bool, w: f32, text: f32, pitch: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        say_fill(mut v, "n", "${tr(s, "Bước", "Step")} ${step.at + 1} / ${step.total}", 12.0, F_SEMI, p.deep)
+        v.row("dots", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..step.total {
+                let dot = v.style(ui.Style { radius: 2.5, bg: .Some(mix(p.edge, p.accent, lit(mut v, "on$i", i == step.at))) })
+                v.row_ix(i, ui.Box { style: dot, w: px(15.0), h: px(5.0) }) { mut _v => }
+            }
+        }
+    }
+    say(mut v, "title", step.title, if wide { 19.0 } else { 17.0 }, F_BOLD, p.ink)
+    para(mut v, "body", step.body, text, F_REG, p.sub, w, pitch)
+    v.row("foot", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if !last {
+            let skip = v.style(ui.Style { radius: 6.0, hover_bg: .Some(blend(p.paper, p.hover, p.hover_a)), transition: .Snap })
+            v.row("skip", ui.Box { style: skip, w: .Hug, pad: ui.Insets.xy(3.0, 7.0) }) { mut v => say(mut v, "t", tr(s, "Bỏ qua", "Skip"), 12.0, F_REG, p.mut_text) }
+            v.on_click(.Tour { step: 0 })
+        }
+        v.space()
+        if step.at > 0 { btn(mut v, "back", tr(s, "Quay lại", "Back"), p, .Hug, 32.0, .Tour { step: step.at }) }
+        btn_primary(mut v, "next", if last { tr(s, "Hoàn tất", "Finish") } else { tr(s, "Tiếp theo", "Next") }, p, .Tour { step: if last { 0 } else { step.at + 2 } })
+    }
+}
+
+fn help_topics(s: State, d: Device) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    if d.kind == "mouse" {
+        out.push((HELP_DPI, tr(s, "Độ nhạy DPI", "DPI sensitivity")))
+        out.push((HELP_HZ, tr(s, "Tần số gửi tín hiệu", "Polling rate")))
+        out.push((HELP_DEBOUNCE, tr(s, "Độ trễ chống dội phím", "Debounce")))
+        if num(d, "lod_count") > 0 { out.push((HELP_LOD, tr(s, "Độ cao nhấc chuột", "Lift-off distance"))) }
+        out.push((HELP_MOTION, "Motion Sync"))
+        out.push((HELP_RIPPLE, "Ripple Control"))
+        out.push((HELP_SNAP, "Angle Snapping"))
+        if flag(d, "has_long_range") { out.push((HELP_RANGE, tr(s, "Chế độ tầm xa", "Long range"))) }
+        return out
+    }
+    if flag(d, "has_hall_effect") {
+        if d.n.contains("mag_preset_mode") { out.push((HELP_PRESET, tr(s, "Chế độ từ", "Magnetic mode"))) }
+        out.push((HELP_ACT, tr(s, "Điểm nhận", "Actuation")))
+        out.push((HELP_RT, "Rapid Trigger"))
+        out.push((HELP_SOCD, "SOCD / Snap Tap"))
+        out.push((HELP_DEAD, tr(s, "Vùng chết", "Dead zones")))
+        out.push((HELP_DKS, "DKS"))
+        out.push((HELP_MODTAP, "Mod-Tap"))
+        out.push((HELP_TOGGLE, "Toggle"))
+    }
+    if flag(d, "supports_fn_layer") { out.push((HELP_LAYER, tr(s, "Lớp phím", "Key layers"))) }
+    if !d.rates.is_empty() { out.push((HELP_HZ, tr(s, "Tần số quét", "Polling rate"))) }
+    out
+}
+
+fn help_menu(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let topics: Vec<(u64, str)> = []
+    for d in s.snapshot.devices { if d.id == s.selected { topics = help_topics(s, d) } }
+    let button = s.mark ?? Mark {}
+    let x = std.f32.max(std.f32.min(button.x - 6.0, v.width() - 278.0), 12.0)
+    let back = v.style(arrive(-8.0, ui.Style { overlay: true, blocks_input: true }))
+    v.stack("help-menu", ui.Box { h: .Fill, style: back }) { mut v =>
+        v.rect("outside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(open_dialog(DIALOG_NONE))
+        v.key(.Escape, ui.Mods {}, open_dialog(DIALOG_NONE))
+        v.decorative()
+        v.col("at", pos(x, button.y + button.h + 6.0)) { mut v =>
+            let card = v.style(card_shadow(p, ui.Style { overlay: true, blocks_input: true, radius: 13.0, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.edge) }))
+            v.col("menu", ui.Box { style: card, w: px(266.0), pad: ui.Insets.all(8.0) }) { mut v =>
+                let tour = v.style(ui.Style { radius: 8.0, hover_bg: .Some(p.soft), transition: .Snap })
+                v.row("tour", ui.Box { style: tour, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    icon(mut v, "i", .Play, 16.0, p.deep)
+                    say(mut v, "t", tr(s, "Bắt đầu hướng dẫn", "Start tour"), 13.0, F_SEMI, p.deep)
+                }
+                v.on_click(.Tour { step: 1 })
+                if !topics.is_empty() {
+                    v.spacer("above", px(1.0), px(5.0))
+                    hline(mut v, "line", p.edge)
+                    v.spacer("under", px(1.0), px(5.0))
+                    v.row("head", ui.Box { pad: ui.Insets.xy(10.0, 5.0) }) { mut v => say(mut v, "t", tr(s, "Trợ giúp thiết bị", "Device help"), 11.5, F_SEMI, p.mut_text) }
+                }
+                for i in 0..topics.len() {
+                    let item = v.style(ui.Style { radius: 7.0, hover_bg: .Some(p.soft), transition: .Snap })
+                    v.row_ix(i, ui.Box { style: item, h: px(32.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        say_fill(mut v, "t", topics[i].1, 12.5, F_REG, p.ink)
+                        icon(mut v, "i", .ChevronRight, 14.0, p.mut_text)
+                    }
+                    v.on_click(help_msg(topics[i].0))
+                }
+            }
+        }
+    }
+}

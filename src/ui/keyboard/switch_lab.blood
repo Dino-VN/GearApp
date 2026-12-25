@@ -1,0 +1,275 @@
+// The switch simulator below the board: cross-section, travel scale and the resulting output.
+namespace gearapp
+
+const LIFT_INK: u32 = 0x6ca6ff
+
+fn kb_mm_at(d: Device, mm: f32) -> str { kb_mm(d, std.f32.round(std.f32.max(mm, 0.0) * 100.0).to_u64()) }
+
+fn lab_signal(s: State, d: Device, k: KbMag) -> str {
+    let l = s.lab
+    let wired = is_wired(d)
+    if l.done { return tr(s, "Đã nhả phím. Thử đổi điểm nhận rồi bấm lại.", "Released. Change the trigger point and try again.") }
+    if l.depth <= 0.005 {
+        if !wired && !l.live { return tr(s, "Thử hành trình theo từng mm cần kết nối USB-C có dây.", "Millimeter travel testing requires a wired USB-C connection.") }
+        if l.live && !s.demo && flag(d, "sensor_attached") { return tr(s, "Cảm biến hành trình đang bật · Nhấn chậm phím bất kỳ để xem từng mm.", "Analog travel sensor live · Press any key slowly to see real-time mm.") }
+        if l.live { return tr(s, "Đang chờ phím thật… Nhấn một phím trên bàn phím để kiểm tra.", "Waiting for a real key… Press a key on your keyboard to test it.") }
+        let at = kb_mm(d, k.actuation_um10)
+        return tr(s, "Nhấn sâu $at để máy nhận phím. Không cần nhấn hết hành trình.", "The key registers at $at. You can stop there.")
+    }
+    if l.active {
+        let up = kb_mm(d, k.rt_release_um10)
+        if k.rapid_trigger { return tr(s, "Đã nhận. Nhấc lên $up từ điểm sâu nhất để nhả.", "Active. Lift $up from the deepest point to release.") }
+        return tr(s, "Đã nhận. Nhấc lên trên vạch cam để nhả.", "Active. Lift above the orange line to release.")
+    }
+    if l.triggered {
+        let down = kb_mm(d, k.rt_press_um10)
+        return tr(s, "Đã nhả. Nhấn xuống thêm $down để nhận lại.", "Released. Press down $down to reactivate.")
+    }
+    if l.depth < l.prev { return tr(s, "Đã nhả phím.", "Released.") }
+    tr(s, "Chưa nhận. Nhấn xuống qua vạch cam.", "Not active yet. Press down past the line.")
+}
+
+struct LabOutput { title: str, hint: str, steps: Vec<(str, bool)> = [] }
+
+// What the first selected key sends at the current depth.
+fn lab_output(s: State, d: Device, k: KbMag) -> LabOutput {
+    let none = tr(s, "Trống", "Empty")
+    if s.kb_sel.is_empty() { return LabOutput { title: tr(s, "Đầu ra", "Output"), hint: tr(s, "Chọn một phím để xem đầu ra.", "Select a key to see its output.") } }
+    let slot = s.kb_sel[0]
+    let l = s.lab
+    match k.mode {
+        2 => {
+            let c = kb_dks_of(d, slot)
+            let deep = um(c.travel)
+            let act = um(k.actuation_um10)
+            let at = if l.done { l.prev } else { l.depth }
+            let point = if deep > act { std.f32.floor(std.f32.clamp((at - act) / (deep - act), 0.0, 0.999) * 4.0).to_u64() } else { 0u64 }
+            let out = LabOutput { title: tr(s, "Đầu ra DKS", "DKS output"), hint: tr(s, "Mỗi nấc hiển thị phím sẽ được gửi.", "The highlighted stage is the key that will be sent.") }
+            for i in 0..4u64 { out.steps.push(("${i + 1} · ${kb_label(c.keys[i], none)}", at >= act && (c.triggers[i] >> (point * 2)) & 3 != 0)) }
+            out
+        }
+        3 => {
+            let c = kb_tap_of(d, slot)
+            LabOutput { title: tr(s, "Đầu ra Mod-Tap", "Mod-Tap output"), hint: tr(s, "Nhả sớm gửi Tap, giữ qua ngưỡng gửi Hold.", "Release early for Tap, hold past the threshold for Hold.")
+                steps: [("Tap · ${kb_label(c.tap, none)}", l.done && !l.active), ("Hold · ${kb_label(c.hold, none)}", l.active)] }
+        }
+        4 | 5 => LabOutput { title: tr(s, "Đầu ra Toggle", "Toggle output")
+            hint: if k.mode == 4 { tr(s, "Bấm 1 lần để giữ phím liên tục, bấm lại để nhả.", "Tap once to hold continuously, tap again to release.") } else { tr(s, "Bấm 1 lần để nhấn lặp liên tục, bấm lại để dừng.", "Tap once for continuous rapid-fire, tap again to stop.") }
+            steps: [("${if l.active { "ON" } else { "OFF" }} · ${kb_label(kb_toggle_entry(d, slot), none)}", l.active)] }
+        7 => {
+            let out = LabOutput { title: tr(s, "Đầu ra Snap Tap", "Snap Tap output"), hint: tr(s, "Phím được nhấn sau sẽ là phím đang phát.", "The most recently pressed key is the active output."), steps: [(kb_name(d, slot), l.active)] }
+            let other = if s.kb_sel.len() > 1 { s.kb_sel[1] } else { k.socd_partner }
+            if other < 128 { out.steps.push((kb_name(d, other), false)) }
+            out
+        }
+        _ => LabOutput { title: tr(s, "Đầu ra", "Output"), hint: tr(s, "Phím sẽ phát khi vượt qua điểm nhận.", "The key is sent after crossing the trigger point."), steps: [(kb_name(d, slot), l.active)] }
+    }
+}
+
+fn switch_lab(s: State, d: Device, room: f32, wide: bool, p: Palette, mut v: ui.View<Msg>) {
+    let k = lab_key(s, d)
+    let wired = is_wired(d)
+    let w = std.f32.min(room, if wide { 820.0 } else { 640.0 })
+    let art_w = if wide { 300.0f32 } else { 246.0f32 }
+    let text_w = w - art_w - 12.0
+    let out = lab_output(s, d, k)
+    let name = if s.kb_sel.is_empty() { "↓" } else { kb_name(d, s.kb_sel[0]) }
+    v.col("lab", ui.Box { w: px(w) }) { mut v =>
+        hline(mut v, "line", p.tick)
+        v.row("in", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            switch_figure(s, d, k, name, art_w, if wide { 154.0 } else { 126.0 }, p, mut v)
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => .Send(kb_send(.LabDown { y: e.y }))
+                    .Move => .Send(kb_send(.LabMove { y: e.y, h: e.rect.h }))
+                    .Up { .. } => .Send(kb_send(.LabUp { y: e.y }))
+                    .Cancel => .Send(kb_send(.LabUp { y: -10000.0 }))
+                    _ => .Pass
+                }
+            }
+            v.col("side", ui.Box { w: px(text_w), gap: 6.0 }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    say(mut v, "t", if s.kb_sel.is_empty() { tr(s, "Thử phím", "Test key") } else { tr(s, "Thử phím $name", "Test key $name") }, 13.5, F_SEMI, p.ink)
+                    say(mut v, "n", kb_mm_at(d, s.lab.depth), 12.0, F_SEMI, if s.lab.active { p.deep } else { p.mut_text })
+                }
+                v.col("signal", ui.Box { h: px(34.0) }) { mut v => para(mut v, "t", lab_signal(s, d, k), 12.0, F_REG, p.sub, text_w, 16.0) }
+                let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge) })
+                v.col("out", ui.Box { style: st, w: px(text_w), gap: 5.0, pad: ui.Insets.all(9.0) }) { mut v =>
+                    say(mut v, "t", out.title, 12.0, F_SEMI, p.ink)
+                    if !out.steps.is_empty() { output_chips(mut v, out.steps, text_w - 20.0, p) } else { v.spacer("steps", px(1.0), px(0.0)) }
+                    kb_hint(mut v, "h", out.hint, 11.0, text_w - 20.0, p)
+                }
+                v.row("test", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    test_button(s, wired, p, mut v)
+                    say_fill(mut v, "h", if !wired { tr(s, "Cần USB-C có dây", "Wired USB-C required") } else if s.lab.live { tr(s, "Nhấn phím thật · Esc để dừng", "Press a real key · Esc to stop") } else { tr(s, "hoặc kéo nắp phím", "or drag keycap") }, 12.0, F_REG, p.mut_text)
+                }
+            }
+        }
+    }
+}
+
+fn output_chips(mut v: ui.View<Msg>, steps: [(str, bool)], w: f32, p: Palette) {
+    let rows: Vec<Vec<u64>> = [[]]
+    let x: f32 = 0.0
+    for i in 0..steps.len() {
+        let need = std.f32.ceil(v.measure_text(steps[i].0, font(12.0, F_SEMI))) + 25.0
+        if x > 0.0 && x + need > w + 5.0 {
+            rows.push([])
+            x = 0.0
+        }
+        x += need
+        rows[rows.len() - 1].push(i)
+    }
+    v.col("steps", ui.Box { gap: 5.0 }) { mut v =>
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { gap: 5.0 }) { mut v => for i in rows[r] { soft_chip(mut v, "o$i", steps[i].0, steps[i].1, .Hug, p, .Pick { key: "kb.none", value: 0 }) } }
+        }
+    }
+}
+
+// Starts the live test. It keeps the keyboard focus, so key presses arrive here.
+fn test_button(s: State, wired: bool, p: Palette, mut v: ui.View<Msg>) {
+    let live = s.lab.live
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), transition: .Snap, opacity: if wired { 1.0 } else { 0.55 } })
+    v.row("go", ui.Box { style: st, w: .Hug, h: px(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        icon(mut v, "i", .Test, 12.0, if wired { p.ink } else { p.mut_text })
+        say(mut v, "l", if live { tr(s, "Dừng thử", "Stop test") } else { tr(s, "Nhấn thử", "Test key") }, 12.5, F_MED, p.ink)
+    }
+    if !wired { return }
+    v.on_click(kb_send(.Live))
+    v.on_input { move e =>
+        if !live { return if e.kind is .Down { button: .Left, .. } { .Send(kb_send(.Live)) } else { .Pass } }
+        let hid = match e.kind {
+            .Down { button: .Left, .. } => return .Send(kb_send(.Live))
+            .Key { key, .. } => hid_of_key(key)
+            .Text { text } => if text.is_empty() { 0 } else { hid_of_char(text.byte(0).to_u32()) }
+            .Mods => mods_hid(e.mods)
+            .KeyUp { .. } => 0
+            _ => return .Pass
+        }
+        .Send(kb_send(if hid == 0 { .LiveUp } else { .LiveKey { hid } }))
+    }
+}
+
+// Drawn on a 240x132 grid. Layers alternate because rectangles always lie below their node's children.
+struct Grid { kx: f32, ky: f32 }
+
+fn Grid.quad(g: Grid, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x * g.kx, y * g.ky, w * g.kx, h * g.ky), radius, fill })
+}
+
+fn Grid.at(g: Grid, x: f32, y: f32) -> ui.canvas.Pt { point(x * g.kx, y * g.ky) }
+
+fn bend(mut out: Vec<ui.canvas.Pt>, g: Grid, a: (f32, f32), c: (f32, f32), b: (f32, f32), dy: f32) {
+    for i in 0..5u64 {
+        let t = i.to_f32() / 4.0
+        let q = 1.0 - t
+        out.push(g.at(q * q * a.0 + 2.0 * q * t * c.0 + t * t * b.0, dy + q * q * a.1 + 2.0 * q * t * c.1 + t * t * b.1))
+    }
+}
+
+fn switch_figure(s: State, d: Device, k: KbMag, name: str, w: f32, h: f32, p: Palette, mut v: ui.View<Msg>) {
+    let g = Grid { kx: w / 240.0, ky: h / 132.0 }
+    let l = s.lab
+    let most = lab_max(d)
+    let mm = 100.0 / most
+    let shift = l.depth / most * 40.0
+    let act = std.f32.clamp(um(k.actuation_um10), 0.1, most)
+    let lift = std.f32.clamp(um(k.release_um10), 0.0, most)
+    let split = k.release_um10 != k.actuation_um10
+    let blue = ink(LIFT_INK)
+    let full = ui.Box { w: px(w), h: px(h) }
+    let size = ui.Size { w, h }
+    v.stack("figure", full) { mut v =>
+        v.stack("house", full) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(20.0 * g.kx, 55.0 * g.ky, 86.0 * g.kx, 60.0 * g.ky), radius: 4.0, fill: p.surface, border_w: 1.5, border_color: p.tick })
+            let wall = blend(p.surface, p.tick, 0.35)
+            g.quad(mut v, 20.0, 55.0, 18.0, 52.0, 0.0, wall)
+            g.quad(mut v, 88.0, 55.0, 18.0, 52.0, 0.0, wall)
+            g.quad(mut v, 16.0, 53.0, 26.0, 4.0, 2.0, p.mut_text)
+            g.quad(mut v, 84.0, 53.0, 26.0, 4.0, 2.0, p.mut_text)
+            g.quad(mut v, 16.0, 112.0, 94.0, 4.0, 2.0, p.mut_text)
+            g.quad(mut v, 12.0, 116.0, 102.0, 5.0, 2.5, blend(p.stage_bg, p.tick, 0.85))
+            g.quad(mut v, 49.0, 105.0, 28.0, 8.0, 3.0, if l.active { p.accent } else { p.mut_text })
+        }
+        v.canvas_static("spring", size) { mut c =>
+            for i in 1..11u64 {
+                let step = (46.0 - shift) / 10.0
+                let y = 58.0 + shift + step * i.to_f32()
+                let even = i % 2 == 0
+                c.line(g.at(if even { 74.0 } else { 52.0 }, y - step), g.at(if even { 52.0 } else { 74.0 }, y), ui.canvas.StrokeStyle { width: 1.8, ink: p.mut_text })
+            }
+        }
+        v.stack("stem", full) { mut v =>
+            g.quad(mut v, 53.0, 28.0 + shift, 20.0, 29.0, 3.0, p.tick)
+            g.quad(mut v, 55.0, 45.0 + shift, 16.0, 12.0, 2.0, p.accent)
+        }
+        v.canvas_static("cap", size) { mut c =>
+            let edge: Vec<ui.canvas.Pt> = []
+            bend(mut edge, g, (20.0, 14.0), (21.0, 8.0), (28.0, 8.0), shift)
+            bend(mut edge, g, (98.0, 8.0), (105.0, 8.0), (106.0, 14.0), shift)
+            bend(mut edge, g, (112.0, 32.0), (113.0, 37.0), (106.0, 37.0), shift)
+            bend(mut edge, g, (20.0, 37.0), (13.0, 37.0), (14.0, 32.0), shift)
+            fill_poly(mut c, edge, ink(if l.active { 0xb63922 } else { 0x526b62 }))
+        }
+        v.stack("rails", full) { mut v =>
+            g.quad(mut v, 21.0, 7.0 + shift, 84.0, 23.0, 6.0, ink(0x364e46))
+            for i in 0..5u64 {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(145.0 * g.kx, (15.0 + 25.0 * i.to_f32()) * g.ky, (if i % 2 == 0 { 6.0 } else { 4.0 }) * g.kx, 1.0), fill: p.mut_text })
+            }
+            g.quad(mut v, 133.0, 15.0, 10.0, 100.0, 5.0, p.track)
+            g.quad(mut v, 133.0, 15.0, 10.0, act * mm, 5.0, p.accent)
+            if split {
+                g.quad(mut v, 177.0, 15.0, 10.0, 100.0, 5.0, p.track)
+                g.quad(mut v, 177.0, 115.0 - lift * mm, 10.0, lift * mm, 5.0, blue)
+            }
+            if l.depth > 0.01 { g.quad(mut v, 132.0, 15.0, 12.0, l.depth * mm, 5.0, ui.Color { a: 0.35, ..p.accent }) }
+            let dead = ui.Color { a: 0.32, ..p.mut_text }
+            let top = std.f32.min(um(k.top_deadzone_um10), 1.0)
+            let bottom = std.f32.min(um(k.bottom_deadzone_um10), 1.0)
+            if top > 0.005 { g.quad(mut v, 132.0, 15.0, 12.0, top * mm, 0.0, dead) }
+            if bottom > 0.005 { g.quad(mut v, 132.0, 115.0 - bottom * mm, 12.0, bottom * mm, 0.0, dead) }
+            if k.rapid_trigger && l.triggered {
+                let lo = if l.active { std.f32.max(l.extreme - um(k.rt_release_um10), 0.0) } else { l.extreme }
+                let hi = if l.active { l.extreme } else { std.f32.min(l.extreme + um(k.rt_press_um10), most) }
+                if hi > lo { g.quad(mut v, 131.0, 15.0 + lo * mm, 14.0, (hi - lo) * mm, 2.0, ui.Color { a: 0.36, ..p.accent }) }
+            }
+        }
+        v.canvas_static("marks", size) { mut c =>
+            let y = 15.0 + act * mm
+            c.line(g.at(126.0, y), g.at(150.0, y), ui.canvas.StrokeStyle { width: 2.0, ink: p.accent })
+            if split {
+                let y = 115.0 - lift * mm
+                c.line(g.at(170.0, y), g.at(194.0, y), ui.canvas.StrokeStyle { width: 2.0, ink: blue })
+            }
+            let at = 15.0 + l.depth * mm
+            fill_poly(mut c, [g.at(119.0, at - 4.5), g.at(129.0, at), g.at(119.0, at + 4.5)], p.ink)
+        }
+        v.col("name", pos(22.0 * g.kx, (11.0 + shift) * g.ky)) { mut v =>
+            let st = v.style(ui.Style { font: font(14.0, F_BOLD), color: .Some(ink(0xffffff)), text_align: .Some(.Center) })
+            v.text_box("t", name, px(82.0 * g.kx), px(line_h(14.0)), st)
+        }
+        let whole = std.f32.round(most)
+        v.col("zero", pos(157.0 * g.kx, 6.0)) { mut v => say(mut v, "t", "0 mm", 12.0, F_REG, p.mut_text) }
+        v.col("most", pos(157.0 * g.kx, h - 6.0 - line_h(12.0))) { mut v =>
+            let end = if std.f32.abs(whole - most) < 0.01 { "${whole.to_u64()}" } else { "${most.to_u64()}.${std.f32.round(fract(most) * 10.0).to_u64()}" }
+            say(mut v, "t", if split { end } else { "$end mm" }, 12.0, F_REG, p.mut_text)
+        }
+        v.col("press", pos(151.0 * g.kx, (std.f32.clamp(15.0 + act * mm, 36.0, 82.0) - 10.0) * g.ky)) { mut v =>
+            v.col("c", ui.Box { w: .Hug }) { mut v =>
+                say(mut v, "t", tr(s, "Nhấn", "Press"), 11.5, F_SEMI, p.deep)
+                let depth = kb_mm(d, k.actuation_um10)
+                // The second rail leaves no room for the unit.
+                say(mut v, "n", if split { depth[0..depth.len() - 3].clone() } else { depth.clone() }, 11.5, F_BOLD, p.deep)
+            }
+        }
+        if split {
+            v.col("lift", pos(194.0 * g.kx, (std.f32.clamp(15.0 + (most - lift) * mm, 36.0, 82.0) - 10.0) * g.ky)) { mut v =>
+                v.col("c", ui.Box { w: .Hug }) { mut v =>
+                    say(mut v, "t", tr(s, "Nâng lên", "Lift"), 11.0, F_SEMI, blue)
+                    say(mut v, "n", kb_mm(d, k.release_um10), 11.0, F_BOLD, blue)
+                }
+            }
+        }
+    }
+}

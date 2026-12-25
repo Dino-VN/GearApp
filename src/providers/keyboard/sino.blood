@@ -1,0 +1,689 @@
+/// The driver behind the AULA F-series and MCHOSE keyboards, on their cable and on the 2.4 GHz receiver.
+/// Port of src/providers/{aula,mchose}/{driver,transport}.rs.
+namespace gearapp
+
+/// One opened keyboard, and what its receiver told on the side.
+struct SinoLink {
+    h: u64
+    dongle: bool
+    /// Report ID on the cable.
+    rid: u8 = 6
+    mchose: bool = false
+    /// The MCHOSE Z75 is slow to answer on its cable.
+    slow: bool = false
+    /// The interface does not take receiver packets at all.
+    dead: bool = false
+    /// Written since the last read; the receiver needs a pause in between.
+    wrote: bool = false
+    /// Battery event: percent, 255 when there was none, and its flags.
+    battery: u64 = 255
+    flags: u8 = 0
+    /// Link event: 0 asleep, 1 awake, 2 when there was none.
+    link: u64 = 2
+}
+
+const SINO_F68: u64 = 0x0600000000b6
+
+fn sino_dongle(vid: u64, pid: u64, page: u64) -> bool {
+    match vid {
+        0x3554 => pid == 0xfa09 && (page is 0xff02 | 0xff04)
+        0x41e4 => (pid == 0x2001 && (page is 0xff02 | 0xff04)) || (pid == 0x2004 && (page is 0xff00 | 0xff02))
+        0x3837 => pid == 0x201b && page == 0xff02
+        0x258a => (pid == 0x150 && page == 0xff02) || (pid == 0x1bb && (page is 0xff00 | 0xff02))
+        0x5ac => pid == 0x24f && page == 0xff04
+        _ => false
+    }
+}
+
+fn sino_cable(vid: u64, pid: u64, page: u64) -> bool {
+    if vid == 0x3837 && pid == 0x201a { return page == 0xff02 }
+    if page != 0xff00 { return false }
+    match vid {
+        0x258a => pid is 0x10c | 0x19d | 0x1b9
+        0x3837 => pid == 0x3016
+        0x41e4 => pid is 0x2201 | 0x2203
+        0x5ac => pid == 0x24f
+        _ => false
+    }
+}
+
+/// AULA and MCHOSE borrow an ID of Apple keyboards, which must never receive a packet.
+fn sino_not_apple(product: str) -> bool {
+    let name = product.lower()
+    if name.contains("apple") || name.contains("magic keyboard") { return false }
+    for part in ["mchose", "k87", "k99", "gaming keyboard", "wireless keyboard", "wireless receiver", "2.4g"] { if name.contains(part) { return true } }
+    false
+}
+
+fn sino_open(h: u64, d: Device) -> SinoLink {
+    let vid = num(d, "vendor_id")
+    let pid = num(d, "product_id")
+    SinoLink { h, dongle: sino_dongle(vid, pid, num(d, "usage_page")), rid: if pid is 0x1b9 | 0x201a | 0x2203 { 9 } else { 6 }
+        mchose: txt(d, "proto").starts_with("Mchose"), slow: vid == 0x258a && pid == 0x1b9 }
+}
+
+// ---- the cable
+
+fn sino_cable_read(l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Vec<u8> needs { KbPort } {
+    for turn in 0..tries {
+        if turn > 0 { KbPort.wait(40) }
+        if KbPort.feature(l.h, sino_report(l.rid, cmd, sub, size, [])) <= 0 { continue }
+        KbPort.wait(25)
+        let r = Vec.filled<u8>(520, 0)
+        r[0] = l.rid
+        let count = KbPort.get_feature(l.h, mut r)
+        // Some systems leave the report ID out.
+        let at = if r[0] == l.rid { 1u64 } else { 0 }
+        if count >= (7 + at + size).to_i32() && r[at] == cmd && r[at + 4] == 0 && (cmd != 0x83 || r[at + 1] == sub) { return r.slice(at + 7, at + 7 + size) }
+    }
+    []
+}
+
+/// `size` is the length in the header, which can be shorter than `data`.
+fn sino_cable_write(l: SinoLink, cmd: u8, sub: u8, size: u64, data: [u8]) -> bool needs { KbPort } {
+    let packet = sino_report(l.rid, cmd, sub, size, data)
+    if packet.is_empty() { return false }
+    if !l.mchose { KbPort.wait(20) }
+    for turn in 0..(if l.slow { 4u64 } else { 3 }) {
+        if turn > 0 { KbPort.wait(if l.slow { 100 * turn.to_i64() } else { 70 }) }
+        if KbPort.feature(l.h, packet) > 0 { KbPort.wait(65); return true }
+    }
+    false
+}
+
+// ---- the receiver
+
+/// The next packet that is not an event, `[]` after `ms` without one. Events are kept in the link.
+fn sino_next(mut l: SinoLink, ms: i32) -> Vec<u8> needs { KbPort } {
+    let left = ms
+    // Only packets that arrived keep the loop going without using up time.
+    for _ in 0..200u64 {
+        if left <= 0 { break }
+        let b = Vec.filled<u8>(64, 0)
+        let step = std.num.min(left, 50i32)
+        let count = KbPort.read(l.h, mut b, step)
+        if count < 0 { l.dead = true; return [] }
+        if count == 0 { left -= step; continue }
+        if count < 20 || b[0] != 0x13 { continue }
+        if b[1] != 0x0a { return b.slice(0, 20) }
+        if b[5] == 5 { l.battery = std.num.min(b[6].to_u64(), 100); l.flags = b[7] }
+        if b[5] == 2 { l.link = if b[6] == 0 { 0 } else { 1 } }
+    }
+    []
+}
+
+fn sino_push(mut l: SinoLink, packet: [u8]) -> bool needs { KbPort } {
+    if KbPort.write(l.h, packet) > 0 { return true }
+    l.dead = true
+    false
+}
+
+/// A question with a single packet as its answer.
+fn sino_query(mut l: SinoLink, cmd: u8, ms: i32) -> Vec<u8> needs { KbPort } {
+    if !sino_push(mut l, sino_frame(cmd, 1, 0, 0, [])) { return [] }
+    for _ in 0..40u64 {
+        let r = sino_next(mut l, ms)
+        if r.is_empty() { return [] }
+        if r[1] != cmd { continue }
+        return if r[2] >= 128 { [] } else { move r }
+    }
+    []
+}
+
+fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Vec<u8> needs { KbPort } {
+    if l.wrote { KbPort.wait(500); l.wrote = false }
+    for turn in 0..tries {
+        if turn > 0 { KbPort.wait(100 * turn.to_i64()) }
+        if !sino_push(mut l, sino_frame(cmd, 1, 0, sub * 16, [])) { return [] }
+        let parts: Vec<Vec<u8>> = []
+        let missing = 1u64
+        // The parts can arrive in any order, and more than once.
+        for _ in 0..160u64 {
+            let r = sino_next(mut l, 650)
+            if r.is_empty() { break }
+            if r[1] != cmd { continue }
+            if r[2] >= 128 { break }
+            let total = r[2].to_u64()
+            let index = r[3].to_u64()
+            if parts.is_empty() { for _ in 0..total { parts.push([]) }; missing = total }
+            if index >= total || total != parts.len() { continue }
+            if parts[index].is_empty() { missing -= 1 }
+            parts[index] = r.slice(5, 19)
+            if missing == 0 { break }
+        }
+        if parts.is_empty() || missing > 0 { continue }
+        let out: Vec<u8> = []
+        for part in parts { for b in part { out.push(b) } }
+        if out.len() >= size { return out.slice(0, size) }
+    }
+    []
+}
+
+fn sino_air_write(mut l: SinoLink, cmd: u8, sub: u8, data: [u8], style: SinoLen) -> bool needs { KbPort } {
+    l.wrote = true
+    let frames = sino_frames(cmd, sub, data, style)
+    for index in 0..frames.len() {
+        let taken = false
+        for turn in 0..3u64 {
+            if turn > 0 { KbPort.wait(100 * turn.to_i64()) }
+            if !sino_push(mut l, frames[index]) { return false }
+            // A factory reset has no answer.
+            if cmd == 6 { KbPort.wait(20); taken = true; break }
+            for _ in 0..40u64 {
+                let r = sino_next(mut l, 1500)
+                if r.is_empty() { break }
+                if r[1] != cmd || r[3].to_u64() != index { continue }
+                taken = r[2] < 128
+                break
+            }
+            if taken || l.dead { break }
+        }
+        if !taken { return false }
+        KbPort.wait(15)
+    }
+    true
+}
+
+// ---- tables, whichever way they travel
+
+/// `cmd` is the write command of the table on the cable.
+fn sino_table(mut l: SinoLink, cmd: u8, sub: u8, size: u64) -> Vec<u8> needs { KbPort } {
+    if l.dongle { return sino_air_read(mut l, 0x40 | sino_air_cmd(cmd), sub, size, 3) }
+    for turn in 0..(if l.slow { 3u64 } else { 1 }) {
+        if turn > 0 { KbPort.wait(100 * turn.to_i64()) }
+        let r = sino_cable_read(l, cmd | 0x80, sub, size, 4)
+        if !r.is_empty() { return r }
+    }
+    []
+}
+
+fn sino_air_cmd(cmd: u8) -> u8 { match cmd { 3 => 1, 6 => 2, 10 => 9, _ => 4 } }
+
+fn sino_block(mut l: SinoLink) -> Vec<u8> needs { KbPort } {
+    let b = sino_table(mut l, 4, 0, 128)
+    if sino_valid(b) { b } else { [] }
+}
+
+fn sino_put_block(mut l: SinoLink, b: [u8]) -> bool needs { KbPort } {
+    if !sino_valid(b) { return false }
+    if l.dongle { sino_air_write(mut l, 4, 0, b, .Bytes) } else { sino_cable_write(l, 4, 0, 128, b) }
+}
+
+fn sino_read_tab(mut l: SinoLink, spec: SinoModel) -> Vec<u8> needs { KbPort } { sino_table(mut l, 10, 0, if !l.dongle { 512 } else if spec.rid == 9 { 483 } else { 490 }) }
+
+fn sino_put_tab(mut l: SinoLink, spec: SinoModel, tab: [u8]) -> bool needs { KbPort } {
+    let data = sino_tab(spec, tab, l.dongle)
+    if l.dongle { sino_air_write(mut l, 9, 0, data, if l.mchose { .Trim } else { .Bytes }) } else { sino_cable_write(l, 10, 0, 512, data) }
+}
+
+fn sino_read_keys(mut l: SinoLink, spec: SinoModel, layer: u8) -> Vec<u8> needs { KbPort } { sino_table(mut l, 3, layer, if l.dongle && l.mchose { spec.slots * 4 } else { 504 }) }
+
+fn sino_put_keys(mut l: SinoLink, spec: SinoModel, layer: u8, table: [u8]) -> bool needs { KbPort } {
+    let data = sino_keys(spec, table, l.dongle)
+    if l.dongle { sino_air_write(mut l, 1, layer, data, if l.mchose { .Trim } else { .Bytes }) } else { sino_cable_write(l, 3, layer, 504, data) }
+}
+
+fn sino_put_colors(mut l: SinoLink, spec: SinoModel, d: Device) -> bool needs { KbPort } {
+    let data = Vec.filled<u8>(if l.dongle { 378 } else { 384 }, 0)
+    for slot in 0..126u64 {
+        // The knob of the F75 has no light.
+        if spec.proto == "AulaF75" && slot == 84 { continue }
+        for c in 0..3u64 { data[c * 126 + slot] = kb_byte(d, "per_key_rgb.$slot.$c") }
+    }
+    KbPort.wait(25)
+    if l.dongle { sino_air_write(mut l, 2, 0, data, if l.mchose { .Full } else { .Bytes }) } else { sino_cable_write(l, 6, 0, 384, data) }
+}
+
+// ---- finding
+
+/// The six bytes that name the hardware as one number, 0 without an answer.
+fn sino_id(mut l: SinoLink) -> u64 needs { KbPort } {
+    let b = if l.dongle {
+        let r = sino_query(mut l, 5, 400)
+        if r.is_empty() { return 0 }
+        // A battery event often follows.
+        let _ = sino_next(mut l, 35)
+        r.slice(5, 11)
+    } else { sino_cable_read(l, 0x82, 1, 6, if l.slow { 8 } else { 4 }) }
+    let id = 0u64
+    for x in b { id = id * 256 + x.to_u64() }
+    id
+}
+
+/// Whether an AULA receiver reaches its keyboard: 0 no, 1 yes, 2 without an answer.
+fn sino_reach(mut l: SinoLink) -> u64 needs { KbPort } {
+    let r = sino_query(mut l, 7, 220)
+    if r.is_empty() { 2 } else if r[5] == 0 { 0 } else { 1 }
+}
+
+/// The model a silent AULA receiver most likely belongs to, by its name.
+fn sino_guess(product: str) -> u64 {
+    let name = product.lower()
+    for (part, id) in [("f99 pro", 0x030000000158u64), ("f99pro", 0x030000000158), ("f99", 0x0300000000a4), ("f87 pro", 0x0300000003e3), ("f87pro", 0x0300000003e3)
+        ("f87", 0x03000000008f), ("f68", SINO_F68), ("f75", 0x0300000000cd), ("aula", 0x0300000000cd)] { if name.contains(part) { return id } }
+    0
+}
+
+/// Identifies the keyboard; `sino_load` reads its settings. `known` is a receiver already seen with a
+/// keyboard, which stays listed while that sleeps.
+fn sino_probe(h: u64, mut d: Device, demos: Snapshot, known: bool = false) -> bool needs { KbPort } {
+    let l = sino_open(h, d)
+    let vid = num(d, "vendor_id")
+    let pid = num(d, "product_id")
+    let product = txt(d, "product_name")
+    if vid == 0x5ac && !sino_not_apple(product) { return false }
+    let f68 = vid == 0x258a && (pid is 0x150 | 0x19d)
+    let id = sino_id(mut l)
+    let model = sino_model(id)
+    if id != 0 && model.name.is_empty() {
+        if !f68 { return false }
+        id = SINO_F68
+        model = sino_model(id)
+    }
+    // Behind an ID of Apple only these two were ever seen.
+    if id != 0 && vid == 0x5ac && !(id is 0x030000000135 | 0x030000000077) { return false }
+    if id != 0 && !l.dongle && model.rid != l.rid { return false }
+    let awake = id != 0
+    // Only AULA receivers know this question; before the model is known that can be either of these two.
+    if l.dongle && !l.dead && (if awake { !sino_mchose(model) } else { vid == 0x3554 || f68 }) {
+        let reach = sino_reach(mut l)
+        if awake { awake = reach != 0 } else if reach == 1 {
+            if !f68 { return false }
+            id = SINO_F68
+            awake = true
+        } else if reach == 0 { model = sino_model(sino_guess(product)) }
+    }
+    if l.dead { return false }
+    if f68 && model.name.is_empty() {
+        model = sino_model(SINO_F68)
+        if !l.dongle { id = SINO_F68; awake = true }
+    }
+    let nameless = model.name.is_empty()
+    if nameless {
+        // A receiver whose keyboard sleeps and did not say which one it is.
+        if !l.dongle || (vid == 0x5ac && !known) { return false }
+        model = SinoModel { name: if vid == 0x3554 && !product.lower().contains("mchose") { "AULA / MCHOSE" } else { "MCHOSE" }, proto: "MchoseG75Pro" }
+    }
+    let mchose = sino_mchose(model)
+    let base = if mchose { "MchoseG75Pro" } else if model.proto.starts_with("AulaF99") { "AulaF99" } else { "AulaF75" }
+    let name = if model.name == "AULA F75" && product.lower().contains("f75 pro") { "AULA F75 Pro" } else { model.name.clone() }
+    if !kb_template(mut d, demos, base, name) { return false }
+    d.t.insert("proto", model.proto.clone())
+    d.t.insert("protocol", model.proto.clone())
+    d.info = "${model.proto}  ·  USB $vid/$pid"
+    if !model.layout.is_empty() {
+        let (label, keys) = sino_layout(model.layout)
+        d.t.insert("layout", label)
+        d.rows = sino_rows(keys)
+    }
+    d.connection = if l.dongle { "2.4G 1K" } else { "USB-C Wired" }
+    d.online = awake
+    d.status = if awake { "Connected" } else { "Sleeping" }
+    d.n.insert("unread", 1)
+    d.n.insert("psd", id)
+    d.n.insert("firmware_device_id", id)
+    d.n.insert("is_dongle", if l.dongle { 1 } else { 0 })
+    sino_defaults(mut d, model)
+    if nameless {
+        d.rows = []
+        d.t.insert("layout", "")
+        d.n.insert("supports_keymap", 0)
+        d.n.insert("supports_per_key_rgb", 0)
+    }
+    l.mchose = mchose
+    if awake { sino_events(mut l, mut d) }
+    true
+}
+
+fn sino_defaults(mut d: Device, model: SinoModel) {
+    let mchose = sino_mchose(model)
+    let nine = model.rid == 9
+    d.n.insert("max_brightness", model.bright)
+    d.n.insert("per_key_rgb_mode", sino_custom(model))
+    d.n.insert("polling_rate_hz", 1000)
+    d.rates = if mchose && !nine { [250, 500, 1000] } else { [1000] }
+    if mchose {
+        d.n.insert("min_speed", if nine { 0 } else { 1 })
+        d.n.insert("max_speed", if nine { 5 } else { 4 })
+        d.n.insert("mchose_low_latency", 0)
+        d.n.insert("supports_mchose_mode6", if model.name.contains("G75 V2") { 1 } else { 0 })
+    } else {
+        d.n.insert("aula_debounce_level", 2)
+        if model.proto is "AulaF75" | "AulaF99Pro" { d.n.insert("aula_knob_mode", 0) }
+        if model.proto is "AulaF75" | "AulaF99" | "AulaF99Pro" { d.n.insert("aula_side_bar_mode", 1) }
+    }
+    for (key, value) in [("mode", 11u64), ("brightness", model.bright), ("speed", if nine { 1 } else if mchose { 3 } else { 2 }), ("dazzle", 1), ("option", 0), ("color.0", 0x38), ("color.1", if mchose { 0xc8 } else { 0x98 }), ("color.2", 0xff)] { d.n.insert("rgb.$key", value) }
+    let idle = if mchose { 60u64 } else { 180 }
+    for (key, value) in [("bt_idle_secs", idle), ("rf24_idle_secs", idle), ("bt_deep_secs", 0), ("rf24_deep_secs", 0)] { d.n.insert("sleep.$key", value) }
+    // Knobs and keys without a HID code of their own.
+    let special: Vec<(u64, str)> = match model.layout {
+        "G87" => [(99, "[3,0,226,0]")]
+        "G87_V2" => [(102, "[3,0,226,0]")]
+        "G98_V2" => [(87, "[3,0,226,0]"), (85, "[3,0,146,1]")]
+        "GX87" => [(84, "[0,8,7,0]")]
+        _ => if model.proto == "AulaF75" { [(84, "[3,0,226,0]")] } else { [] }
+    }
+    for (slot, entry) in special { d.t.insert("factory.$slot", entry.clone()) }
+}
+
+/// What the receiver reported on the side.
+fn sino_events(mut l: SinoLink, mut d: Device) {
+    if l.battery <= 100 {
+        d.n.insert("battery", l.battery)
+        d.n.insert("charging", if l.flags & (if l.mchose { 0xf0u8 } else { 0x10 }) != 0 { 1 } else { 0 })
+        l.battery = 255
+    }
+    if l.link == 0 { d.online = false; d.status = "Sleeping" }
+    l.link = 2
+}
+
+// ---- reading
+
+fn sino_battery(mut l: SinoLink, mut d: Device) needs { KbPort } {
+    if l.battery > 100 {
+        let r = if l.dongle { sino_air_read(mut l, 0x4a, 0, 2, 1) } else { sino_cable_read(l, 0x87, if l.mchose { 0 } else { 2 }, 2, 1) }
+        // Models without a battery report an empty one.
+        if !r.is_empty() && (r[0] > 0 || r[1] != 0 || d.n.contains("battery")) { l.battery = std.num.min(r[0].to_u64(), 100); l.flags = r[1] }
+    }
+    sino_events(mut l, mut d)
+}
+
+/// The settings of the 128-byte block; `tab` gives the colour of the effect that plays.
+fn sino_read_block(mut d: Device, spec: SinoModel, b: [u8], tab: [u8]) {
+    let mchose = sino_mchose(spec)
+    let nine = spec.rid == 9
+    let raw = b[if nine { 33u64 } else { 10 }].to_u64()
+    let custom = sino_custom(spec)
+    let most = num(d, "max_brightness", 4)
+    let level = 0u64
+    if raw == 0 {
+        d.n.insert("rgb.mode", 0)
+    } else if raw == custom || (!mchose && raw == 32) || b[if nine { 32u64 } else { 9 }] == 1 {
+        d.n.insert("rgb.mode", custom)
+        d.n.insert("rgb.dazzle", 0)
+        let at = sino_offset(spec, b, custom)
+        level = if mchose { most } else if spec.proto.starts_with("AulaF99") && b[117] != 0 { b[117].to_u64() } else if at < 126 { b[at].to_u64() } else { 0 }
+    } else {
+        let mode = if !mchose { sino_aula_mode(raw) } else if sino_offset(spec, b, raw) < 126 { raw } else { 11 }
+        d.n.insert("rgb.mode", mode)
+        let at = sino_offset(spec, b, mode)
+        if at < 125 {
+            level = b[at].to_u64()
+            if nine && level != 4 { level = std.num.min((level + 2) / 5, 4) }
+            d.n.insert("rgb.speed", std.num.clamp(b[at + 1].to_u64() / 16, num(d, "min_speed"), num(d, "max_speed", 4)))
+            let color = b[at + 1].to_u64() % 16
+            d.n.insert("rgb.dazzle", if color == 7 || (mchose && sino_rainbow(mode)) { 1 } else { 0 })
+            let from = mode * 21 + color * 3
+            if color < 7 && tab.len() > from + 2 { for i in 0..3u64 { d.n.insert("rgb.color.$i", tab[from + i].to_u64()) } }
+        }
+    }
+    // Some boards have nine steps where the model list says four.
+    if !mchose && level > most { most = 9; d.n.insert("max_brightness", 9) }
+    d.n.insert("rgb.brightness", std.num.min(level, most))
+    let mac = b[spec.mac].to_u64() == spec.on
+    d.n.insert("mac_mode", if mac { 1 } else { 0 })
+    d.n.insert("win_key_lock", if b[if nine { 11u64 } else { 15 }] != 0 && !(mchose && mac) { 1 } else { 0 })
+    let sleep = std.num.min(b[if nine { 9u64 } else { 24 }].to_u64(), if mchose { 60 } else { 40 }) * 30
+    d.n.insert("sleep.rf24_idle_secs", sleep)
+    d.n.insert("sleep.bt_idle_secs", sleep)
+    if mchose {
+        d.n.insert("mchose_low_latency", if (if spec.name == "MCHOSE Z75" { b[2] != 3 } else { b[if nine { 2u64 } else { 3 }] == 0 }) { 1 } else { 0 })
+        d.n.insert("polling_rate_hz", if nine { 1000 } else { match b[1] { 1 => 250, 2 => 500, _ => 1000 } })
+        return
+    }
+    d.n.insert("aula_debounce_level", std.num.min(b[3].to_u64(), 4))
+    if d.n.contains("aula_knob_mode") { d.n.insert("aula_knob_mode", if b[26] == 1 { 1 } else { 0 }) }
+    if d.n.contains("aula_side_bar_mode") { d.n.insert("aula_side_bar_mode", std.num.min(b[if spec.proto == "AulaF75" { 18u64 } else { 28 }].to_u64(), 3)) }
+}
+
+/// Reads every setting; what cannot be read keeps its last value. `false` when the keyboard went away.
+fn sino_load(h: u64, mut d: Device) -> bool needs { KbPort } {
+    let l = sino_open(h, d)
+    let id = sino_id(mut l)
+    let f68 = num(d, "psd") == SINO_F68 && num(d, "vendor_id") == 0x258a
+    if id != num(d, "psd") && !f68 { return false }
+    let spec = sino_model(num(d, "psd"))
+    if spec.name.is_empty() { return false }
+    let b = sino_block(mut l)
+    if b.is_empty() { return false }
+    sino_read_block(mut d, spec, b, sino_read_tab(mut l, spec))
+    let colors = sino_table(mut l, 6, 0, 378)
+    if !colors.is_empty() {
+        for slot in 0..126u64 {
+            if spec.proto == "AulaF75" && slot == 84 { continue }
+            for c in 0..3u64 { d.n.insert("per_key_rgb.$slot.$c", colors[c * 126 + slot].to_u64()) }
+        }
+    }
+    for layer in 0..2u8 {
+        let table = sino_read_keys(mut l, spec, layer)
+        if table.is_empty() { continue }
+        for slot in 0..(if l.mchose { spec.slots } else { 126 }) {
+            let e = sino_decode_key(spec, slot, table[(slot * 4)..(slot * 4 + 4)])
+            let entry = "[${e[0]},${e[1]},${e[2]},${e[3]}]"
+            if layer == 0 { set_key_entry(mut d, slot, 0, entry) } else { d.t.insert("fn_keymap.$slot", entry) }
+        }
+    }
+    d.online = true
+    d.status = "Connected"
+    d.n.insert("unread", 0)
+    sino_battery(mut l, mut d)
+    d.online
+}
+
+/// The light check behind the periodic poll. `false` asks for a new search.
+fn sino_poll(h: u64, mut d: Device) -> bool needs { KbPort } {
+    let l = sino_open(h, d)
+    let was = d.online
+    if !l.dongle {
+        // Unplugging shows in the list of devices; a failed first reading is tried again.
+        if !was { d.n.insert("unread", 1); d.online = true; d.status = "Connected" }
+        sino_battery(mut l, mut d)
+        return true
+    }
+    let psd = num(d, "psd")
+    let id = sino_id(mut l)
+    if l.dead { return false }
+    let f68 = psd == SINO_F68 && num(d, "vendor_id") == 0x258a
+    let awake = id != 0
+    if !l.mchose {
+        let reach = sino_reach(mut l)
+        if reach == 0 { awake = false } else if f68 { awake = awake || reach == 1 }
+    }
+    if !awake {
+        d.online = false
+        d.status = "Sleeping"
+        return true
+    }
+    // Found asleep, or the receiver was paired with another keyboard.
+    if (id != psd && !f68) || psd == 0 { return false }
+    d.online = true
+    d.status = "Connected"
+    if !was { d.n.insert("unread", 1); sino_events(mut l, mut d) } else { sino_battery(mut l, mut d) }
+    true
+}
+
+// ---- writing
+
+/// Carries out one command. `next` is the device after it. Tables are read right before they are
+/// changed, so bytes the app does not know keep their value.
+fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64) -> bool needs { KbPort } {
+    match op {
+        "PollStatus" | "SyncDeviceOnOpen" => return sino_poll(h, mut d)
+        "RefreshDevice" => return sino_load(h, mut d)
+        _ => {}
+    }
+    let spec = sino_model(num(d, "psd"))
+    if spec.name.is_empty() { return false }
+    let l = sino_open(h, d)
+    if op == "KbFactoryReset" { return sino_reset(mut l, mut d, spec) }
+    let sent = match op {
+        "KbSetKeyBinding" | "KbSetFnKeyBinding" => sino_bind(mut l, next, spec, op == "KbSetFnKeyBinding", slot)
+        "KbSetRgb" | "KbSetPerKeyRgb" => sino_light(mut l, next, spec)
+        // A single rate has nothing to write.
+        "SetPollingRate" if next.rates.len() < 2 => return true
+        _ => sino_option(mut l, d, next, spec, op)
+    }
+    // The next command may start with a read.
+    if l.wrote { KbPort.wait(500) }
+    sent
+}
+
+fn sino_bind(mut l: SinoLink, next: Device, spec: SinoModel, layer: bool, slot: u64) -> bool needs { KbPort } {
+    if slot >= spec.slots || slot >= 126 || spec.locked.contains(slot) { return false }
+    let entry = kb_binding(next, slot, layer)
+    if entry.len() != 4 { return false }
+    let sub: u8 = if layer { 1 } else { 0 }
+    let table = sino_read_keys(mut l, spec, sub)
+    if table.is_empty() { return false }
+    let wire = sino_encode_key(spec, slot, entry)
+    for i in 0..4u64 { table[slot * 4 + i] = wire[i] }
+    sino_put_keys(mut l, spec, sub, table)
+}
+
+fn sino_light(mut l: SinoLink, next: Device, spec: SinoModel) -> bool needs { KbPort } {
+    let b = sino_block(mut l)
+    if b.is_empty() { return false }
+    let nine = spec.rid == 9
+    let kind = if nine { 32u64 } else { 9 }
+    let own = sino_custom(spec)
+    let level = std.num.min(num(next, "rgb.brightness"), num(next, "max_brightness", 4))
+    let mode = num(next, "rgb.mode")
+    let custom = mode == own
+    if mode == 0 || (l.mchose && level == 0) {
+        b[kind] = 0
+        b[kind + 1] = 0
+        return sino_put_block(mut l, b)
+    }
+    if custom {
+        b[kind] = 1
+        b[kind + 1] = own.to_u8()
+        if !l.mchose {
+            b[11] = 32
+            let at = if spec.proto.starts_with("AulaF99") { 117 } else { sino_offset(spec, b, own) }
+            if at < 126 { b[at] = level.to_u8() }
+        }
+        return sino_put_block(mut l, b) && sino_put_colors(mut l, spec, next)
+    }
+    if !l.mchose { mode = sino_aula_mode(mode) }
+    let at = sino_offset(spec, b, mode)
+    if at >= 125 { return false }
+    let rainbow = flag(next, "rgb.dazzle") || (l.mchose && sino_rainbow(mode))
+    if !rainbow {
+        let tab = sino_read_tab(mut l, spec)
+        if tab.is_empty() { return false }
+        let changed = false
+        for i in 0..3u64 {
+            let c = kb_byte(next, "rgb.color.$i")
+            if tab[mode * 21 + i] != c { tab[mode * 21 + i] = c; changed = true }
+        }
+        if changed {
+            if !sino_put_tab(mut l, spec, tab) { return false }
+            KbPort.wait(60)
+        }
+    }
+    b[kind] = 0
+    b[kind + 1] = mode.to_u8()
+    // These two effects keep other data in their bytes.
+    if !(l.mchose && (mode is 15 | 17)) {
+        b[at] = (if nine { level * 5 } else { level }).to_u8()
+        let speed = std.num.clamp(num(next, "rgb.speed"), num(next, "min_speed"), num(next, "max_speed", 4))
+        b[at + 1] = (speed * 16 + if rainbow { 7 } else { 0 }).to_u8()
+    }
+    sino_put_block(mut l, b)
+}
+
+fn sino_option(mut l: SinoLink, d: Device, next: Device, spec: SinoModel, op: str) -> bool needs { KbPort } {
+    let b = sino_block(mut l)
+    if b.is_empty() { return false }
+    let nine = spec.rid == 9
+    match op {
+        "KbSetAulaDebounce" if !l.mchose => b[3] = std.num.min(4u8, kb_byte(next, "aula_debounce_level"))
+        "KbSetAulaExtras" if !l.mchose => {
+            if d.n.contains("aula_knob_mode") { b[26] = std.num.min(1u8, kb_byte(next, "aula_knob_mode")) }
+            if d.n.contains("aula_side_bar_mode") {
+                let bar = std.num.min(3u8, kb_byte(next, "aula_side_bar_mode"))
+                if spec.proto == "AulaF75" { b[18] = bar } else {
+                    b[28] = bar
+                    if bar > 0 && b[30] == 0 { b[30] = 4 }
+                }
+            }
+        }
+        "KbSetLowLatency" if l.mchose => {
+            let on = flag(next, "mchose_low_latency")
+            if spec.name == "MCHOSE Z75" { b[2] = if on { 1 } else { 3 }; b[3] = if on { 3 } else { 10 } }
+            else { b[if nine { 2u64 } else { 3 }] = if on { 0 } else { 2 } }
+        }
+        "KbSetOptions" => {
+            let mac = flag(next, "mac_mode")
+            b[if nine { 11u64 } else { 15 }] = if flag(next, "win_key_lock") && !(l.mchose && mac) { 1 } else { 0 }
+            // AULA firmware has a third value here, which stays.
+            if mac { b[spec.mac] = spec.on.to_u8() } else if l.mchose || flag(d, "mac_mode") || b[spec.mac] != 1 { b[spec.mac] = 0 }
+        }
+        "SetPollingRate" if l.mchose && !nine => b[1] = match num(next, "polling_rate_hz") { 250 => 1, 500 => 2, 1000 => 3, _ => return false }
+        "KbSetSleepTime" => b[if nine { 9u64 } else { 24 }] = std.num.min(num(next, "sleep.rf24_idle_secs") / 30, if l.mchose { 60 } else { 40 }).to_u8()
+        _ => return false
+    }
+    sino_put_block(mut l, b)
+}
+
+fn sino_reset(mut l: SinoLink, mut d: Device, spec: SinoModel) -> bool needs { KbPort } {
+    if l.mchose && !l.dongle {
+        if !sino_reset_mchose(mut l, d, spec) { return false }
+    } else {
+        let sent = if !l.dongle { sino_cable_write(l, 0x11, 0, 1, [0]) } else if l.mchose { sino_air_write(mut l, 6, 0, Vec.filled<u8>(14, 0), .Trim) } else { sino_air_write(mut l, 6, 0, [0], .Bytes) }
+        if !sent { return false }
+        KbPort.wait(500)
+    }
+    if !sino_load(l.h, mut d) {
+        // The reset went through; the settings are read once it answers again.
+        d.n.insert("unread", 1)
+        d.online = false
+    }
+    true
+}
+
+/// On the cable MCHOSE firmware has no reset of its own, so everything is written back.
+fn sino_reset_mchose(mut l: SinoLink, d: Device, spec: SinoModel) -> bool needs { KbPort } {
+    let nine = spec.rid == 9
+    let b = sino_block(mut l)
+    let base = sino_read_keys(mut l, spec, 0)
+    let shift = sino_read_keys(mut l, spec, 1)
+    if b.is_empty() || base.is_empty() || shift.is_empty() { return false }
+    if !nine { b[1] = 3 }
+    if spec.name == "MCHOSE Z75" { b[2] = 3; b[3] = 10 } else { b[if nine { 2u64 } else { 3 }] = 2 }
+    b[if nine { 32u64 } else { 9 }] = 0
+    b[if nine { 33u64 } else { 10 }] = 11
+    b[if nine { 11u64 } else { 15 }] = 0
+    b[if nine { 9u64 } else { 24 }] = 2
+    b[spec.mac] = 0
+    for mode in 1..18u64 {
+        let at = sino_offset(spec, b, mode)
+        if at >= 125 { continue }
+        b[at] = (if nine { spec.bright * 5 } else { spec.bright }).to_u8()
+        b[at + 1] = if nine { 0x17 } else { 0x37 }
+    }
+    if !sino_put_block(mut l, b) { return false }
+    let tab = Vec.filled<u8>(490, 0)
+    for i in 0..483u64 { tab[i] = SINO_PALETTE[i % 21] }
+    if !sino_put_tab(mut l, spec, tab) { return false }
+    let lit = Device {}
+    for row in d.rows { for cap in row {
+        for (c, value) in [(0u64, 0x38u64), (1, 0xc8), (2, 0xff)] { lit.n.insert("per_key_rgb.${cap.slot}.$c", value) }
+        if cap.slot >= spec.slots || spec.locked.contains(cap.slot) { continue }
+        let entry: Vec<u8> = []
+        for x in entry_bytes(default_entry(d, cap.slot)) { entry.push(x.to_u8()) }
+        let wire = sino_encode_key(spec, cap.slot, entry)
+        for i in 0..4u64 { base[cap.slot * 4 + i] = wire[i] }
+    } }
+    if !sino_put_colors(mut l, spec, lit) || !sino_put_keys(mut l, spec, 0, base) { return false }
+    for slot in 0..spec.slots { if !spec.locked.contains(slot) { for i in 0..4u64 { shift[slot * 4 + i] = 0 } } }
+    for item in sino_factory_fn(spec.name).split(" ") {
+        let part = item.split(":")
+        if part.len() != 2 { continue }
+        let slot = std.num.parse_u64(part[0]) ?? continue
+        if slot >= spec.slots || spec.locked.contains(slot) { continue }
+        let wire = sino_hex(part[1])
+        for i in 0..4u64 { shift[slot * 4 + i] = wire[i] }
+    }
+    sino_put_keys(mut l, spec, 1, shift)
+}

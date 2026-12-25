@@ -1,0 +1,241 @@
+namespace gearapp
+
+fn mouse_slot_count(d: Device) -> u64 { if flag(d, "is_logitech") { 11 } else { 6 } }
+
+// Keep a reachable primary click even if the device is unplugged after this write.
+fn mouse_last_left(d: Device, index: u64) -> bool {
+    if txt(d, "binding_$index") != "LeftClick" { return false }
+    for i in 0..mouse_slot_count(d) {
+        if i != index && txt(d, "binding_$i") == "LeftClick" { return false }
+    }
+    true
+}
+
+fn mouse_binding_args(slot: str, binding: str) -> str {
+    "{\"slot\":${std.json.encode(slot)},\"binding\":$binding}"
+}
+
+fn mouse_combo(mods: u64, code: u64) -> str {
+    "{\"KeyCombo\":{\"modifiers\":$mods,\"keycode\":$code}}"
+}
+
+// Names of the HID keyboard usages the app can assign.
+fn hid_key_name(code: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+    if code >= 0x04 && code <= 0x27 { return letters[code - 4..code - 3].clone() }
+    if code >= 0x3a && code <= 0x45 { return "F${code - 0x39}" }
+    let names = ["Enter", "Esc", "Backspace", "Tab", "Space", "-", "=", "[", "]", "\\", "#", ";", "'", "`", ",", ".", "/"]
+    if code >= 0x28 && code <= 0x38 { return names[code - 0x28].clone() }
+    let moves = ["Insert", "Home", "PageUp", "Delete", "End", "PageDown", "→", "←", "↓", "↑"]
+    if code >= 0x49 && code <= 0x52 { return moves[code - 0x49].clone() }
+    hid_label(code)
+}
+
+// The modifiers and the key of a stored binding, zeros when it is something else.
+fn combo_of(binding: str) -> (u64, u64) {
+    if !binding.starts_with("KeyCombo") { return (0, 0) }
+    let nums = binding.replace("KeyCombo { modifiers: ", "").replace(" keycode: ", "").replace(" }", "").split(",")
+    if nums.len() != 2 { return (0, 0) }
+    (std.num.parse_u64(nums[0]) ?? 0, std.num.parse_u64(nums[1]) ?? 0)
+}
+
+// The HID usage of a printable character without its shift state, 0 when there is none.
+fn hid_of_char(ch: u32) -> u64 {
+    let c = ch.to_u64()
+    if c >= 97 && c <= 122 { return c - 97 + 4 }
+    if c >= 65 && c <= 90 { return c - 65 + 4 }
+    if c >= 49 && c <= 57 { return c - 49 + 0x1e }
+    match c {
+        48 => 0x27, 32 => 0x2c, 45 => 0x2d, 61 => 0x2e, 91 => 0x2f, 93 => 0x30, 92 => 0x31
+        59 => 0x33, 39 => 0x34, 96 => 0x35, 44 => 0x36, 46 => 0x37, 47 => 0x38
+        // The same keys with Shift, US layout.
+        33 => 0x1e, 64 => 0x1f, 35 => 0x20, 36 => 0x21, 37 => 0x22, 94 => 0x23, 38 => 0x24, 42 => 0x25, 40 => 0x26, 41 => 0x27
+        95 => 0x2d, 43 => 0x2e, 123 => 0x2f, 125 => 0x30, 124 => 0x31, 58 => 0x33, 34 => 0x34, 126 => 0x35, 60 => 0x36, 62 => 0x37, 63 => 0x38
+        _ => 0
+    }
+}
+
+fn hid_of_key(key: ui.KeyIn) -> u64 {
+    match key {
+        .Enter => 0x28, .Escape => 0x29, .Backspace => 0x2a, .Tab => 0x2b, .Space => 0x2c
+        .Home => 0x4a, .PageUp => 0x4b, .Delete => 0x4c, .End => 0x4d, .PageDown => 0x4e
+        .Right => 0x4f, .Left => 0x50, .Down => 0x51, .Up => 0x52
+        .F { n } => if n >= 1 && n <= 12 { 0x39 + n.to_u64() } else { 0 }
+        .Char { ch } => hid_of_char(ch)
+        _ => 0
+    }
+}
+
+fn hid_mods(m: ui.Mods) -> u64 {
+    (if m.ctrl { 1u64 } else { 0 }) + (if m.shift { 2u64 } else { 0 }) + (if m.opt { 4u64 } else { 0 }) + (if m.cmd { 8u64 } else { 0 })
+}
+
+fn combo_label(s: State, mods: u64, code: u64) -> str {
+    let parts: Vec<str> = []
+    if (mods & 0x11) != 0 { parts.push("Ctrl") }
+    if (mods & 0x22) != 0 { parts.push("Shift") }
+    if (mods & 0x44) != 0 { parts.push("Alt") }
+    if (mods & 0x88) != 0 { parts.push(if std.os.target() is .MacOs { "Cmd" } else { "Win" }) }
+    if code != 0 { parts.push(hid_key_name(code)) }
+    if parts.is_empty() { t(s, "buttons.bind_disabled") } else { std.text.join(parts, " + ") }
+}
+
+// Takes the stored text of a binding: a name, or `KeyCombo { modifiers: 1, keycode: 6 }`.
+fn binding_label(s: State, binding: str) -> str {
+    if binding.starts_with("KeyCombo") {
+        let (mods, code) = combo_of(binding)
+        return combo_label(s, mods, code)
+    }
+    let key = match binding {
+        "LeftClick" => "left", "RightClick" => "right", "MiddleClick" => "middle"
+        "SideBack" => "back", "SideForward" => "forward", "DoubleClick" => "double_click"
+        "ScrollUp" => "scroll_up", "ScrollDown" => "scroll_down"
+        "ScrollLeft" => return tr(s, "Cuộn ngang trái", "Scroll Left")
+        "ScrollRight" => return tr(s, "Cuộn ngang phải", "Scroll Right")
+        "DpiCycle" => "dpi_cycle", "DpiUp" => "dpi_up", "DpiDown" => "dpi_down"
+        "DpiShift" => return tr(s, "Giữ DPI Shift (Sniper)", "DPI Shift (Sniper)")
+        "GShift" => return "G-Shift"
+        "PollingRateCycle" => "polling_cycle", "ProfileCycle" => "profile_cycle"
+        "PlayPause" => "play_pause", "NextTrack" => "next_track", "PrevTrack" => "prev_track"
+        "VolumeUp" => "vol_up", "VolumeDown" => "vol_down", "Mute" => "mute"
+        _ => "disabled"
+    }
+    t(s, "buttons.bind_$key")
+}
+
+fn slot_label(s: State, i: u64, logitech: bool) -> str {
+    if !logitech {
+        let keys = ["left", "right", "middle", "back", "forward", "dpi"]
+        if i < 6 { return t(s, "buttons.slot_${keys[i]}") }
+    }
+    let vi = ["Chuột trái (G1)", "Chuột phải (G2)", "Nhấn con lăn (G3)", "Nút hông lùi (G4)", "Nút hông tiến (G5)", "Sniper / DPI Shift (G6)",
+        "Giảm DPI (G7)", "Tăng DPI (G8)", "Đổi hồ sơ (G9)", "Gạt con lăn trái", "Gạt con lăn phải"]
+    let en = ["Left Click (G1)", "Right Click (G2)", "Middle Click (G3)", "Back (G4)", "Forward (G5)", "Sniper / DPI Shift (G6)",
+        "DPI Down (G7)", "DPI Up (G8)", "Profile Cycle (G9)", "Wheel Tilt Left", "Wheel Tilt Right"]
+    if i >= vi.len() { return "" }
+    tr(s, vi[i], en[i])
+}
+
+// Rebinding the only left click asks first, like the Rust app.
+fn bind_msg(s: State, d: Device, index: u64, args: str, is_left: bool) -> Msg {
+    if is_left || !mouse_last_left(d, index) { return write(d, "SetButtonBinding", args) }
+    .Ask { ask: Ask {
+        title: tr(s, "Đổi chức năng chuột trái?", "Rebind left click?")
+        body: tr(s, "Bạn đang thay đổi nút chuột trái. Hãy chắc chắn bạn có nút khác thay thế trước khi xác nhận.", "You are changing the primary left mouse button. Make sure another button can click before confirming.")
+        ok: tr(s, "Xác nhận đổi", "Confirm rebind")
+        commands: [command(d.id, "SetButtonBinding", args)]
+    } }
+}
+
+fn reset_buttons_msg(s: State, d: Device) -> Msg {
+    let n = mouse_slot_count(d)
+    let slots = mouse_slots()
+    let commands: Vec<str> = []
+    for i in 0..n {
+        commands.push(command(d.id, "SetButtonBinding", mouse_binding_args(slots[i], std.json.encode(mouse_default_bind(i, flag(d, "is_logitech")).name))))
+    }
+    .Ask { ask: Ask {
+        title: tr(s, "Đặt lại tất cả nút chuột?", "Reset all mouse buttons?")
+        body: tr(s, "Toàn bộ $n nút chuột của hồ sơ hiện tại sẽ trở về chức năng gốc.", "All $n buttons on the current profile will return to factory defaults.")
+        ok: tr(s, "Đặt lại", "Reset")
+        danger: true
+        commands: move commands
+    } }
+}
+
+fn mouse_options(d: Device, cat: u64) -> Vec<str> {
+    let logitech = flag(d, "is_logitech")
+    if cat == 0 {
+        let all: Vec<str> = ["LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "DoubleClick", "ScrollUp", "ScrollDown"]
+        if logitech { all.push("ScrollLeft"); all.push("ScrollRight") }
+        all.push("Disabled")
+        return all
+    }
+    if cat == 1 {
+        let all: Vec<str> = ["DpiCycle", "DpiUp", "DpiDown", "PollingRateCycle", "ProfileCycle"]
+        if logitech { all.push("DpiShift"); all.push("GShift") }
+        return all
+    }
+    ["PlayPause", "NextTrack", "PrevTrack", "VolumeUp", "VolumeDown", "Mute"]
+}
+
+// A key of the picture: a modifier goes alone, everything else with the modifiers already held.
+fn mouse_key_args(slot: str, mods: u64, code: u64) -> str {
+    let bits = [1u64, 2, 4, 8, 16, 32, 64, 128]
+    mouse_binding_args(slot, if code >= 224 && code <= 231 { mouse_combo(bits[code - 224], 0) } else { mouse_combo(mods, code) })
+}
+
+fn mouse_keys(s: State, d: Device, index: u64, slot: str, current: str, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let (mods, code) = combo_of(current)
+    let sel = code
+    if code == 0 { for i in 0..8u64 { if mods == [1u64, 2, 4, 8, 16, 32, 64, 128][i] { sel = 224 + i } } }
+    key_pad(mut v, "pad", w, sel, false, p) { key => bind_msg(s, d, index, mouse_key_args(slot, if code == 0 { 0 } else { mods }, key), false) }
+    mods_row(s, mut v, w, mods, code != 0, p) { bit => bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods ^ bit, code)), false) }
+    let on = pick(s, "record") == index + 1
+    capture_button(s, mut v, on, p, .Pick { key: "record", value: if on { 0 } else { index + 1 } }, .Pick { key: "record", value: 0 }) { mods, code =>
+        bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods, code)), false)
+    }
+    shortcut_row(s, mut v, w, mods, code, p) { mods, code => bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods, code)), false) }
+}
+
+fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let w = panel_width(mut v)
+    let logitech = flag(d, "is_logitech")
+    let n = mouse_slot_count(d)
+    let index = std.num.min(n - 1, pick(s, "slot"))
+    let slot = mouse_slots()[index].clone()
+    let current = txt(d, "binding_$index")
+    group(mut v, "slots", true, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Chọn nút trên chuột", "Select mouse button"), .None, "", p)
+        v.col("rows", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..n {
+                let active = i == index
+                let bound = txt(d, "binding_$i")
+                let changed = bound != mouse_default_bind(i, logitech).name
+                let st = v.style(ui.Style {
+                    radius: 9.0, border_w: 1.0, border: .Some(if active { p.active_edge } else { p.edge })
+                    bg: .Some(if active { p.pale } else { p.surface }), hover_bg: .Some(if active { p.pale } else { p.soft }), transition: .Snap
+                })
+                v.row_ix(i, ui.Box { style: st, h: px(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    say_fill(mut v, "n", slot_label(s, i, logitech), 12.5, F_MED, if active { p.deep } else { p.ink })
+                    say(mut v, "b", binding_label(s, bound), 12.0, if changed { F_SEMI } else { F_REG }, if changed { p.deep } else { p.mut_text })
+                }
+                v.on_click(.Pick { key: "slot", value: i })
+            }
+        }
+    }
+    let cat = std.num.min(pick(s, "bind-category"), 3)
+    group(mut v, "assign", false, p) { mut v =>
+        section_head(mut v, "head", "${tr(s, "Gán cho", "Assign to")} ${slot_label(s, index, logitech)}", .None, "", p)
+        seg_track(mut v, "categories", w, [tr(s, "Chuột", "Mouse"), tr(s, "DPI & Hồ sơ", "DPI & Profile"), "Media", tr(s, "Phím", "Keys")], cat, p) { i => .Pick { key: "bind-category", value: i } }
+        if cat == 3 { mouse_keys(s, d, index, slot, current, w, p, mut v); return }
+        let options = mouse_options(d, cat)
+        let half = (w - 6.0) / 2.0
+        v.col("options", ui.Box { gap: 6.0 }) { mut v =>
+            for r in 0..(options.len() + 1) / 2 {
+                v.row_ix(cat * 32 + r, ui.Box { gap: 6.0 }) { mut v =>
+                    for c in 0..2u64 {
+                        if r * 2 + c >= options.len() { continue }
+                        let name = options[r * 2 + c].clone()
+                        let able = match name {
+                            "DoubleClick" => !logitech
+                            "PollingRateCycle" => flag(d, "supports_polling_rate_bind")
+                            _ => true
+                        }
+                        let args = mouse_binding_args(slot, std.json.encode(name))
+                        option(mut v, "o$c", binding_label(s, name), current == name, able, half, p,
+                            if current == name { .Dismiss } else { bind_msg(s, d, index, args, name == "LeftClick") })
+                    }
+                }
+            }
+        }
+    }
+    group(mut v, "reset", false, p) { mut v =>
+        let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), transition: .Snap })
+        v.row("all", ui.Box { style: st, h: px(32.0), align: .Center, justify: .Center }) { mut v =>
+            say(mut v, "l", tr(s, "Đặt lại mặc định tất cả nút", "Reset all buttons to default"), 12.5, F_MED, p.danger)
+        }
+        v.on_click(reset_buttons_msg(s, d))
+    }
+}

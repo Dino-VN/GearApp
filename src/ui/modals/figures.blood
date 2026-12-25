@@ -1,0 +1,257 @@
+// Drawings of the "?" dialogs, on the 376 x 136 grid of explainer_figures.rs, and the examples
+// for DKS, Mod-Tap and Toggle.
+namespace gearapp
+
+struct FigText { x: f32, y: f32, text: str, size: f32, face: u8, hot: bool = false }
+
+fn fig_low(x: f32, bottom: f32, text: str, size: f32, face: u8, hot: bool = false) -> FigText {
+    FigText { x, y: 136.0 - bottom - line_h(size), text: text.clone(), size, face, hot }
+}
+
+// Boxes as (x, y, w, h, highlighted).
+fn fig_boxes(topic: u64, top_dead: bool) -> Vec<(f32, f32, f32, f32, bool)> {
+    let out: Vec<(f32, f32, f32, f32, bool)> = match topic {
+        HELP_ACT => [(62.0, 18.0, 22.0, 86.0, false), (240.0, 18.0, 22.0, 86.0, false)]
+        HELP_SOCD => [(34.0, 38.0, 56.0, 38.0, false), (122.0, 38.0, 56.0, 38.0, true), (264.0, 38.0, 56.0, 38.0, true)]
+        HELP_DEAD => [(28.0, 50.0, 320.0, 26.0, false), (302.0, 50.0, 46.0, 26.0, true)]
+        HELP_PRESET => [(26.0, 36.0, 90.0, 40.0, false), (136.0, 36.0, 96.0, 40.0, true), (250.0, 36.0, 100.0, 40.0, true)]
+        HELP_LAYER => [(102.0, 20.0, 54.0, 36.0, false), (248.0, 20.0, 54.0, 36.0, false), (26.0, 76.0, 50.0, 36.0, true), (102.0, 76.0, 54.0, 36.0, false), (248.0, 76.0, 96.0, 36.0, true)]
+        HELP_LOD => [(76.0, 24.0, 134.0, 38.0, false)]
+        HELP_RANGE => [(40.0, 30.0, 42.0, 62.0, true), (278.0, 45.0, 52.0, 32.0, false), (304.0, 40.0, 30.0, 42.0, true)]
+        _ => []
+    }
+    if topic == HELP_DEAD && top_dead { out.push((28.0, 50.0, 36.0, 26.0, true)) }
+    if topic == HELP_HZ {
+        for j in 0u64..4u64 { out.push((118.0 + j.to_f32() * 58.0, 28.0, 12.0, 26.0, true)) }
+        for j in 0u64..8u64 { out.push((118.0 + j.to_f32() * 29.0, 82.0, 10.0, 26.0, true)) }
+    }
+    out
+}
+
+// Strokes as (path, width, highlighted).
+fn fig_lines(topic: u64) -> Vec<(str, f32, bool)> {
+    match topic {
+        HELP_RT => [("M30 96H346", 1.4, false), ("M30 48H346", 1.4, false), ("M42 18L90 96H124L182 48H208L268 96H330", 2.8, true)]
+        HELP_SOCD => [("M198 57H242", 2.5, true), ("M235 50L242 57L235 64", 2.5, true)]
+        HELP_LAYER => [("M178 38H228", 2.2, true), ("M178 94H228", 2.2, true)]
+        HELP_DPI => [("M115 42H220", 2.8, true), ("M213 35L220 42L213 49", 2.8, true), ("M115 96H332", 2.8, true), ("M325 89L332 96L325 103", 2.8, true)]
+        HELP_LOD => [("M32 106H344", 2.0, false), ("M142 66V102", 2.5, true), ("M135 73L142 66L149 73", 2.2, true), ("M135 95L142 102L149 95", 2.2, true)]
+        HELP_DEBOUNCE => [("M28 50H78V22H90V50H102V22H112V50H124V22H310V50H348", 2.0, false), ("M28 108H78V80H310V108H348", 2.8, true)]
+        HELP_MOTION => [("M96 42H348", 1.6, false), ("M96 96H348", 1.6, false)]
+        HELP_RIPPLE => [("M94 56L112 42L130 48L148 32L166 40L184 28L202 38L220 29L238 42L256 35L274 50L292 42L310 54L328 45L346 36", 2.0, false), ("M94 112L145 88L195 82L245 96L295 108L346 96", 2.8, true)]
+        HELP_SNAP => [("M94 42L134 36L182 46L220 36L266 48L314 40L346 45", 2.0, false), ("M94 96H346", 2.8, true)]
+        HELP_RANGE => [("M61 32V56", 1.8, true), ("M42 56H80", 1.8, true), ("M106 46L114 61L106 76", 2.2, true), ("M122 38L134 61L122 84", 2.2, true), ("M138 30L154 61L138 92", 2.2, true), ("M172 61H266", 1.6, false)]
+        _ => []
+    }
+}
+
+fn fig_texts(s: State, topic: u64, lod: str) -> Vec<FigText> {
+    match topic {
+        HELP_ACT => [
+            FigText { x: 94.0, y: 22.0, text: "0.5 mm", size: 11.5, face: F_BOLD, hot: true }, FigText { x: 274.0, y: 54.0, text: "2.0 mm", size: 11.5, face: F_BOLD, hot: true }
+            fig_low(46.0, 8.0, tr(s, "Chạm nhẹ", "Light touch"), 11.0, F_REG), fig_low(214.0, 8.0, tr(s, "Nhấn sâu hơn", "Deeper press"), 11.0, F_REG)
+        ]
+        HELP_RT => [
+            FigText { x: 154.0, y: 24.0, text: tr(s, "Nhả · 2.8 mm", "Release · 2.8 mm"), size: 11.0, face: F_SEMI, hot: true }
+            fig_low(64.0, 10.0, "3.0 mm", 11.0, F_REG), fig_low(258.0, 10.0, tr(s, "Nhận lại", "Repeat"), 11.0, F_SEMI, true)
+        ]
+        HELP_SOCD => [
+            FigText { x: 55.0, y: 49.0, text: "A", size: 13.0, face: F_BOLD }, FigText { x: 101.0, y: 49.0, text: "+", size: 13.0, face: F_REG }
+            FigText { x: 144.0, y: 49.0, text: "D", size: 13.0, face: F_BOLD, hot: true }, FigText { x: 286.0, y: 49.0, text: "D", size: 13.0, face: F_BOLD, hot: true }
+            fig_low(38.0, 18.0, tr(s, "Đang giữ", "Held"), 10.5, F_REG), fig_low(124.0, 18.0, tr(s, "Nhấn sau", "Newer"), 10.5, F_REG), fig_low(266.0, 18.0, tr(s, "Máy nhận", "Output"), 10.5, F_SEMI, true)
+        ]
+        HELP_DEAD => [
+            FigText { x: 30.0, y: 24.0, text: tr(s, "Đỉnh", "Top"), size: 11.0, face: F_REG }, FigText { x: -32.0, y: 24.0, text: tr(s, "Đáy", "Bottom"), size: 11.0, face: F_SEMI, hot: true }
+            fig_low(0.0, 20.0, tr(s, "Hành trình hữu ích", "Usable travel"), 11.0, F_REG)
+        ]
+        HELP_PRESET => [
+            FigText { x: 50.0, y: 48.0, text: "2.0 mm", size: 11.5, face: F_BOLD }, FigText { x: 164.0, y: 48.0, text: "0.5 mm", size: 11.5, face: F_BOLD, hot: true }, FigText { x: 270.0, y: 48.0, text: "0.5 + RT", size: 11.5, face: F_BOLD, hot: true }
+            fig_low(52.0, 22.0, tr(s, "Êm ái", "Soft"), 11.0, F_REG), fig_low(168.0, 22.0, tr(s, "Nhạy", "Fast"), 11.0, F_REG), fig_low(276.0, 22.0, "Gaming", 11.0, F_REG)
+        ]
+        HELP_LAYER => [
+            FigText { x: 120.0, y: 30.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 266.0, y: 30.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 42.0, y: 86.0, text: "Fn", size: 12.0, face: F_BOLD, hot: true }
+            FigText { x: 85.0, y: 86.0, text: "+", size: 12.0, face: F_REG }, FigText { x: 120.0, y: 86.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 270.0, y: 86.0, text: tr(s, "Tắt âm", "Mute"), size: 11.5, face: F_BOLD, hot: true }
+        ]
+        HELP_DPI => [FigText { x: 26.0, y: 33.0, text: "800 DPI", size: 12.0, face: F_SEMI }, FigText { x: 22.0, y: 87.0, text: "1600 DPI", size: 12.0, face: F_SEMI, hot: true }]
+        HELP_HZ => [FigText { x: 30.0, y: 33.0, text: "500 Hz", size: 12.0, face: F_SEMI }, FigText { x: 24.0, y: 87.0, text: "${group_digits(selected_rate(s))} Hz", size: 12.0, face: F_SEMI, hot: true }]
+        HELP_LOD => [FigText { x: 196.0, y: 74.0, text: lod.clone(), size: 12.5, face: F_BOLD, hot: true }]
+        HELP_DEBOUNCE => [FigText { x: 164.0, y: 58.0, text: tr(s, "Sau khi lọc", "Filtered"), size: 11.0, face: F_SEMI, hot: true }]
+        HELP_MOTION | HELP_RIPPLE | HELP_SNAP => [FigText { x: 36.0, y: 34.0, text: tr(s, "Tắt", "Off"), size: 12.0, face: F_MED }, FigText { x: 36.0, y: 88.0, text: tr(s, "Bật", "On"), size: 12.0, face: F_SEMI, hot: true }]
+        HELP_RANGE => [fig_low(40.0, 10.0, tr(s, "Chuột", "Mouse"), 11.0, F_REG), fig_low(-42.0, 10.0, tr(s, "Đầu thu", "Receiver"), 11.0, F_REG)]
+        _ => []
+    }
+}
+
+// `x` below zero counts from the right edge, zero centers.
+fn figure(s: State, topic: u64, p: Palette, mut v: ui.View<Msg>) {
+    let top_dead = false
+    let lod = "1.0 mm"
+    for d in s.snapshot.devices {
+        if d.id == s.selected {
+            top_dead = flag(d, "supports_top_deadzone")
+            let level = num(d, "lod_level")
+            for i in 0..num(d, "lod_count") {
+                if num(d, "lod_$i") == level && num(d, "lod_mm_$i") > 0 { lod = "${num(d, "lod_mm_$i") / 10}.${num(d, "lod_mm_$i") % 10} mm" }
+            }
+        }
+    }
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(p.soft) })
+    v.row("figure", ui.Box { style: st, h: px(152.0), align: .Center, justify: .Center }) { mut v =>
+        v.stack("art", ui.Box { w: px(376.0), h: px(136.0) }) { mut v =>
+            for (x, y, w, h, hot) in fig_boxes(topic, top_dead) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), radius: 5.0, fill: if hot { p.pale } else { p.surface }, border_w: 1.2, border_color: if hot { p.accent } else { p.ctrl_edge } })
+            }
+            if topic == HELP_ACT { for (x, y) in [(62.0f32, 28.0f32), (240.0, 60.0)] { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 22.0, 6.0), radius: 3.0, fill: p.accent }) } }
+            v.canvas_static("c", ui.Size { w: 376.0, h: 136.0 }) { mut c =>
+                for (path, width, hot) in fig_lines(topic) { svg_stroke(mut c, Xf { s: 1.0 }, path, width, if hot { p.accent } else { p.tick }) }
+                if topic == HELP_MOTION {
+                    for x in [124.0f32, 192.0, 260.0, 328.0] { c.line(point(x, 18.0), point(x, 118.0), ui.canvas.StrokeStyle { width: 1.2, ink: blend(p.soft, p.tick, 0.65) }) }
+                }
+            }
+            v.stack("labels", ui.Box { h: .Fill }) { mut v =>
+                if topic == HELP_MOTION {
+                    for (x, off) in [(124.0f32, 6.0f32), (192.0, 28.0), (260.0, 12.0), (328.0, 24.0)] {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - off - 4.5, 37.5, 9.0, 9.0), radius: 4.5, fill: p.mut_text })
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 9.5, 91.5, 9.0, 9.0), radius: 4.5, fill: p.accent })
+                    }
+                }
+                let n: u64 = 0
+                for t in fig_texts(s, topic, lod) {
+                    let w = std.f32.ceil(v.measure_text(t.text, font(t.size, t.face)))
+                    let x = if t.x < 0.0 { 376.0 + t.x - w } else if t.x == 0.0 { (376.0 - w) / 2.0 } else { t.x }
+                    v.col("t$n", pos(x, t.y)) { mut v => say(mut v, "t", t.text, t.size, t.face, if t.hot { p.deep } else if t.face == F_BOLD { p.ink } else { p.sub }) }
+                    n += 1
+                }
+            }
+        }
+    }
+}
+
+// What the DKS, Mod-Tap and Toggle dialogs show for the only selected key, else an example with K.
+struct Example { name: str = "K", slot: Option<u64> = .None, mode: u64 = 0, travel: u64 = 300, keys: Vec<str> = [], tap: str = "A", hold: str = "Shift", ms: u64 = 180 }
+
+fn example_of(s: State) -> Example {
+    let e = Example {}
+    if s.kb_sel.len() != 1 { return e }
+    for d in s.snapshot.devices {
+        if d.id != s.selected || d.kind == "mouse" { continue }
+        let slot = s.kb_sel[0]
+        e.slot = .Some(slot)
+        e.name = kb_name(d, slot)
+        e.tap = e.name.clone()
+        e.mode = num(d, "keys.$slot.mode")
+        if e.mode == 2 {
+            let c = kb_dks_of(d, slot)
+            e.travel = c.travel
+            let any = false
+            for k in c.keys { if k != NO_KEY_ENTRY { any = true } }
+            let skipped = tr(s, "Bỏ qua", "Skipped")
+            if any { for k in c.keys { e.keys.push(kb_label(k, skipped)) } }
+        }
+        if e.mode == 3 {
+            let c = kb_tap_of(d, slot)
+            e.tap = kb_label(c.tap, "A")
+            e.hold = kb_label(c.hold, "Shift")
+            e.ms = std.num.clamp(c.ms, 50, 1000)
+        }
+    }
+    e
+}
+
+fn example_title(s: State, topic: u64, e: Example) -> str {
+    let kind = if topic == HELP_DKS { "DKS" } else if topic == HELP_MODTAP { "Mod-Tap" } else { "Toggle" }
+    if e.slot is .Some(_) { tr(s, "$kind · Phím ${e.name}", "$kind · Key ${e.name}") } else { tr(s, "$kind · Ví dụ với phím K", "$kind · Example with K") }
+}
+
+// Description and tip.
+fn example_text(s: State, topic: u64, e: Example) -> (str, str) {
+    let k = e.name
+    if topic == HELP_DKS {
+        let deep = "${e.travel / 100}.${(e.travel % 100 + 5) / 10 % 10} mm"
+        let tip = if e.keys.is_empty() {
+            tr(s, "Ví dụ trên gửi $k khi nhấn nông và Shift khi nhấn sâu đến $deep. Bạn chưa gán lệnh nào.", "This example sends $k on a shallow press and Shift at $deep. No actions are assigned yet.")
+        } else {
+            tr(s, "Nếu nhả trước khi chạm $deep, bạn sẽ bỏ qua cả hai mốc sâu 2 và 3.", "Release before $deep to skip the two deep actions at points 2 and 3.")
+        }
+        return (tr(s, "Nhấn $k xuống để đi qua mốc 1 rồi 2. Thả tay để đi ngược qua mốc 3 rồi 4. Mỗi mốc chỉ gửi lệnh nếu bạn đã gán phím.", "Press $k through points 1 and 2, then release through 3 and 4. Only assigned points emit a command."), tip)
+    }
+    if topic == HELP_MODTAP {
+        return (tr(s, "Thời gian bạn giữ $k quyết định máy nhận phím nào. Quá ngưỡng ${e.ms} ms sẽ chuyển từ bấm nhanh sang giữ lâu.", "How long you hold $k determines which key is sent."),
+            tr(s, "Thả trước ${e.ms} ms để gửi ${e.tap}. Giữ từ ${e.ms} ms trở lên để gửi ${e.hold}.", "Release before ${e.ms} ms to send ${e.tap}. Hold for ${e.ms} ms or longer to send ${e.hold}."))
+    }
+    if e.mode == 5 {
+        return (tr(s, "Bấm $k một lần để bàn phím tự động nhấn lặp $k liên tục. Bấm lần nữa để dừng.", "Tap $k once for continuous automatic rapid-fire presses. Tap again to stop."),
+            tr(s, "Nếu muốn giữ chặt phím liên tục (ví dụ chạy/ngồi), hãy chọn Giữ liên tục.", "Choose Toggle hold if you want the key held continuously (e.g., sprint or crouch)."))
+    }
+    (tr(s, "Bấm $k một lần rồi thả tay: bàn phím vẫn giữ tín hiệu $k liên tục như khi bạn đè phím. Bấm lần nữa để nhả.", "Tap $k once to keep it held down continuously after lifting your finger. Tap again to release it."),
+        tr(s, "Nếu muốn tự động nhấn lặp liên tục thay vì giữ chặt, hãy chọn Nhấn lặp.", "Choose Auto-repeat if you want repeated rapid-fire presses instead of a continuous hold."))
+}
+
+fn example_figure(s: State, topic: u64, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    match topic {
+        HELP_DKS => dks_example(s, e, w, p, mut v)
+        HELP_MODTAP => tap_example(s, e, w, p, mut v)
+        _ => toggle_example(s, e, w, p, mut v)
+    }
+}
+
+fn dks_example(s: State, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.col("example", ui.Box { gap: 10.0 }) { mut v =>
+        if e.keys.is_empty() { say(mut v, "note", tr(s, "Ví dụ minh họa", "Example"), 11.0, F_SEMI, p.deep) }
+        dks_plot(s, mut v, e.travel, "${e.travel / 100}.${(e.travel % 100 + 5) / 10 % 10} mm", w, p)
+        let names = [tr(s, "Nhấn nông", "Light press"), tr(s, "Nhấn sâu", "Deep press"), tr(s, "Nhả sâu", "Deep release"), tr(s, "Nhả nông", "Light release")]
+        let skipped = tr(s, "Bỏ qua", "Skipped")
+        let sample = [e.name.clone(), "Shift", skipped.clone(), skipped.clone()]
+        v.col("grid", ui.Box { gap: 6.0 }) { mut v =>
+            for row in 0u64..2u64 {
+                v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in row * 2..row * 2 + 2 {
+                        let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge) })
+                        v.row_ix(i, ui.Box { style: st, w: px((w - 6.0) / 2.0), gap: 6.0, align: .Center, pad: ui.Insets.all(9.0) }) { mut v =>
+                            say_fill(mut v, "n", "${i + 1}. ${names[i]}", 11.5, F_REG, p.sub)
+                            say(mut v, "k", if e.keys.is_empty() { sample[i] } else { e.keys[i] }, 11.5, F_SEMI, p.ink)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tap_example(s: State, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(p.inset), border_w: 1.0, border: .Some(p.edge) })
+    v.col("example", ui.Box { style: st, w: px(w), gap: 10.0, pad: ui.Insets.all(15.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            say_fill(mut v, "t", tr(s, "Ngưỡng thời gian", "Hold threshold"), 11.5, F_REG, p.sub)
+            say(mut v, "ms", "${e.ms} ms", 12.0, F_BOLD, p.deep)
+        }
+        for (key, name, bar, color, out) in [("tap", tr(s, "Bấm nhanh", "Tap"), 78.0f32, p.accent, e.tap.clone()), ("hold", tr(s, "Giữ lâu", "Hold"), 164.0, p.primary, e.hold.clone())] {
+            v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let label = v.style(ui.Style { font: font(12.0, F_REG), color: .Some(p.ink) })
+                v.text_box("t", name, px(74.0), px(line_h(12.0)), label)
+                let fill = v.style(ui.Style { radius: 5.0, bg: .Some(color) })
+                v.rect("bar", ui.Box { style: fill, w: px(bar), h: px(10.0) })
+                v.space()
+                key_badge(mut v, "k", out, key == "tap", p)
+            }
+        }
+    }
+}
+
+fn toggle_example(s: State, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let hold = e.mode != 5
+    let states = if hold { [tr(s, "Đang giữ", "Held"), tr(s, "Vẫn giữ", "Still held"), tr(s, "Đã nhả", "Released")] } else { [tr(s, "Nhấn lặp", "Repeating"), tr(s, "Vẫn lặp", "Still firing"), tr(s, "Đã dừng", "Stopped")] }
+    let steps = [tr(s, "Bấm lần 1", "First press"), tr(s, "Thả tay", "Lift"), tr(s, "Bấm lần 2", "Second press")]
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(p.inset), border_w: 1.0, border: .Some(p.edge) })
+    v.row("example", ui.Box { style: st, w: px(w), gap: 8.0, pad: ui.Insets.all(13.0) }) { mut v =>
+        for i in 0u64..3u64 {
+            let active = i < 2
+            let card = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(if active { blend(p.inset, p.accent, 0.5) } else { p.edge }) })
+            v.col_ix(i, ui.Box { style: card, w: px((w - 42.0) / 3.0), gap: 6.0, align: .Center, pad: ui.Insets.all(11.0) }) { mut v =>
+                say(mut v, "t", steps[i], 11.0, F_REG, p.sub)
+                key_badge(mut v, "k", e.name, active, p)
+                say(mut v, "s", states[i], 11.5, F_SEMI, if active { p.deep } else { p.mut_text })
+            }
+        }
+    }
+}

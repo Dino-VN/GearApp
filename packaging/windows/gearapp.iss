@@ -3,23 +3,32 @@
 ; can safely replace gearapp.exe without requiring UAC elevation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.8"
+  #define MyAppVersion "0.5.0"
+#endif
+
+; build-setup.ps1 -Trial: another app to Windows, so it can be tried beside an installed GearApp.
+#ifdef Trial
+  #define MyAppName "GearApp Trial"
+  #define MyAppId "{{3C1E0F52-6B7D-4C0A-8E19-5D2A94B7C6E1}"
+#else
+  #define MyAppName "GearApp"
+  #define MyAppId "{{7D9E2C1B-5A8F-4E36-9B42-81F0C3E4A7D2}"
 #endif
 
 [Setup]
-AppId={{7D9E2C1B-5A8F-4E36-9B42-81F0C3E4A7D2}
-AppName=GearApp
+AppId={#MyAppId}
+AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=Dino-VN
 AppPublisherURL=https://github.com/Dino-VN/GearApp
 AppSupportURL=https://github.com/Dino-VN/GearApp/issues
 AppUpdatesURL=https://github.com/Dino-VN/GearApp/releases
-DefaultDirName={localappdata}\Programs\GearApp
+DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName=GearApp
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
-OutputBaseFilename=GearApp-{#MyAppVersion}-windows-x64-setup
+OutputBaseFilename={#StringChange(MyAppName, " ", "-")}-{#MyAppVersion}-windows-x64-setup
 SetupIconFile=..\..\assets\icons\gearapp.ico
 UninstallDisplayIcon={app}\gearapp.exe
 Compression=lzma2/ultra64
@@ -30,32 +39,39 @@ WizardSmallImageFile=GearAppWizardSmall.bmp
 WizardImageStretch=no
 DisableWelcomePage=no
 DisableDirPage=no
-AppVerName=GearApp {#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName=GearApp
-VersionInfoDescription=Native HID control center for ATK gaming devices
+VersionInfoDescription=Native HID control center for gaming mice and keyboards
 VersionInfoCopyright=Copyright (c) Dino-VN
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+; The window only hides when asked to close, so a running GearApp has to be ended.
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+#ifndef Trial
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "startup"; Description: "Launch GearApp automatically at Windows startup (minimized in tray)"; GroupDescription: "Startup:"
+#endif
 
 [Files]
-Source: "..\..\target\release\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\..\dist\windows\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\..\dist\windows\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\..\assets\models\*.gm3d.enc"; DestDir: "{app}\assets\models"; Flags: ignoreversion
 
+#ifndef Trial
 [Icons]
 Name: "{autoprograms}\GearApp"; Filename: "{app}\gearapp.exe"; AppUserModelID: "com.dino.gearapp"
 Name: "{autodesktop}\GearApp"; Filename: "{app}\gearapp.exe"; Tasks: desktopicon; AppUserModelID: "com.dino.gearapp"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GearApp"; ValueData: """{app}\gearapp.exe"" --background"; Flags: uninsdeletevalue; Tasks: startup
+#endif
 
 [Run]
 Filename: "{app}\gearapp.exe"; Description: "Launch GearApp"; Flags: nowait postinstall skipifsilent

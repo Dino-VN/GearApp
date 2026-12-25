@@ -1,0 +1,165 @@
+namespace gearapp
+
+fn kb_entry(code: u64, mods: u64 = 0) -> str {
+    if code == 0 { "[10,1,0,0]" } else { "[0,$mods,$code,0]" }
+}
+
+// Media, mouse and firmware functions under headings: (heading, [(name, entry)]).
+fn action_groups(s: State, d: Device, cat: u64) -> Vec<(str, Vec<(str, str)>)> {
+    if cat == 1 {
+        return [
+            (tr(s, "Phát nhạc", "Playback"), [(tr(s, "Phát / Dừng", "Play / Pause"), "[3,0,205,0]"), (tr(s, "Bài trước", "Previous"), "[3,0,182,0]"), (tr(s, "Bài tiếp", "Next"), "[3,0,181,0]")])
+            (tr(s, "Âm lượng", "Volume"), [(tr(s, "Giảm", "Down"), "[3,0,234,0]"), (tr(s, "Tăng", "Up"), "[3,0,233,0]"), (tr(s, "Tắt tiếng", "Mute"), "[3,0,226,0]")])
+            (tr(s, "Màn hình", "Display"), [(tr(s, "Giảm sáng", "Dimmer"), "[3,0,112,0]"), (tr(s, "Tăng sáng", "Brighter"), "[3,0,111,0]"), (tr(s, "Ngủ máy", "Sleep"), "[2,0,130,0]")])
+            (tr(s, "Ứng dụng", "Apps"), [(tr(s, "Máy tính tay", "Calculator"), "[3,0,146,1]"), (tr(s, "Tệp tin", "My computer"), "[3,0,148,1]"), ("Email", "[3,0,138,1]"), (tr(s, "Tìm kiếm", "Search"), "[3,0,33,2]"), (tr(s, "Trang chủ web", "Web home"), "[3,0,35,2]")])
+        ]
+    }
+    if cat == 2 {
+        return [
+            (tr(s, "Nút chuột", "Mouse buttons"), [(tr(s, "Trái", "Left"), "[1,0,240,0]"), (tr(s, "Giữa", "Middle"), "[1,0,242,0]"), (tr(s, "Phải", "Right"), "[1,0,241,0]"), (tr(s, "Lùi", "Back"), "[1,0,243,0]"), (tr(s, "Tiến", "Forward"), "[1,0,244,0]")])
+            (tr(s, "Con lăn", "Wheel"), [(tr(s, "Cuộn lên", "Scroll up"), "[1,0,245,1]"), (tr(s, "Cuộn xuống", "Scroll down"), "[1,0,245,255]")])
+        ]
+    }
+    let link: Vec<(str, str)> = []
+    let lamp: Vec<(str, str)> = []
+    let profile: Vec<(str, str)> = []
+    let system: Vec<(str, str)> = []
+    for (name, entry) in kb_actions(txt(d, "proto")) {
+        let one = (name.clone(), entry.clone())
+        if name.starts_with("BT") || name is "2.4G" | "USB" { link.push(move one) } else if name.contains("LED") || name.starts_with("Spd") { lamp.push(move one) }
+        else if name.starts_with("Profile") { profile.push(move one) } else { system.push(move one) }
+    }
+    let out: Vec<(str, Vec<(str, str)>)> = [(tr(s, "Kết nối", "Connection"), move link), (tr(s, "Đèn", "Lighting"), move lamp), (tr(s, "Hồ sơ", "Profiles"), move profile), (tr(s, "Hệ thống", "System"), move system)]
+    out.retain { g => !g.1.is_empty() }
+    move out
+}
+
+fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let layer = kb_fn_layer(s, d)
+    let changed = kb_changed(d, layer)
+    if flag(d, "supports_fn_layer") {
+        kb_group(mut v, "layer", p) { mut v =>
+            section_head(mut v, "head", tr(s, "Lớp phím", "Key layers"), kb_help(HELP_LAYER), "", p)
+            seg_track(mut v, "which", w, [tr(s, "Lớp chính (L0)", "Main layer (L0)"), tr(s, "Lớp Fn", "Fn layer")], if layer { 1 } else { 0 }, p) { i => kb_pick("kb.layer", i) }
+        }
+    }
+    if s.kb_sel.is_empty() {
+        kb_group(mut v, "empty", p) { mut v =>
+            v.row("hint", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                icon(mut v, "i", .Keymap, 22.0, p.accent)
+                kb_hint(mut v, "t", tr(s, "Chọn một hoặc nhiều phím trên bàn phím bên trái, rồi chọn chức năng mới ở đây.", "Select one or more keys on the board, then choose their new function here."), 12.5, w - 32.0, p)
+            }
+        }
+        kb_group(mut v, "changed", p) { mut v =>
+            section_head(mut v, "head", tr(s, "Phím đã đổi", "Changed keys"), .None, "${changed.len()}", p)
+            if changed.is_empty() {
+                kb_hint(mut v, "none", tr(s, "Mọi phím trên lớp này đang ở mặc định.", "Every key on this layer has its default function."), 12.0, w, p)
+            } else {
+                changed_rows(s, d, layer, changed, p, mut v)
+                btn_danger_w(mut v, "all", tr(s, "Khôi phục tất cả", "Restore all"), p, .Fill, kb_send(.Restore { slots: changed.clone(), all: true }))
+            }
+        }
+        return
+    }
+    let first = s.kb_sel[0]
+    let now = kb_bound(d, first, layer)
+    let mixed = false
+    for slot in s.kb_sel { if kb_bound(d, slot, layer) != now { mixed = true } }
+    let own = now == kb_factory(d, first, layer)
+    let e = entry_bytes(now)
+    let is_key = e[0] == 0 && e[2] != 0 && e[3] == 0
+    let value = if mixed { tr(s, "Nhiều chức năng", "Several functions") } else if now == NO_KEY_ENTRY { if layer { tr(s, "Mặc định của máy", "Keyboard default") } else { tr(s, "Đã tắt", "Off") } } else { kb_label(now, "") }
+    let (state, tint) = if mixed { (tr(s, "Chọn một chức năng để gán cho tất cả", "Choose one function for all of them"), p.sub) }
+        else if own { (tr(s, "Mặc định", "Default"), p.sub) }
+        else if layer && is_builtin_fn(now) { (tr(s, "Phím tắt Fn có sẵn trong bàn phím", "Fn shortcut built into the keyboard"), p.charge) }
+        else if now == NO_KEY_ENTRY { (tr(s, "Phím này không làm gì", "This key does nothing"), p.danger) }
+        else { (tr(s, "Đã đổi", "Changed"), p.accent) }
+    let title = if s.kb_sel.len() == 1 { kb_name(d, first) } else { "${s.kb_sel.len()} ${tr(s, "phím", "keys")}" }
+    let proto = txt(d, "proto")
+    let cats: Vec<u64> = [0, 1]
+    let names: Vec<str> = [tr(s, "Bàn phím", "Keyboard"), "Media"]
+    if flag(d, "has_hall_effect") || proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" {
+        cats.push(2)
+        names.push(tr(s, "Chuột", "Mouse"))
+    }
+    if !kb_actions(proto).is_empty() {
+        cats.push(3)
+        names.push(tr(s, "Chức năng", "Functions"))
+    }
+    let cat = pick(s, "kb.cat")
+    let at: u64 = 0
+    for i in 0..cats.len() { if cats[i] == cat { at = i } }
+    kb_group(mut v, "assign", p) { mut v =>
+        bind_head(mut v, title, value, state, tint, p)
+        seg_track(mut v, "cats", w, names, at, p) { i => kb_pick("kb.cat", cats[i]) }
+        if cats[at] == 0 {
+            let mods = if is_key && !mixed { e[1] } else { 0 }
+            let sel = if mixed { 0 } else if now == kb_entry(0) { PAD_FN } else if is_key { e[2] } else { 0 }
+            key_pad(mut v, "pad", w, sel, true, p) { code => kb_send(.Bind { entry: if code == PAD_FN { kb_entry(0) } else { kb_entry(code, mods) } }) }
+            mods_row(s, mut v, w, mods, is_key || mixed, p) { bit => kb_send(.HoldWith { bit }) }
+            capture_button(s, mut v, pick(s, "record") == 1, p, kb_pick("record", if pick(s, "record") == 1 { 0 } else { 1 }), kb_pick("record", 0)) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
+            shortcut_row(s, mut v, w, mods, sel, p) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
+        } else {
+            let groups = action_groups(s, d, cats[at])
+            for g in 0..groups.len() {
+                let list = groups[g].1.clone()
+                let labels: Vec<str> = []
+                let sel = list.len()
+                for i in 0..list.len() {
+                    labels.push(list[i].0.clone())
+                    if !mixed && list[i].1 == now { sel = i }
+                }
+                v.col("g${cats[at]}-$g", ui.Box { gap: 6.0 }) { mut v =>
+                    say(mut v, "t", groups[g].0, 12.0, F_MED, p.sub)
+                    option_grid(mut v, "o", 3, 5.0, 34.0, w, labels, sel, p) { i => kb_send(.Bind { entry: list[i].1.clone() }) }
+                }
+            }
+        }
+    }
+    kb_group(mut v, "undo", p) { mut v =>
+        v.row("r", ui.Box { gap: 6.0 }) { mut v =>
+            btn(mut v, "back", tr(s, "Về mặc định", "Restore default"), p, .Fill, 34.0, kb_send(.Restore { slots: s.kb_sel.clone(), all: false }))
+            if !layer { btn_danger_h(mut v, "off", tr(s, "Tắt phím", "Turn off"), p, .Fill, 34.0, kb_send(.Bind { entry: NO_KEY_ENTRY })) }
+        }
+        if !changed.is_empty() {
+            btn(mut v, "changed", "${tr(s, "Xem phím đã đổi", "Show changed keys")} (${changed.len()})", p, .Fill, 34.0, open_dialog(DIALOG_CHANGED))
+        }
+    }
+}
+
+fn changed_rows(s: State, d: Device, layer: bool, slots: [u64], p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge), clip_children: true })
+    v.col("frame", ui.Box { style: st, h: px(std.f32.min(slots.len().to_f32() * 45.0, 300.0)) }) { mut v =>
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..slots.len() {
+                let slot = slots[i]
+                if i > 0 { hline(mut v, "l$i", p.edge) }
+                v.row("r$slot", ui.Box { h: px(44.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    say_fill(mut v, "t", "${kb_name(d, slot)}  →  ${kb_label(kb_bound(d, slot, layer), tr(s, "Đã tắt", "Off"))}", 12.5, F_MED, p.ink)
+                    btn(mut v, "back", tr(s, "Khôi phục", "Restore"), p, .Hug, 26.0, kb_send(.Restore { slots: [slot], all: false }))
+                }
+            }
+        }
+    }
+}
+
+// Lists the changed keys of the shown layer and restores them.
+fn changed_modal(s: State, d: Device, p: Palette, mut v: ui.View<Msg>) {
+    let layer = kb_fn_layer(s, d)
+    let slots = kb_changed(d, layer)
+    modal(mut v, "changed", tr(s, "Phím đã tắt / đã đổi", "Disabled / remapped keys"), 440.0, p, open_dialog(DIALOG_NONE)) { mut v =>
+        say(mut v, "layer", if layer { tr(s, "Lớp Fn", "Fn layer") } else { tr(s, "Lớp chính (L0)", "Main layer (L0)") }, 12.0, F_REG, p.sub)
+        if slots.is_empty() {
+            v.row("none", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 18.0) }) { mut v =>
+                say(mut v, "t", tr(s, "Chưa có phím nào bị thay đổi trên lớp này.", "No remapped or disabled keys on this layer."), 12.5, F_REG, p.sub)
+            }
+        } else {
+            changed_rows(s, d, layer, slots, p, mut v)
+        }
+        v.row("foot", ui.Box { align: .Center }) { mut v =>
+            if !slots.is_empty() { btn_danger(mut v, "all", tr(s, "Khôi phục tất cả", "Restore all"), p, kb_send(.Restore { slots: slots.clone(), all: true })) }
+            v.spacer("s", .Fill, px(1.0))
+            btn_primary(mut v, "close", tr(s, "Đóng", "Close"), p, open_dialog(DIALOG_NONE))
+        }
+    }
+}

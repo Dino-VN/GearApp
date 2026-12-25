@@ -1,0 +1,104 @@
+/// Persistent user preferences. Port of src/settings.rs.
+namespace gearapp.settings
+
+pub const DEFAULT_LANG: str = "vi"
+
+/// Field order is the on-disk order (serde writes struct order); every field has a
+/// default, so a file with missing fields still loads (`#[serde(default)]`).
+@derive(std.Json, Eq, Show)
+pub struct AppSettings {
+    pub language: str = "vi"
+    pub launch_at_login: bool = false
+    pub run_in_background: bool = true
+    pub start_minimized: bool = true
+    pub auto_check_updates: bool = true
+    /// Written for older versions; `check_minutes` is what counts.
+    pub update_check_interval_hours: u32 = 1
+    pub auto_install_updates: bool = true
+    pub low_battery_alert: bool = true
+    pub charging_alert: bool = true
+    pub dpi_change_alert: bool = true
+    pub show_3d_models: bool = true
+    pub dark_mode: bool = false
+    pub low_battery_threshold: u8 = 15
+    pub tour_seen: bool = false
+    /// Windows: the battery of each device on the taskbar, next to the notification area.
+    pub taskbar_battery: bool = true
+    /// On the left side of the taskbar instead.
+    pub taskbar_left: bool = false
+    /// Device ids in the order of the tray menu and the taskbar. Others follow.
+    pub device_order: Vec<str> = []
+    /// Devices that only the panel behind the "more" button shows, not the taskbar itself.
+    pub strip_hidden: Vec<str> = []
+    /// 30, 60 or 360. 0: a file of an older version, which only knew hours.
+    pub update_check_minutes: u32 = 0
+    /// Whether the first steps were finished or skipped.
+    pub setup_done: bool = false
+    pub mouse_colors: Map<str, str> = Map.new()
+}
+
+pub const CHECK_MINUTES: [u32; 3] = [30, 60, 360]
+
+/// How often to look for updates. Older versions checked every hour unless told otherwise;
+/// their 24 hours become 6.
+pub fn AppSettings.check_minutes(s: AppSettings) -> u32 {
+    for m in CHECK_MINUTES { if s.update_check_minutes == m { return m } }
+    if s.update_check_interval_hours >= 6 { 360 } else { 30 }
+}
+
+pub fn AppSettings.set_check_minutes(mut s: AppSettings, minutes: u32) {
+    s.update_check_minutes = minutes
+    s.update_check_interval_hours = std.num.max(minutes / 60, 1)
+}
+
+pub enum SaveError { NoSettingsDir, Encode, Io { path: str } }
+
+/// `None` when the home variable is missing.
+pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => {
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/Library/Application Support/GearApp")
+        }
+        .Windows => {
+            let appdata = std.sys.Env.var("APPDATA")?
+            .Some("$appdata\\GearApp")
+        }
+        .Linux | .Wasm => {
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/.config/gearapp")
+        }
+    }
+}
+
+pub fn settings_path() -> Option<str> needs { std.sys.Env } {
+    let dir = config_dir()?
+    .Some(std.path.join(dir, "settings.json"))
+}
+
+pub fn AppSettings.load() -> AppSettings needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = settings_path() else { return AppSettings {} }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    AppSettings.parse(raw)
+}
+
+/// Any decode error yields the full default, like `serde_json::from_str(..).unwrap_or_default()`.
+pub fn AppSettings.parse(raw: str) -> AppSettings {
+    std.json.decode<AppSettings>(raw) ?? AppSettings {}
+}
+
+pub fn AppSettings.to_pretty(s: AppSettings) -> str fails { std.json.Bad } {
+    std.json.format_pretty(std.json.encode(s))?
+}
+
+pub fn AppSettings.save(s: AppSettings) needs { std.sys.Env, std.sys.Fs } fails { SaveError } {
+    let .Some(path) = settings_path() else { fail .NoSettingsDir }
+    let .Some(dir) = config_dir() else { fail .NoSettingsDir }
+    let text = s.to_pretty() ?? fail SaveError.Encode
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, text)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail SaveError.Io { path: p },
+    }
+}

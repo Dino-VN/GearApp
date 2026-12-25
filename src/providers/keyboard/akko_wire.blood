@@ -1,0 +1,243 @@
+/// RongYuan (Akko and MonsGeek) wire formats: checksums, travel units, lighting and key entries.
+/// Nothing here talks to a device. Port of src/providers/akko/protocol.rs.
+namespace gearapp
+
+/// A feature report: the leading zero is the HID report ID, followed by 64 bytes. `check` is the
+/// position of the checksum over all bytes before it; 0 leaves it out, as the receiver's own commands need.
+fn ry_packet(body: [u8], check: u64 = 7) -> Vec<u8> {
+    let out = Vec.filled<u8>(65, 0)
+    if body.len() > 64 || check >= 64 { return [] }
+    for i in 0..body.len() { out[i + 1] = body[i] }
+    if check == 0 { return move out }
+    let sum = 0u64
+    for i in 1..=check { sum += out[i].to_u64() }
+    out[check + 1] = (255 - sum % 256).to_u8()
+    move out
+}
+
+/// Unsupported queries come back as they were sent.
+fn ry_echo(sent: [u8], reply: [u8]) -> bool {
+    let packet = ry_packet(sent)
+    if reply.len() != 64 || packet.len() != 65 { return false }
+    for i in 0..64u64 { if reply[i] != packet[i + 1] { return false } }
+    true
+}
+
+fn ry_le(b: [u8], at: u64) -> u64 { if at + 1 < b.len() { b[at].to_u64() + b[at + 1].to_u64() * 256 } else { 0 } }
+
+fn ry_rate(yc: bool, hz: u64) -> u8 {
+    match hz { 8000 => 0, 4000 => 1, 2000 => 2, 1000 => 3, 500 => 4, 250 if !yc => 5, 125 => if yc { 5 } else { 6 }, _ => 255 }
+}
+
+fn ry_version(v: u64) -> str {
+    let minor = v % 256
+    if v == 0 { "" } else if minor < 10 { "v${v / 256}.0$minor" } else { "v${v / 256}.$minor" }
+}
+
+/// Steps per millimetre of the travel values, from the firmware version.
+fn ry_scale(version: u64) -> u64 { if version >= 0x500 { 200 } else if version >= 0x300 { 100 } else { 10 } }
+
+// ---- travel
+
+@derive(Copy, Eq)
+enum RyField { Travel, Dks, Bottom }
+
+/// Yc3121 firmware before 3.0 keeps one byte per key: travel minus one step, and the dead zone inverted.
+fn ry_legacy(d: Device) -> bool { txt(d, "proto") == "Yc3121" && num(d, "travel_scale", 10) <= 10 }
+
+fn ry_units(d: Device, um10: u64) -> u64 { (um10 * std.num.max(num(d, "travel_scale", 100), 1) + 50) / 100 }
+
+fn ry_travel_bytes(d: Device, um10: u64, field: RyField) -> Vec<u8> {
+    if ry_legacy(d) {
+        let steps = (um10 + 5) / 10
+        let raw = match field {
+            .Travel => if steps > 0 { steps - 1 } else { 0 }
+            .Dks => if steps > 1 { steps - 2 } else { 0 }
+            .Bottom => 39 - std.num.min(steps, 39)
+        }
+        return [std.num.min(raw, 255).to_u8()]
+    }
+    let raw = std.num.min(ry_units(d, um10), 65535)
+    [(raw % 256).to_u8(), (raw / 256).to_u8()]
+}
+
+/// The value of one key in a table read from the keyboard; `.None` where it has none.
+fn ry_travel_at(d: Device, table: [u8], slot: u64, field: RyField) -> Option<u64> {
+    if ry_legacy(d) {
+        if slot >= table.len() { return .None }
+        let raw = table[slot].to_u64()
+        return .Some(match field { .Travel => (raw + 1) * 10, .Dks => (raw + 2) * 10, .Bottom => (39 - std.num.min(raw, 39)) * 10 })
+    }
+    if slot * 2 + 1 >= table.len() { return .None }
+    let raw = ry_le(table, slot * 2)
+    let yc = txt(d, "proto") == "Yc3121"
+    if raw == 0 && !yc && field != .Bottom { return .None }
+    let scale = std.num.max(num(d, "travel_scale", 100), 1)
+    .Some(std.num.min((raw * 100 + scale / 2) / scale, if yc { 400 } else { 450 }))
+}
+
+/// The depth in a live travel report; `.None` for anything else on that interface.
+fn ry_live_depth(d: Device, b: [u8]) -> Option<u64> {
+    let at = if b.len() >= 4 && b[0] == 5 && b[1] == 0x1b { 2u64 } else if b.len() >= 3 && b[0] == 0x1b { 1 } else { return .None }
+    let scale = std.num.max(num(d, "travel_scale", 10), 10)
+    let raw = if scale == 10 { b[at].to_u64() } else { ry_le(b, at) }
+    .Some(std.num.min(raw * 100 / scale, std.num.clamp(num(d, "max_travel_um10", 400), 300, 450)))
+}
+
+// ---- lighting
+
+fn ry_read_light(mut d: Device, k: str, r: [u8]) {
+    let named = [[255u64, 0, 0], [0, 255, 0], [0, 0, 255], [255, 85, 0], [119, 0, 255], [255, 255, 0], [255, 255, 255]]
+    let tag = (r[4] % 16).to_u64()
+    let color = if tag < 7 { named[tag] } else { [r[5].to_u64(), r[6].to_u64(), r[7].to_u64()] }
+    // The firmware refuses pure white, see `ry_light`.
+    if color == [0xfau64, 0xfe, 0xfa] { color = named[6] }
+    d.n.insert("$k.mode", r[1].to_u64())
+    d.n.insert("$k.speed", 4 - std.num.min(r[2].to_u64(), 4))
+    d.n.insert("$k.brightness", std.num.min(r[3].to_u64(), 4))
+    d.n.insert("$k.option", (r[4] / 16).to_u64())
+    d.n.insert("$k.dazzle", if tag == 7 { 1 } else { 0 })
+    for i in 0..3u64 { d.n.insert("$k.color.$i", color[i]) }
+}
+
+/// Sent with the checksum at byte 8.
+fn ry_light(d: Device, side: bool) -> Vec<u8> {
+    let k = if side { "side_rgb" } else { "rgb" }
+    let mode = kb_byte(d, "$k.mode")
+    let option = std.num.min(kb_byte(d, "$k.option"), 15) * 16
+    let dazzle = flag(d, "$k.dazzle")
+    let extra = match mode {
+        13 => option
+        21 => 0
+        20 | 22 => option + (if dazzle { 0u8 } else { 4 })
+        _ => option + (if dazzle { 7u8 } else { 8 })
+    }
+    let b: Vec<u8> = [if side { 8 } else { 7 }, mode, 4 - std.num.min(4u8, kb_byte(d, "$k.speed")), std.num.min(4u8, kb_byte(d, "$k.brightness"))
+        extra, kb_byte(d, "$k.color.0"), kb_byte(d, "$k.color.1"), kb_byte(d, "$k.color.2")]
+    if b[5] == 255 && b[6] == 255 && b[7] == 255 { b[5] = 250; b[6] = 254; b[7] = 250 }
+    if mode == 13 { b[5] = 0; b[6] = 200; b[7] = 200 }
+    move b
+}
+
+// ---- key entries
+//
+// The app keeps modifiers as a bit mask in byte 1 and names firmware functions with the tags 11 and 12;
+// the keyboard lists up to three HID codes and uses the tags 10, 11 and 13.
+
+fn ry_modifier(code: u8) -> u8 { match code { 224 | 228 => 1, 225 | 229 => 2, 226 | 230 => 4, 227 | 231 => 8, _ => 0 } }
+
+fn ry_combo(b: [u8]) -> [u8; 4] {
+    let mask = 0u8
+    let keys: Vec<u8> = []
+    let used: Vec<u8> = []
+    for c in b {
+        if c == 0 { continue }
+        used.push(c)
+        if ry_modifier(c) != 0 { mask = mask | ry_modifier(c) } else { keys.push(c) }
+    }
+    if used.is_empty() { return [0, 0, 0, 0] }
+    if used.len() == 1 { return match used[0] { 1 => [11, 10, 0, 1], 3 => [0, 0, 0, 0], c => [0, 0, c, 0] } }
+    [0, mask, if keys.is_empty() { 0 } else { keys[0] }, if keys.len() > 1 { keys[1] } else { 0 }]
+}
+
+fn ry_decode_key(r: [u8; 4]) -> [u8; 4] {
+    match r[0] {
+        0 => ry_combo([r[1], r[2], r[3]])
+        2 if r[1] != 0 && r[2] == 0 => [2, 0, r[1], 0]
+        3 if r[1] == 1 && r[2] == 205 && r[3] == 0 => [3, 0, 205, 0]
+        10 => ry_decode_system(r)
+        11 => [11, 11, r[1], r[2]]
+        13 => ry_decode_led(r)
+        18 => {
+            if r[1] < 2 && ((r[2] == 227 && r[3] == 44) || (r[2] == 0 && r[3] == 0)) { return [18, 0, r[2], r[3]] }
+            // macOS shortcuts and long presses are HID combinations too.
+            let first = if r[1] <= 5 && ry_modifier(r[2]) != 0 { 0u8 } else { r[1] }
+            if ry_modifier(first) + ry_modifier(r[2]) + ry_modifier(r[3]) == 0 { return r }
+            ry_combo([first, r[2], r[3]])
+        }
+        _ => r
+    }
+}
+
+fn ry_decode_system(r: [u8; 4]) -> [u8; 4] {
+    match r[1].to_u64() * 256 + r[2].to_u64() {
+        0x100 => [10, 1, 0, 0]
+        0x101 => [10, 1, 1, 0]
+        0x200 => [11, 0, 0, 0x04]
+        0x300 | 0x301 => [11, 0, 0, 0x01]
+        0x500 => [11, 0, 0, 0x20]
+        0x501 => [11, 0, 0, 0x21]
+        0x502 => [11, 0, 0, 0x22]
+        0x800 => [11, 0, 0, 0x30]
+        0x900 | 0xc00 => [11, 0, 0, 0x26]
+        0x2000 => [6, 128, 0, 0]
+        _ => if r[1] == 36 { [10, 1, 1, 0] } else { [11, 10, r[1], r[2]] }
+    }
+}
+
+fn ry_decode_led(r: [u8; 4]) -> [u8; 4] {
+    match r[1] {
+        1 => [12, 0, r[2], 0]
+        2 => [12, 3, r[2], 0]
+        3 => [12, 4, r[2], 0]
+        5 => if r[2] == 1 { [12, 2, 0, 0] } else { [12, 5, r[3], 0] }
+        8 => match r[2] {
+            0 => [12, 0, 0, 2]
+            1 if r[3] < 3 => [12, 3, r[3], 2]
+            2 if r[3] < 3 => [12, 4, r[3], 2]
+            3 | 4 => [12, 2, 0, 2]
+            5 => [12, 3, 1, 2]
+            6 => [12, 3, 2, 2]
+            7 => [12, 4, 1, 2]
+            8 => [12, 4, 2, 2]
+            _ => [12, r[2], 0, 2]
+        }
+        9 => match r[2] { 0 => [12, 0, 0, 1], 1 => [12, 3, r[3], 1], 2 => [12, 4, r[3], 1], 3 => [12, 2, 0, 1], _ => [12, r[2], 0, 1] }
+        _ => [12, r[1], r[2], 0]
+    }
+}
+
+fn ry_encode_key(e: [u8; 4]) -> [u8; 4] {
+    match e[0] {
+        0 => {
+            if e[1] == 0 || e[1] > 15 { return e }
+            let codes: Vec<u8> = []
+            for (bit, code) in [(1u8, 224u8), (2, 225), (4, 226), (8, 227)] { if e[1] & bit != 0 { codes.push(code) } }
+            let keys: Vec<u8> = []
+            for k in [e[2], e[3]] { if k != 0 { keys.push(k) } }
+            // Three codes fit: with a key, at most two modifiers.
+            if !keys.is_empty() { while codes.len() > 2 { let _ = codes.pop() ?? 0 } }
+            for k in keys { if codes.len() < 3 { codes.push(k) } }
+            if codes.len() == 1 { return [0, 0, codes[0], 0] }
+            [0, codes[0], codes[1], if codes.len() > 2 { codes[2] } else { 0 }]
+        }
+        10 => if e[1] == 1 && e[2] == 1 { [10, 1, 1, 0] } else { [10, 1, 0, 0] }
+        11 => match e[1] {
+            10 => if e[2] == 0 && e[3] == 1 { [0, 0, 1, 0] } else { [10, e[2], e[3], 0] }
+            11 => [11, e[2], e[3], 0]
+            0 if e[2] == 0 => match e[3] {
+                0x01 => [10, 3, 0, 0], 0x04 => [10, 2, 0, 0], 0x20 => [10, 5, 0, 0], 0x21 => [10, 5, 1, 0]
+                0x22 => [10, 5, 2, 0], 0x26 => [10, 12, 0, 0], 0x30 => [10, 8, 0, 0], _ => e
+            }
+            _ => e
+        }
+        12 => {
+            if e[3] == 1 || e[3] == 2 {
+                let zone = if e[3] == 1 { 9u8 } else { 8 }
+                return match e[1] { 0 => [13, zone, 0, 0], 2 => [13, zone, 3, 0], 3 => [13, zone, 1, e[2]], 4 => [13, zone, 2, e[2]], _ => [13, zone, e[1], e[2]] }
+            }
+            match e[1] { 0 => [13, 1, e[2], 0], 2 => [13, 5, 1, 0], 3 => [13, 2, e[2], 0], 4 => [13, 3, e[2], 0], 5 => [13, 5, 0, e[2]], _ => [13, e[1], e[2], 0] }
+        }
+        _ => e
+    }
+}
+
+fn ry_key_text(e: [u8; 4]) -> str { "[${e[0]},${e[1]},${e[2]},${e[3]}]" }
+
+fn ry_key_at(table: [u8], slot: u64) -> str {
+    let at = slot * 4
+    ry_key_text(ry_decode_key([table[at], table[at + 1], table[at + 2], table[at + 3]]))
+}
+
+/// Tables of the Ry5088 options and of its Fn layers number the systems differently.
+fn ry_fn_system(option: u64) -> u8 { match option { 1 => 1, 2 => 3, 3 => 2, _ => 0 } }

@@ -1,0 +1,374 @@
+namespace gearapp
+
+test "commands remain device scoped" {
+    let s = State { selected: "akko" }
+    let cmds = ui.Cmds.new<Msg>()
+    enqueue(mut s, "other", "KbFactoryReset", "{}")
+    assert s.pending.is_empty()
+    enqueue(mut s, "akko", "KbFactoryReset", "{}")
+    assert !s.pending.is_empty() && s.queue.is_empty()
+    update(mut s, .Cancel, mut cmds)
+    assert s.pending.is_empty()
+}
+
+fn mouse(id: str) -> Device {
+    let d = Device { id: id.clone(), name: "F1", kind: "mouse", online: true, rates: [1000, 4000] }
+    for pair in [("dpi_count", 4u64), ("dpi_0", 400), ("dpi_1", 800), ("min_dpi", 50), ("max_dpi", 26000), ("profile_count", 2), ("battery", 50)] { d.n.insert(pair.0.clone(), pair.1) }
+    move d
+}
+
+fn request(op: str, args: str) -> Request { Request { id: "m", op: op.clone(), args: args.clone() } }
+
+fn find_device(s: Snapshot, id: str) -> Device {
+    for d in s.devices { if d.id == id { return d.clone() } }
+    Device {}
+}
+
+test "writes to one setting become a single write" {
+    let q = WriteQueue {}
+    assert q.enqueue(request("SetStageDpi", r#"{"stage_index":1,"dpi":850}"#), 0).is_empty()
+    assert q.enqueue(request("SetPollingRate", r#"{"hz":4000}"#), 0).is_empty()
+    assert q.enqueue(request("SetStageDpi", r#"{"stage_index":1,"dpi":900}"#), 100 * MS).is_empty()
+    let first = q.flush_due(200 * MS)
+    assert first.len() == 1 && first[0].op == "SetPollingRate"
+    let second = q.flush_due(330 * MS)
+    assert second.len() == 1 && second[0].args.contains("900")
+    assert q.pending.is_empty()
+}
+
+test "a profile switch sends the edits of the old profile first" {
+    let q = WriteQueue {}
+    let _ = q.enqueue(request("SetStageDpi", r#"{"stage_index":0,"dpi":400}"#), 0)
+    let now = q.enqueue(request("SetProfile", r#"{"profile":1}"#), MS)
+    assert now.len() == 1 && now[0].op == "SetStageDpi"
+    assert q.enqueue(request("RefreshDevice", "{}"), 2 * MS).len() == 2
+}
+
+test "an old snapshot does not undo an edit" {
+    let q = WriteQueue {}
+    let _ = q.enqueue(request("SetStageDpi", r#"{"stage_index":1,"dpi":900}"#), 0)
+    let devices: Vec<Device> = [mouse("m")]
+    q.protect(mut devices, MS)
+    assert num(devices[0], "dpi_1") == 900
+    let _ = q.flush_due(300 * MS)
+    devices = [mouse("m")]
+    q.protect(mut devices, 400 * MS)
+    assert num(devices[0], "dpi_1") == 900 && q.sent.len() == 1
+    // Confirmed by the hardware, so the shield is no longer needed.
+    q.protect(mut devices, 500 * MS)
+    assert q.sent.is_empty()
+}
+
+test "the worker merges a burst but keeps barriers" {
+    let out = coalesce([
+        request("SetStageDpi", r#"{"stage_index":0,"dpi":400}"#)
+        request("SetProfile", r#"{"profile":1}"#)
+        request("SetProfile", r#"{"profile":2}"#)
+        request("SetStageDpi", r#"{"stage_index":0,"dpi":500}"#)
+        request("SetStageDpi", r#"{"stage_index":0,"dpi":600}"#)
+    ])
+    assert out.len() == 3
+    assert out[0].args.contains("400") && out[1].args.contains("2") && out[2].args.contains("600")
+}
+
+test "every demo command changes the snapshot" {
+    let demo = demo_devices()
+    assert demo.devices.len() >= 13
+    let m = find_device(demo, "demo-f1-ultimate")
+    m.n.insert("has_dpi_led", 1)
+    for step in [
+        ("SetPollingRate", r#"{"hz":1000}"#), ("SetProfile", r#"{"profile":2}"#), ("SetActiveDpiStage", r#"{"stage_index":2}"#),
+        ("SetStageDpi", r#"{"stage_index":2,"dpi":1750}"#), ("SetStageColor", r#"{"stage_index":2,"color":[1,2,3]}"#),
+        ("SetMotionSync", r#"{"enabled":false}"#), ("SetRippleControl", r#"{"enabled":true}"#), ("SetAngleSnapping", r#"{"enabled":true}"#),
+        ("SetLongRange", r#"{"enabled":true}"#), ("SetDebounceMs", r#"{"ms":8}"#), ("SetLod", r#"{"level":2}"#), ("SetSensorMode", r#"{"mode":2}"#),
+        ("SetSleep", r#"{"enabled":true,"secs":600}"#), ("SetDpiLed", r#"{"enabled":true,"mode":2,"brightness":2,"speed":0}"#),
+        ("SetButtonBinding", r#"{"slot":"Back","binding":"Mute"}"#),
+    ] {
+        let before = m.clone()
+        assert apply_command(mut m, step.0, step.1)
+        assert before != m
+    }
+    assert num(m, "dpi_2") == 1750 && num(m, "color_2") == 0x010203 && txt(m, "binding_3") == "Mute"
+    let k = find_device(demo, "demo-akko-mod007-he")
+    for step in [
+        ("KbSetGlobalActuation", r#"{"actuation_um10":120}"#), ("KbSetGlobalRapidTrigger", r#"{"enabled":true,"press_um10":40,"release_um10":40}"#),
+        ("KbSetGlobalDeadzone", r#"{"bottom_um10":50,"top_um10":0}"#), ("KbSetKeyMagnetism", r#"{"matrix_index":9,"config":{"actuation_um10":90,"rapid_trigger":false}}"#),
+        ("KbSetSocdPair", r#"{"key_a":9,"key_b":21,"enabled":true}"#), ("KbSetRgb", r#"{"rgb":{"mode":2,"color":[1,2,3]}}"#),
+        ("KbSetOptions", r#"{"win_lock":true,"mac_mode":true,"wasd_swap":true,"anti_mistouch":true,"rt_stabilizer":50}"#),
+        ("KbSetSleepTime", r#"{"sleep":{"bt_idle_secs":60}}"#), ("KbSetMagPreset", r#"{"preset":2}"#), ("KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#),
+        ("KbSetFnKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#), ("KbSetModTap", r#"{"matrix_index":15,"config":{"hold_key":[0,0,4,0],"tap_key":[0,0,5,0],"hold_ms":205}}"#),
+        ("KbSetDks", r#"{"matrix_index":9,"config":{"dynamic_travel_um10":300,"keys":[[0,0,4,0],[0,0,5,0],[0,0,6,0],[0,0,7,0]],"triggers":[1,4,16,64]}}"#),
+        ("KbClearAdvancedKey", r#"{"matrix_index":9}"#), ("KbSetToggleKey", r#"{"matrix_index":9,"hold_mode":true,"entry":[0,0,5,0]}"#),
+        ("KbWriteMacro", r#"{"macro_slot":1,"macro_data":{"index":1,"events":[]}}"#), ("SetProfile", r#"{"profile":2}"#),
+    ] {
+        let before = k.clone()
+        assert apply_command(mut k, step.0, step.1)
+        assert before != k
+    }
+    assert num(k, "keys.21.mode") == 0 && num(k, "keys.21.socd_partner") == 255
+    assert num(k, "keys.15.mt_time_ms") == 200 && num(k, "keys.9.mode") == 4
+}
+
+test "demo edits stay local and a real device ends the demo" {
+    let core = Core {}
+    let s = State { demo: true }
+    core.start(mut s)
+    assert s.selected == "demo-f1-ultimate"
+    s.queue.push(command(s.selected, "SetStageDpi", r#"{"stage_index":0,"dpi":450}"#))
+    assert core.turn(mut s, MS)
+    assert num(s.snapshot.devices[0], "dpi_0") == 450 && core.outbox.is_empty()
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 2 * MS)
+    assert !s.demo && s.selected == "m" && s.toast.is_empty()
+    core.on_hid(mut s, .Devices { snapshot: Snapshot {} }, 3 * MS)
+    assert s.toast == "Đã ngắt kết nối ATK F1" || s.toast.contains("ATK F1")
+    assert s.snapshot.devices.is_empty() && s.selected.is_empty()
+}
+
+test "alerts fire once per change" {
+    let core = Core {}
+    let s = State {}
+    let d = mouse("m")
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [d.clone()] } }, 0)
+    assert core.notices.is_empty()
+    d.n.insert("battery", 14)
+    d.n.insert("active_dpi_index", 1)
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [d.clone()] } }, MS)
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [d.clone()] } }, 2 * MS)
+    assert core.notices.len() == 2
+    d.n.insert("charging", 1)
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [d.clone()] } }, 3 * MS)
+    assert core.notices.len() == 3
+}
+
+test "closing quits unless a tray icon exists" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = State {}
+    update(mut s, .Hide, mut cmds)
+    assert !s.hidden
+    s.tray = true
+    update(mut s, .Hide, mut cmds)
+    assert s.hidden
+}
+
+test "closing hides in the tray, and the tray brings the window back" {
+    let s = State { tray: true, selected: "m", snapshot: Snapshot { devices: [mouse("m")] } }
+    s.snapshot.devices[0].n.insert("active_dpi_index", 1)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Hide, mut cmds)
+    assert s.hidden
+    assert !tray_actions(mut s, TRAY_OPEN | TRAY_RESCAN)
+    assert !s.hidden && s.window_ops == [WIN_FRONT] && s.queue.len() == 1
+    assert tray_actions(mut s, TRAY_QUIT)
+    s.hidden = true
+    assert !tray_actions(mut s, TRAY_SETTINGS) && s.settings && !s.hidden
+}
+
+test "the tray lists every device and opens the chosen one" {
+    let s = State { tray: true, demo: true, selected: "m", snapshot: Snapshot { devices: [mouse("m"), mouse("n")] } }
+    assert tray_text(State {}).split("\n").len() == 11
+    s.snapshot.devices[0].n.insert("active_dpi_index", 1)
+    s.snapshot.devices[1].name = "ATK\tF2"
+    s.snapshot.devices[1].online = false
+    let lines = tray_text(s).split("\n")
+    assert lines.len() == 13 && lines[7] == "1" && lines[11].starts_with("m\t3\t50\tATK F1\t") && lines[11].contains("800 DPI")
+    assert lines[12].split("\t").len() == 5 && lines[12].starts_with("m\t0\t50\t")
+    assert lines[1].starts_with("ATK F1 · 50%\r")
+    set_pref(mut s, .TaskbarBattery, false)
+    assert tray_text(s).split("\n")[7] == "0"
+    set_pref(mut s, .TaskbarLeft, true)
+    // Only Windows has a left side for it.
+    let left = if std.os.target() is .Windows { 2u64 } else { 0 }
+    assert tray_text(s).split("\n")[7] == "$left"
+    set_pref(mut s, .TaskbarBattery, true)
+    assert tray_text(s).split("\n")[7] == "${left + 1}"
+    set_pref(mut s, .TaskbarBattery, false)
+    s.tray_ids = ["m", "n"]
+    s.hidden = true
+    s.settings = true
+    assert !tray_actions(mut s, 2 * TRAY_DEVICE)
+    assert s.selected == "n" && !s.hidden && !s.settings
+    // Gone since the menu opened, or never there.
+    s.tray_ids = ["x"]
+    assert !tray_actions(mut s, TRAY_DEVICE) && !tray_actions(mut s, 9 * TRAY_DEVICE) && s.selected == "n"
+    // Many devices still fit the tooltip.
+    for i in 0..9u64 { s.snapshot.devices.push(mouse("m$i")) }
+    assert tray_tip(s).len() < 127 && tray_tip(s).contains("\r+")
+}
+
+test "devices go behind the more button and come back" {
+    let s = State { snapshot: Snapshot { devices: [mouse("a"), mouse("b")] }, tray_ids: ["a", "b"] }
+    let pin = TRAY_PINNED | 1 << 16 | 255 << 24
+    assert !tray_actions(mut s, pin) && s.prefs.strip_hidden == ["b"] && !s.hidden
+    assert !tray_actions(mut s, pin) && s.prefs.strip_hidden.is_empty() && s.prefs.device_order.is_empty()
+}
+
+fn moved(from: u64, before: u64) -> u64 { TRAY_MOVED | from << 16 | before << 24 }
+
+test "dragged devices keep their order" {
+    let s = State { snapshot: Snapshot { devices: [mouse("a"), mouse("b"), mouse("c")] } }
+    s.prefs.device_order = ["gone"]
+    s.tray_ids = [d.id.clone() for d in arranged(s)]
+    assert s.tray_ids == ["a", "b", "c"]
+    assert !tray_actions(mut s, moved(2, 0))
+    assert s.prefs.device_order == ["c", "a", "b", "gone"]
+    s.tray_ids = [d.id.clone() for d in arranged(s)]
+    assert !tray_actions(mut s, moved(0, 3)) && !s.hidden
+    assert s.prefs.device_order == ["a", "b", "c", "gone"]
+    // Not a place, or its own.
+    s.tray_ids = ["a", "b", "c"]
+    assert !tray_actions(mut s, moved(1, 2)) && !tray_actions(mut s, moved(7, 0))
+    assert s.prefs.device_order == ["a", "b", "c", "gone"]
+}
+
+test "the first steps run once and can lead to the guide" {
+    let s = State { welcome: 1 }
+    assert step_after(STEP_START) == STEP_LOOK && step_after(STEP_ALERTS) == 0
+    for step in STEP_BATTERY..STEP_ALERTS + 1 { if step != STEP_BATTERY || has_strip() { assert step_after(step_before(step)) == step } }
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.prefs.check_minutes() == 30
+    update(mut s, .UpdateInterval { minutes: 360 }, mut cmds)
+    assert s.prefs.check_minutes() == 360 && s.prefs.update_check_interval_hours == 6 && !s.prefs.setup_done
+    update(mut s, .Welcome { step: 0, tour: true }, mut cmds)
+    assert s.welcome == 0 && s.prefs.setup_done && s.tour == 1
+}
+
+fn turned(mut core: Core, mut s: State, op: str, args: str) {
+    s.queue.push(command(s.selected, op, args))
+    let _ = core.turn(mut s, 9000 * MS)
+}
+
+const BACK_TWICE: str = "{\"slot\":\"Back\",\"binding\":\"DoubleClick\"}"
+const BACK_MUTE: str = "{\"slot\":\"Back\",\"binding\":\"Mute\"}"
+const DPI_MUTE: str = "{\"slot\":\"Dpi\",\"binding\":\"Mute\"}"
+
+fn back_of(s: State) -> str { txt(s.snapshot.devices[0], "binding_3") }
+
+test "only the functions of keys and buttons wait for apply" {
+    let core = Core {}
+    let s = State {}
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 0)
+    turned(mut core, mut s, "SetButtonBinding", BACK_TWICE)
+    turned(mut core, mut s, "SetButtonBinding", DPI_MUTE)
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    let _ = core.turn(mut s, 20000 * MS)
+    assert core.outbox.is_empty() && s.drafts.len() == 2 && back_of(s) == "Mute"
+    // Every other setting goes out by itself and leaves them waiting.
+    s.queue.push(command("m", "SetStageDpi", r#"{"stage_index":0,"dpi":500}"#))
+    let _ = core.turn(mut s, 20100 * MS)
+    let _ = core.turn(mut s, 20500 * MS)
+    assert core.outbox.len() == 1 && core.outbox[0].op == "SetStageDpi" && s.drafts.len() == 2
+    // What the mouse reports meanwhile does not undo them.
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 21000 * MS)
+    assert back_of(s) == "Mute" && s.drafts.len() == 2 && num(s.snapshot.devices[0], "dpi_0") == 500
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 22000 * MS)
+    assert core.outbox.len() == 3 && core.outbox[1].args == DPI_MUTE && core.outbox[2].args == BACK_MUTE
+    assert s.drafts.is_empty() && back_of(s) == "Mute"
+    // Refused by the mouse: the old value comes back.
+    core.on_hid(mut s, .Rejected { id: "m", op: "SetButtonBinding" }, 22200 * MS)
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 22300 * MS)
+    assert back_of(s) == "" && s.message_error
+    for op in ["SetPollingRate", "SetMotionSync", "KbSetGlobalActuation", "KbSetDks", "KbSetOptions", "KbSetRgb"] { assert !waits_for_apply(op) }
+}
+
+test "undo, and edits that end where they began, leave nothing to apply" {
+    let core = Core {}
+    let s = State { demo: true }
+    core.start(mut s)
+    let before = s.snapshot.devices[0].clone()
+    let old = txt(before, "binding_3")
+    assert !old.is_empty() && old != "Mute" && old != "DoubleClick"
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    assert s.drafts.len() == 1
+    turned(mut core, mut s, "SetButtonBinding", mouse_binding_args("Back", std.json.encode(old)))
+    assert s.drafts.is_empty()
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    turned(mut core, mut s, DROP_EDITS, "{}")
+    assert s.drafts.is_empty() && s.snapshot.devices[0] == before
+    // Applied in the demo, it is what later undo returns to.
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    turned(mut core, mut s, APPLY_EDITS, "{}")
+    turned(mut core, mut s, "SetButtonBinding", BACK_TWICE)
+    turned(mut core, mut s, DROP_EDITS, "{}")
+    assert back_of(s) == "Mute" && core.outbox.is_empty()
+}
+
+test "changing the profile asks about waiting edits" {
+    let core = Core {}
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 0)
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    update(mut s, .Write { id: "m", op: "SetProfile", args: r#"{"profile":1}"# }, mut cmds)
+    assert s.ask is .Some(_) && s.queue.is_empty()
+    update(mut s, .Accept, mut cmds)
+    let _ = core.turn(mut s, 9100 * MS)
+    let _ = core.turn(mut s, 9400 * MS)
+    assert core.outbox.len() == 2 && core.outbox[0].op == "SetButtonBinding" && core.outbox[1].op == "SetProfile"
+    update(mut s, .Write { id: "m", op: "SetProfile", args: r#"{"profile":0}"# }, mut cmds)
+    assert s.ask is .None && s.queue.len() == 1
+}
+
+test "a sleeping keyboard keeps its edits, and every write goes out in order" {
+    let core = Core {}
+    let s = State {}
+    let k = find_device(demo_devices(), "demo-akko-mod007-he")
+    k.id = "k"
+    k.online = false
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m"), k.clone()] } }, 0)
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    s.selected = "k"
+    turned(mut core, mut s, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#)
+    turned(mut core, mut s, "KbSetFnKeyBinding", r#"{"matrix_index":9,"entry":[0,0,6,0]}"#)
+    turned(mut core, mut s, "KbSetKeyBinding", r#"{"matrix_index":15,"entry":[0,0,7,0]}"#)
+    let cmds = ui.Cmds.new<Msg>()
+    // One button for both devices.
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 9100 * MS)
+    assert core.outbox.len() == 1 && core.outbox[0].id == "m" && s.drafts.len() == 3 && s.message_error
+    k.online = true
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m"), k.clone()] } }, 9200 * MS)
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 9300 * MS)
+    assert core.outbox.len() == 4 && core.outbox[1].args.contains("5") && core.outbox[2].op == "KbSetFnKeyBinding" && core.outbox[3].args.contains("15")
+    // A keyboard that is gone takes its edits along.
+    turned(mut core, mut s, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,8,0]}"#)
+    assert s.drafts.len() == 1
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 9400 * MS)
+    assert s.drafts.is_empty()
+}
+
+test "lights change at once, and a reset forgets edits" {
+    let core = Core {}
+    let s = State {}
+    let k = find_device(demo_devices(), "demo-akko-mod007-he")
+    k.id = "k"
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [k.clone()] } }, 0)
+    turned(mut core, mut s, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#)
+    turned(mut core, mut s, "KbSetRgb", r#"{"rgb":{"mode":2,"color":[1,2,3]}}"#)
+    let _ = core.turn(mut s, 9500 * MS)
+    assert s.drafts.len() == 1 && core.outbox.len() == 1 && core.outbox[0].op == "KbSetRgb"
+    // Undoing the key leaves the light as chosen.
+    turned(mut core, mut s, DROP_EDITS, "{}")
+    assert num(s.snapshot.devices[0], "rgb.mode") == 2 && txt(s.snapshot.devices[0], "keymap.9") == txt(k, "keymap.9")
+    turned(mut core, mut s, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#)
+    turned(mut core, mut s, "KbFactoryReset", "{}")
+    assert s.drafts.is_empty() && core.outbox.len() == 2 && core.outbox[1].op == "KbFactoryReset"
+    assert waits_for_apply("SetButtonBinding") && !waits_for_apply("RefreshDevice")
+}
+
+test "memory goes back once after a quiet start and again while hidden" {
+    let r = Rest {}
+    let count = 0u64
+    // Something changes every 4 s: not quiet yet.
+    for i in 0..400u64 { if rest_due(mut r, false, i % 40 == 0) { count += 1 } }
+    assert count == 0
+    for _i in 0..400u64 { if rest_due(mut r, false, false) { count += 1 } }
+    assert count == 1
+    for _i in 0..1600u64 { if rest_due(mut r, true, false) { count += 1 } }
+    assert count == 3
+    // Shown again: once more.
+    for _i in 0..400u64 { if rest_due(mut r, false, false) { count += 1 } }
+    assert count == 4
+}

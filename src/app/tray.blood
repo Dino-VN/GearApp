@@ -1,0 +1,172 @@
+/// Background mode: the icon in the notification area, its menu and its status line. Blood's ui has
+/// no such icon, so Windows gets one from native/tray_win.c and macOS an item in the menu bar from
+/// native/tray_mac.m; elsewhere closing the window quits.
+/// Port of src/tray.rs and `GearCore::refresh_tray_tooltip`.
+namespace gearapp
+
+extern service TraySys {
+    fn update(text: [u8]) -> i32 = "gearapp_tray_update";
+    fn take() -> u64 = "gearapp_tray_take";
+    fn notify(title: [u8], body: [u8]) -> i32 = "gearapp_tray_notify";
+    fn remove() = "gearapp_tray_remove";
+    /// macOS only: Blood has no way to raise a window.
+    fn front() = "gearapp_tray_front";
+    /// Gives memory that is not in use back to the system.
+    fn rest() = "gearapp_tray_rest";
+}
+
+/// Turns before memory goes back to the system: 2 s after hiding, then every 5 minutes; and once after
+/// the window opened and nothing changed for 5 s, for what only the start needed.
+const REST_HIDDEN: u64 = 10
+const REST_AGAIN: u64 = 1500
+const REST_QUIET: u64 = 50
+
+struct Rest { hidden: bool = false, done: bool = false, turns: u64 = 0 }
+
+/// Whether this turn is one to give memory back in.
+fn rest_due(mut r: Rest, hidden: bool, changed: bool) -> bool {
+    if hidden != r.hidden { r = Rest { hidden } }
+    if !hidden && changed { r.turns = 0 }
+    r.turns += 1
+    if hidden { return r.turns % REST_AGAIN == REST_HIDDEN }
+    if r.done || r.turns < REST_QUIET { return false }
+    r.done = true
+    true
+}
+
+fn rest_turn(mut r: Rest, hidden: bool, changed: bool) needs { TraySys } {
+    if rest_due(mut r, hidden, changed) && (std.os.target() is .Windows || std.os.target() is .MacOs) { TraySys.rest() }
+}
+
+const TRAY_OPEN: u64 = 1
+const TRAY_RESCAN: u64 = 2
+const TRAY_QUIT: u64 = 4
+const TRAY_SETTINGS: u64 = 8
+/// Times the place of a chosen device in the menu, counted from 1.
+const TRAY_DEVICE: u64 = 256
+/// A device was dragged: from the place in the byte at bit 16 to before the one in the byte at bit 24.
+const TRAY_MOVED: u64 = 4294967296
+/// The device in the byte at bit 16 goes behind the "more" button of the taskbar or comes back.
+const TRAY_PINNED: u64 = 8589934592
+
+/// The battery as the menu shows it: a sleeping device keeps its last level.
+fn tray_battery(d: Device) -> str { if d.n.contains("battery") { "${num(d, "battery")}" } else { "" } }
+
+/// The second line of a device in the menu.
+fn tray_detail(s: State, d: Device) -> str {
+    let link = link_text(s, d)
+    if !d.online || flag(d, "unread") { return link }
+    let charging = if flag(d, "charging") { " · ${tr(s, "Đang sạc", "Charging")}" } else { "" }
+    "$link · ${live_summary(s, d).replace("  /  ", " · ")}$charging"
+}
+
+/// What pointing at the icon shows: a line per device. Windows keeps 127 characters.
+fn tray_tip(s: State) -> str {
+    if s.snapshot.devices.is_empty() { return t(s, if s.snapshot.scanning { "tray.status_scanning" } else { "tray.status_waiting" }) }
+    let lines: Vec<str> = []
+    let used = 0u64
+    let left = s.snapshot.devices.len()
+    for d in s.snapshot.devices {
+        let state = if !d.online { tr(s, "Đang ngủ", "Sleeping") } else if d.n.contains("battery") { "${num(d, "battery")}%" } else { link_text(s, d) }
+        let line = "${device_title(d)} · $state"
+        used += line.len() + 1
+        if used > 110 && !lines.is_empty() { lines.push("+$left"); break }
+        lines.push(move line)
+        left -= 1
+    }
+    std.text.join(lines, "\r")
+}
+
+/// The devices in the order the user gave them.
+fn arranged(s: State) -> Vec<Device> {
+    let out: Vec<Device> = []
+    for id in s.prefs.device_order { for d in s.snapshot.devices { if d.id == id { out.push(d.clone()) } } }
+    for d in s.snapshot.devices { if !s.prefs.device_order.contains(d.id) { out.push(d.clone()) } }
+    out
+}
+
+/// Moves a device of the menu in front of another one, both by their place.
+fn arrange_device(mut s: State, from: u64, before: u64) {
+    let count = s.tray_ids.len()
+    if from >= count || before > count || before == from || before == from + 1 { return }
+    let order: Vec<str> = []
+    for i in 0..count + 1 {
+        if i == before { order.push(s.tray_ids[from].clone()) }
+        if i < count && i != from { order.push(s.tray_ids[i].clone()) }
+    }
+    // Devices that are not connected now keep their order behind these.
+    for id in s.prefs.device_order { if !order.contains(id) { order.push(id.clone()) } }
+    s.prefs.device_order = move order
+    s.effects.push(.SavePrefs)
+}
+
+/// Whether the taskbar shows the batteries: 1, and 2 more on its left side, which only Windows has.
+fn strip_switch(s: State) -> str {
+    let left = s.prefs.taskbar_left && std.os.target() is .Windows
+    "${(if s.prefs.taskbar_battery { 1u64 } else { 0 }) + if left { 2 } else { 0 }}"
+}
+
+/// The theme, the tooltip, the menu entries, the switch of the taskbar strip and the devices, one per line, as native/tray_win.c takes them.
+fn tray_text(s: State) -> str {
+    let empty = tr(s, if s.snapshot.scanning { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào" }, if s.snapshot.scanning { "Scanning for devices…" } else { "No devices found" })
+    let lines: Vec<str> = []
+    for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar")] { lines.push(line.replace("\n", " ")) }
+    for d in arranged(s) {
+        let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(d.id) { 8 } else { 0 })
+        let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d)]
+        lines.push(std.text.join(line, "\t").replace("\n", " "))
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Carries out what was chosen in the menu. Returns whether the app must quit.
+fn tray_actions(mut s: State, actions: u64) -> bool {
+    if actions & TRAY_MOVED != 0 { arrange_device(mut s, actions >> 16 & 255, actions >> 24 & 255) }
+    if actions & TRAY_PINNED != 0 && (actions >> 16 & 255) < s.tray_ids.len() {
+        let id = s.tray_ids[actions >> 16 & 255].clone()
+        let kept: Vec<str> = [k.clone() for k in s.prefs.strip_hidden if k != id]
+        if kept.len() == s.prefs.strip_hidden.len() { kept.push(move id) }
+        s.prefs.strip_hidden = move kept
+        s.effects.push(.SavePrefs)
+    }
+    if actions & TRAY_RESCAN != 0 { s.queue.push(command("", "RescanAll", "{}")) }
+    let chosen = actions / TRAY_DEVICE & 255
+    if chosen > 0 && chosen <= s.tray_ids.len() {
+        let id = s.tray_ids[chosen - 1].clone()
+        // It may have been unplugged while the menu was open.
+        for d in s.snapshot.devices { if d.id == id { open_device(mut s, id); break } }
+        bring_up(mut s)
+    }
+    if actions & TRAY_SETTINGS != 0 {
+        s.settings = true
+        s.tour = 0
+        bring_up(mut s)
+    }
+    if actions & TRAY_OPEN != 0 { bring_up(mut s) }
+    actions & TRAY_QUIT != 0
+}
+
+/// Shows the window again, from the tray, minimised or behind others.
+fn bring_up(mut s: State) {
+    s.hidden = false
+    s.window_ops.push(WIN_FRONT)
+}
+
+/// Returns the entries chosen since the last turn and brings the icon up to date. The devices of a
+/// choice are those of the menu it was made in, so `s.tray_ids` changes only once it is carried out.
+fn run_tray(mut s: State) -> u64 needs { TraySys } {
+    if std.os.target() is .Windows || std.os.target() is .MacOs {
+        let chosen = TraySys.take()
+        if chosen != 0 { return chosen }
+        s.tray = TraySys.update(tray_text(s)) == 1
+        s.tray_ids = [d.id.clone() for d in arranged(s)]
+    }
+    0
+}
+
+fn close_tray() needs { TraySys } { if std.os.target() is .Windows || std.os.target() is .MacOs { TraySys.remove() } }
+
+fn tray_notify(title: str, body: str) -> bool needs { TraySys } {
+    if std.os.target() is .Windows { return TraySys.notify(title, body) == 1 }
+    false
+}

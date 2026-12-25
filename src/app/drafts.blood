@@ -1,0 +1,99 @@
+/// New functions of keys and mouse buttons wait here until "Apply": the interface shows them at once,
+/// the device gets them only then. Every other setting is written as soon as it changes.
+namespace gearapp
+
+@derive(Eq)
+struct Draft { key: str, request: Request }
+
+/// Requests of the interface itself: send or forget the drafts of a device, `""` for every device.
+const APPLY_EDITS: str = "ApplyEdits"
+const DROP_EDITS: str = "DropEdits"
+
+fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "KbSetKeyBinding" | "KbSetFnKeyBinding" }
+
+/// Adds an edit as the last one. It replaces an earlier edit of the same setting.
+fn add_draft(mut drafts: Vec<Draft>, move request: Request) {
+    let key = write_key(request)
+    drafts.retain { d => d.key != key }
+    drafts.push(Draft { key, request })
+}
+
+/// Forgets edits that change nothing any more, such as a key set back to what it was.
+fn sweep_drafts(mut drafts: Vec<Draft>, base: Vec<Device>, shown: Vec<Device>) {
+    for b in base {
+        let mine = draft_count(drafts, b.id)
+        if mine == 0 { continue }
+        for d in shown { if d.id == b.id && d == b { drafts.retain { x => x.request.id != b.id } } }
+        // Comparing a keyboard takes a moment, and one edit can cover a hundred keys.
+        if mine > 12 { continue }
+        let at = b.clone()
+        let kept: Vec<Draft> = []
+        for x in std.mem.take(mut drafts) {
+            if x.request.id == b.id {
+                let before = at.clone()
+                let _ = apply_command(mut at, x.request.op, x.request.args)
+                if at == before { continue }
+            }
+            kept.push(x.clone())
+        }
+        drafts = move kept
+    }
+}
+
+/// How many edits of a device wait, of all devices for `""`.
+fn draft_count(drafts: Vec<Draft>, id: str) -> u64 {
+    let n: u64 = 0
+    for d in drafts { if id.is_empty() || d.request.id == id { n += 1 } }
+    n
+}
+
+/// Draws the drafts over what the devices really hold.
+fn Core.reshow(mut core: Core, mut s: State, now: u64) {
+    let fresh = if s.demo { core.demo.clone() } else { core.real.clone() }
+    if !s.demo { core.writes.protect(mut fresh.devices, now) }
+    for d in s.drafts { let _ = apply_to(mut fresh.devices, d.request) }
+    s.snapshot = move fresh
+}
+
+fn Core.add_edit(mut core: Core, mut s: State, move request: Request) {
+    if !apply_to(mut s.snapshot.devices, request) { announce(mut s, refused(s), true); return }
+    add_draft(mut s.drafts, move request)
+    core.edited = true
+}
+
+fn Core.sweep(mut core: Core, mut s: State) {
+    if s.drafts.is_empty() { return }
+    if s.demo { sweep_drafts(mut s.drafts, core.demo.devices, s.snapshot.devices) } else { sweep_drafts(mut s.drafts, core.real.devices, s.snapshot.devices) }
+}
+
+fn Core.drop_edits(mut core: Core, mut s: State, id: str, now: u64) {
+    if draft_count(s.drafts, id) == 0 { return }
+    s.drafts.retain { d => !id.is_empty() && d.request.id != id }
+    core.reshow(mut s, now)
+}
+
+/// Sends the drafts in the order they were made. Those of a sleeping keyboard stay, it would refuse them.
+fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
+    let ready: Vec<Request> = []
+    let later: Vec<Draft> = []
+    let asleep = ""
+    for draft in std.mem.take(mut s.drafts) {
+        if !id.is_empty() && draft.request.id != id { later.push(draft.clone()); continue }
+        let awake = true
+        for d in s.snapshot.devices {
+            if d.id == draft.request.id && d.kind == "keyboard" && !d.online && !s.demo { awake = false; asleep = device_title(d) }
+        }
+        if awake { ready.push(draft.request.clone()) } else { later.push(draft.clone()) }
+    }
+    s.drafts = move later
+    for request in ready {
+        if s.demo { let _ = apply_to(mut core.demo.devices, request); continue }
+        let _ = apply_to(mut core.real.devices, request)
+    }
+    if !s.demo { for request in core.writes.send(ready, now) { core.outbox.push(request.clone()) } }
+    if !asleep.is_empty() {
+        announce(mut s, tr(s, "$asleep đang ngủ. Nhấn một phím để đánh thức rồi áp dụng lại.", "$asleep is asleep. Press a key to wake it, then apply again."), true)
+    } else if !ready.is_empty() {
+        show_toast(mut s, if s.demo { tr(s, "Đã áp dụng", "Applied") } else { tr(s, "Đã gửi thay đổi tới thiết bị", "Changes sent to the device") })
+    }
+}

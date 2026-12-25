@@ -1,0 +1,333 @@
+// Settings page: navigation on the left and the general, notification and update tabs.
+namespace gearapp
+
+fn settings_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
+    let wide = is_wide(mut v)
+    let tab = std.num.min(pick(s, "settings"), 2)
+    let nav_w = if wide { 310.0f32 } else { 226.0f32 }
+    let room = v.width() - nav_w
+    let side = if wide { 70.0f32 } else { 42.0f32 }
+    let w = std.f32.min(room - 2.0 * side, if wide { 1020.0 } else { 770.0 })
+    v.row("settings", ui.Box { h: px(h) }) { mut v =>
+        settings_nav(s, tab, wide, nav_w, p, mut v)
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("pane", ui.Box { w: px(room), h: .Fill, style: clip }) { mut v =>
+            let turn = v.style(page_style(s, s.panel_in, panel_page(s)))
+            v.scroll("scroll$tab", ui.Box { h: .Fill, style: turn, align: .Center, pad: ui.Insets.xy(side, if wide { 44.0 } else { 26.0 }) }) { mut v =>
+                v.col("body", ui.Box { w: px(w) }) { mut v =>
+                    let size = if wide { 32.0f32 } else { 25.0f32 }
+                    say(mut v, "title", settings_tab_name(s, tab), size, F_BOLD, p.ink)
+                    v.spacer("under", px(1.0), px(if wide { 28.0 } else { 20.0 }))
+                    match tab {
+                        0 => settings_general(s, w, wide, p, mut v)
+                        1 => settings_alerts(s, w, p, mut v)
+                        _ => settings_updates(s, w, p, mut v)
+                    }
+                }
+            }
+            scrollbar(s, room, p, mut v)
+        }
+    }
+}
+
+fn settings_tab_name(s: State, tab: u64) -> str {
+    match tab {
+        0 => tr(s, "Chung", "General")
+        1 => tr(s, "Thông báo", "Notifications")
+        _ => tr(s, "Cập nhật", "Updates")
+    }
+}
+
+fn settings_nav(s: State, tab: u64, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.rail_bg) })
+    let side = if wide { 22.0f32 } else { 14.0f32 }
+    v.col("nav", ui.Box { style: st, w: px(w), h: .Fill, gap: if wide { 7.0 } else { 5.0 }, pad: ui.Insets { left: side, top: if wide { 40.0 } else { 26.0 }, right: side + 1.0, bottom: if wide { 26.0 } else { 18.0 } } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 1.0, 0.0, 1.0, 8000.0), fill: p.edge })
+        v.row("title", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
+            say(mut v, "t", tr(s, "Cài đặt", "Settings"), if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
+        }
+        let icons = [Icon.Sliders, Icon.Bell, Icon.Download]
+        for i in 0u64..3u64 {
+            let active = i == tab
+            let t = lit(mut v, "on$i", active)
+            let color = mix(p.sub, p.deep, t)
+            let item = v.style(ui.Style { radius: 9.0, bg: if t > 0.002 { .Some(mix(p.rail_bg, p.pale, t)) } else { .None }, hover_bg: .Some(mix(blend(p.rail_bg, p.hover, p.hover_a), p.pale, t)), transition: .Snap })
+            v.row_ix(i, ui.Box { style: item, h: px(if wide { 48.0 } else { 42.0 }), gap: 11.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                icon(mut v, "i", icons[i], 18.0, color)
+                say_fill(mut v, "t", settings_tab_name(s, i), if wide { 15.0 } else { 13.5 }, if active { F_SEMI } else { F_MED }, color)
+                if i == 2 && s.update is .Available { .. } { status_dot(mut v, 7.0, p) }
+            }
+            v.on_click(.Pick { key: "settings", value: i })
+        }
+        v.spacer("fill", px(1.0), .Fill)
+        hline(mut v, "line", p.edge)
+        v.row("version", ui.Box { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "t", "GearApp v${gearapp.updater.CURRENT_VERSION}${if s.demo { " · Demo" } else { "" }}", 12.0, F_REG, p.mut_text)
+        }
+    }
+}
+
+fn status_dot(mut v: ui.View<Msg>, size: f32, p: Palette) {
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(p.accent) })
+    v.rect("dot", ui.Box { style: st, w: px(size), h: px(size) })
+}
+
+// Titled block of rows, with a divider above unless first.
+@inline
+fn pref_group(mut v: ui.View<Msg>, key: str, title: str, first: bool, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        if !first { hline(mut v, "line", p.edge) }
+        v.col("in", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: if first { 0.0 } else { 20.0 }, right: 0.0, bottom: 12.0 } }) { mut v =>
+            v.row("head", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v => say(mut v, "t", title, 12.0, F_SEMI, p.mut_text) }
+            body(mut v)
+        }
+    }
+}
+
+struct PrefRow { label: str, hint: str = "", nested: bool = false, disabled: bool = false }
+
+// Label and hint on the left, the control declared by `control` on the right.
+@inline
+fn pref_row(mut v: ui.View<Msg>, key: str, r: PrefRow, p: Palette, control: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { opacity: 1.0 - 0.5 * lit(mut v, "$key-off", r.disabled) })
+    v.row(key, ui.Box { style: st, gap: 22.0, align: .Center, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+        v.stack("text", ui.Box { w: .Fill }) { mut v =>
+            if r.nested {
+                v.canvas_static("branch", ui.Size { w: 16.0, h: 14.0 }) { mut c => svg_stroke(mut c, Xf { s: 1.0 }, "M4.5 3V8Q4.5 11.5 8 11.5H14", 1.0, p.tick) }
+            }
+            v.col("lines", ui.Box { gap: 2.5, pad: ui.Insets { left: if r.nested { 24.0 } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                say_fill(mut v, "label", r.label, 13.5, F_MED, if r.disabled { p.mut_text } else { p.ink })
+                if !r.hint.is_empty() {
+                    let hint = v.style(ui.Style { font: font(12.0, F_REG), color: .Some(p.mut_text) })
+                    v.text_box("hint", r.hint, .Fill, px(16.5), hint)
+                }
+            }
+        }
+        control(mut v)
+    }
+}
+
+fn language_picker(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let metas = s.i18n.available()
+    let names: Vec<str> = []
+    let sel: u64 = metas.len()
+    for i in 0..metas.len() {
+        names.push(metas[i].name.clone())
+        if std.text.lower(metas[i].code) == std.text.lower(s.prefs.language) { sel = i }
+    }
+    seg_track(mut v, "names", std.f32.max(184.0, 86.0 * names.len().to_f32()), names, sel, p) { i => .Language { code: metas[i].code.clone() } }
+}
+
+fn interval_picker(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
+    let steps = gearapp.settings.CHECK_MINUTES
+    let now = s.prefs.check_minutes()
+    let sel: u64 = 3
+    for i in 0u64..3u64 { if now == steps[i] { sel = i } }
+    let labels = [tr(s, "30 phút", "30 min"), tr(s, "1 giờ", "1 h"), tr(s, "6 giờ", "6 h")]
+    seg_track(mut v, "minutes", w, labels, sel, p) { i => .UpdateInterval { minutes: if s.prefs.auto_check_updates { steps[i] } else { now } } }
+}
+
+fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
+    pref_row(mut v, "tray", PrefRow { label: tr(s, "Chạy nền khi đóng cửa sổ", "Keep running in tray"), hint: tr(s, "GearApp vẫn theo dõi pin và DPI trong khay hệ thống.", "GearApp continues monitoring battery and DPI in the tray.") }, p) { mut v =>
+        pref_switch(s, mut v, .RunInBackground, true, p)
+    }
+}
+
+// The battery beside the clock: on the taskbar of Windows, in the menu bar of macOS.
+fn battery_row(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let row = match std.os.target() {
+        .Windows => PrefRow { label: tr(s, "Hiện pin trên thanh tác vụ", "Battery on the taskbar"), hint: tr(s, "Kéo để sắp xếp, thả vào ··· để giấu bớt. Bấm ··· để xem tất cả.", "Drag to arrange, drop on ··· to put away. Click ··· to see all.") }
+        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Bấm vào biểu tượng để xem tất cả thiết bị.", "Click the icon to see every device.") }
+        _ => return
+    }
+    pref_row(mut v, "taskbar", row, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
+    if !(std.os.target() is .Windows) { return }
+    let shown = s.prefs.taskbar_battery
+    pref_row(mut v, "side", PrefRow { label: tr(s, "Vị trí", "Position"), nested: true, disabled: !shown }, p) { mut v => side_picker(s, p, mut v) }
+}
+
+/// The end of the taskbar the battery is on.
+fn side_picker(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let left = s.prefs.taskbar_left
+    seg_track(mut v, "sides", 184.0, [tr(s, "Bên trái", "Left"), tr(s, "Bên phải", "Right")], if left { 0 } else { 1 }, p) { i => .SetPref { pref: .TaskbarLeft, on: if s.prefs.taskbar_battery { i == 0 } else { left } } }
+}
+
+// Switch of a preference. A disabled switch is faded and does nothing.
+fn pref_switch(s: State, mut v: ui.View<Msg>, pref: Pref, usable: bool, p: Palette) {
+    let is_set = is_on(s.prefs, pref) && usable
+    if usable {
+        toggle(mut v, "switch", is_set, p, .SetPref { pref, on: !is_set })
+    } else {
+        let st = v.style(ui.Style { opacity: 0.4 })
+        v.row("off", ui.Box { style: st, w: px(35.0), h: px(21.0) }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 35.0, 21.0), radius: 10.5, fill: p.off })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 2.0, 17.0, 17.0), radius: 8.5, fill: p.thumb })
+        }
+    }
+}
+
+fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg>) {
+    pref_group(mut v, "look", tr(s, "Giao diện", "Appearance"), true, p) { mut v =>
+        pref_row(mut v, "theme", PrefRow { label: tr(s, "Chủ đề", "Theme"), hint: tr(s, "GearApp ghi nhớ lựa chọn giao diện của bạn.", "GearApp remembers your theme choice.") }, p) { mut v =>
+            v.row("cards", ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
+                theme_card(mut v, "light", false, !s.prefs.dark_mode, tr(s, "Sáng", "Light"), wide, p)
+                theme_card(mut v, "dark", true, s.prefs.dark_mode, tr(s, "Tối", "Dark"), wide, p)
+            }
+        }
+        pref_row(mut v, "language", PrefRow { label: tr(s, "Ngôn ngữ", "Language"), hint: tr(s, "Mở thư mục để thêm tệp dịch JSON tùy chỉnh.", "Open the folder to load custom JSON translations.") }, p) { mut v =>
+            v.row("tools", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                language_picker(s, p, mut v)
+                btn_icon(mut v, "folder", .Folder, tr(s, "Mở thư mục", "Open folder"), 32.0, 15.0, p.sub, p.paper, p, .Run { effect: .OpenLocales })
+                let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(blend(p.paper, p.hover, p.hover_a)), transition: .Snap })
+                v.row("reload", ui.Box { style: st, w: px(32.0), h: px(32.0), align: .Center, justify: .Center }) { mut v =>
+                    icon_rot(mut v, "i", .Refresh, 15.0, p.sub, turn_of(s, s.reload_at))
+                }
+                v.on_click(.Run { effect: .ReloadLocales })
+                v.describe(0u8, tr(s, "Tải lại ngôn ngữ", "Reload languages"))
+            }
+        }
+        pref_row(mut v, "3d", PrefRow { label: tr(s, "Hiển thị mô hình chuột 3D", "Show 3D mouse model"), hint: tr(s, "Tắt để dùng hình ảnh 2D tiết kiệm tài nguyên hơn.", "Turn off to use the lightweight 2D image.") }, p) { mut v =>
+            pref_switch(s, mut v, .Show3d, true, p)
+        }
+    }
+    let login = s.prefs.launch_at_login
+    pref_group(mut v, "start", tr(s, "Khởi động và chạy nền", "Startup & background"), false, p) { mut v =>
+        pref_row(mut v, "login", PrefRow { label: tr(s, "Khởi chạy cùng hệ thống", "Launch at login") }, p) { mut v => pref_switch(s, mut v, .LaunchAtLogin, true, p) }
+        let quiet = if login { tr(s, "Mở GearApp trong khay hệ thống mà không hiện cửa sổ.", "Launch quietly into the system tray.") }
+            else { tr(s, "Bật khởi chạy cùng hệ thống để sử dụng.", "Enable launch at login to use this option.") }
+        pref_row(mut v, "hidden", PrefRow { label: tr(s, "Khởi động ẩn", "Start hidden"), hint: quiet, nested: true, disabled: !login }, p) { mut v => pref_switch(s, mut v, .StartMinimized, login, p) }
+        background_row(s, p, mut v)
+        battery_row(s, p, mut v)
+    }
+}
+
+fn settings_alerts(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    pref_group(mut v, "power", tr(s, "Pin và sạc", "Battery & charging"), true, p) { mut v =>
+        let low = s.prefs.low_battery_alert
+        pref_row(mut v, "low", PrefRow { label: tr(s, "Cảnh báo pin yếu", "Low battery alert"), hint: tr(s, "Nhận thông báo khi pin giảm đến ngưỡng đã chọn.", "Get notified when battery reaches your chosen level.") }, p) { mut v =>
+            pref_switch(s, mut v, .LowBattery, true, p)
+        }
+        pref_row(mut v, "threshold", PrefRow { label: tr(s, "Ngưỡng pin", "Battery threshold"), nested: true, disabled: !low }, p) { mut v =>
+            let levels = [20u8, 15, 10, 5, 1]
+            let sel: u64 = 5
+            for i in 0u64..5u64 { if s.prefs.low_battery_threshold == levels[i] { sel = i } }
+            seg_track(mut v, "levels", 230.0, ["20%", "15%", "10%", "5%", "1%"], sel, p) { i => .Threshold { percent: if low { levels[i] } else { s.prefs.low_battery_threshold } } }
+        }
+        pref_row(mut v, "charging", PrefRow { label: tr(s, "Trạng thái sạc", "Charging status"), hint: tr(s, "Thông báo khi cắm sạc, đầy pin hoặc rút sạc.", "Notify when charging starts, completes, or disconnects.") }, p) { mut v =>
+            pref_switch(s, mut v, .Charging, true, p)
+        }
+    }
+    pref_group(mut v, "mouse", tr(s, "Chuột", "Mouse"), false, p) { mut v =>
+        pref_row(mut v, "dpi", PrefRow { label: tr(s, "Thay đổi DPI", "DPI changes"), hint: tr(s, "Hiện mức nhạy mới khi bạn bấm nút DPI trên chuột.", "Show the active sensitivity when pressing the mouse DPI button.") }, p) { mut v =>
+            pref_switch(s, mut v, .DpiChange, true, p)
+        }
+    }
+    pref_group(mut v, "try", tr(s, "Xem thử", "Preview"), false, p) { mut v =>
+        pref_row(mut v, "sample", PrefRow { label: tr(s, "Thông báo mẫu", "Sample notification"), hint: tr(s, "Gửi thử một thông báo hệ thống ngay bây giờ.", "Send a test OS notification right now.") }, p) { mut v =>
+            btn(mut v, "send", tr(s, "Gửi thử", "Send test"), p, .Hug, 32.0, .Run { effect: .TestNotification })
+        }
+    }
+}
+
+fn update_line(s: State, p: Palette) -> (str, ui.Color) {
+    match s.update {
+        .Idle => (tr(s, "Chưa kiểm tra phiên bản mới", "Not checked yet"), p.sub)
+        .Checking => (tr(s, "Đang kiểm tra…", "Checking…"), p.ink)
+        .UpToDate { .. } => (tr(s, "Bạn đang dùng phiên bản mới nhất.", "You’re up to date."), p.charge)
+        .Available { release } => {
+            let has_file = release.asset_download_url is .Some(_)
+            let vi = "Có bản cập nhật v${release.version}${if has_file { "" } else { ", nhưng chưa có gói cho hệ điều hành này" }}"
+            let en = "Update v${release.version} is available${if has_file { "" } else { ", but no package for this OS yet" }}"
+            (tr(s, vi, en), p.deep)
+        }
+        .Downloading { version } => (tr(s, "Đang tải v$version…", "Downloading v$version…"), p.deep)
+        .InstalledRestarting { version } => (tr(s, "Đang khởi động lại lên v$version…", "Restarting into v$version…"), p.charge)
+        .Error { message } => (message.clone(), p.danger)
+    }
+}
+
+fn settings_updates(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { radius: 13.0, bg: .Some(p.soft) })
+    v.row("version", ui.Box { style: card, w: px(w), gap: 18.0, align: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+        icon(mut v, "logo", .Logo, 46.0, p.accent)
+        v.col("text", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            say_fill(mut v, "name", "GearApp v${gearapp.updater.CURRENT_VERSION}", 19.0, F_SEMI, p.ink)
+            let (line, color) = update_line(s, p)
+            say_fill(mut v, "state", line, 13.0, F_REG, color)
+        }
+        if s.update is .Available { release } {
+            if release.asset_download_url is .Some(_) {
+                btn_primary(mut v, "install", tr(s, "Cài đặt v${release.version}", "Install v${release.version}"), p, .Run { effect: .InstallUpdate })
+            } else {
+                say(mut v, "none", tr(s, "Chưa có gói cho hệ điều hành này", "No package for this OS yet"), 12.0, F_REG, p.mut_text)
+            }
+        } else {
+            btn(mut v, "check", tr(s, "Kiểm tra ngay", "Check now"), p, .Hug, 32.0, .Run { effect: .CheckUpdate })
+        }
+    }
+    if s.update is .Available { release } && !release.notes.trim().is_empty() {
+        let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.inset), border_w: 1.0, border: .Some(p.edge) })
+        v.col("notes", ui.Box { style: st, w: px(w), gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            say(mut v, "t", tr(s, "Ghi chú phát hành", "Release notes"), 12.0, F_SEMI, p.ink)
+            let n: u64 = 0
+            for line in release.notes.lines() {
+                para(mut v, "l$n", line, 11.5, F_REG, p.sub, w - 26.0, line_h(11.5))
+                n += 1
+            }
+        }
+    }
+    let auto = s.prefs.auto_check_updates
+    v.spacer("under-card", px(1.0), px(24.0))
+    pref_group(mut v, "auto", tr(s, "Cập nhật tự động", "Automatic updates"), true, p) { mut v =>
+        pref_row(mut v, "check", PrefRow { label: tr(s, "Tự động kiểm tra cập nhật", "Check for updates automatically"), hint: tr(s, "Kiểm tra định kỳ khi GearApp đang chạy.", "Periodically check while GearApp is running.") }, p) { mut v =>
+            pref_switch(s, mut v, .AutoCheck, true, p)
+        }
+        pref_row(mut v, "every", PrefRow { label: tr(s, "Chu kỳ kiểm tra", "Check interval"), nested: true, disabled: !auto }, p) { mut v =>
+            interval_picker(s, p, 216.0, mut v)
+        }
+        let hint = if auto { tr(s, "Cài đặt phiên bản mới ngay khi tìm thấy.", "Install new versions automatically when found.") } else { tr(s, "Bật kiểm tra tự động để sử dụng.", "Enable automatic checks to use this option.") }
+        pref_row(mut v, "install", PrefRow { label: tr(s, "Tự tải và cài đặt", "Auto-download and install"), hint, nested: true, disabled: !auto }, p) { mut v => pref_switch(s, mut v, .AutoInstall, auto, p) }
+    }
+}
+
+// Miniature of the window in the light or dark theme.
+fn theme_card(mut v: ui.View<Msg>, key: str, dark: bool, chosen: bool, label: str, wide: bool, p: Palette) {
+    let paper = ink(if dark { 0x1c2826 } else { 0xfcfdfc })
+    let floor = ink(if dark { 0x364b45 } else { 0xe5edea })
+    let pen = ink(if dark { 0xb6cac2 } else { 0x59716a })
+    let hot = ink(if dark { 0xff9278 } else { 0xd74c2e })
+    let w = if wide { 140.0f32 } else { 112.0f32 }
+    let h = if wide { 72.0f32 } else { 58.0f32 }
+    v.col(key, ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.stack("frame", ui.Box { w: px(w + 8.0), h: px(h + 8.0) }) { mut v =>
+            let ring = v.spring("ring", if chosen { 1.0 } else { 0.0 }, crit(760.0))
+            if ring > 0.01 {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w + 8.0, h + 8.0), radius: 9.0, fill: ui.Color.clear(), border_w: 2.0, border_color: ui.Color.mix_srgb(p.paper, p.accent, ring) })
+            }
+            v.col("at", pos(4.0, 4.0)) { mut v =>
+                v.stack("window", ui.Box { w: px(w), h: px(h) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), radius: 7.0, fill: paper, border_w: 1.0, border_color: p.ctrl_edge })
+                    let low = h - 13.0
+                    let mid = 15.0 + (w - 46.0) / 2.0
+                    let top = 12.0 + (low - 30.0) / 2.0
+                    let side = w - 25.5
+                    // x, y, width, height, radius, color
+                    let parts = [
+                        (1.0f32, 11.0f32, w - 2.0, 1.0f32, 0.0f32, blend(paper, pen, 0.24)), (6.0, 3.5, 5.0, 5.0, 2.5, hot), (15.0, 4.75, 18.0, 2.5, 1.25, blend(paper, pen, 0.7))
+                        (14.0, 12.0, 1.0, low, 0.0, blend(paper, pen, 0.2)), (4.5, 17.0, 6.0, 6.0, 2.0, hot), (4.5, 27.0, 6.0, 6.0, 2.0, blend(paper, pen, 0.42)), (4.5, 37.0, 6.0, 6.0, 2.0, blend(paper, pen, 0.42))
+                        (15.0, 12.0, w - 46.0, low, 0.0, floor), (mid - 6.5, top, 13.0, 20.0, 6.5, hot), (mid - 18.0, top + 25.0, 36.0, 5.0, 2.5, paper), (mid - 17.0, top + 26.0, 10.0, 3.0, 1.5, hot)
+                        (w - 31.0, 12.0, 1.0, low, 0.0, blend(paper, pen, 0.2)), (side, 16.5, 15.0, 2.5, 1.25, blend(paper, pen, 0.65)), (side, 23.5, 19.0, 2.0, 1.0, hot), (side, 30.0, 12.0, 2.0, 1.0, blend(paper, pen, 0.4))
+                    ]
+                    for (x, y, pw, ph, radius, fill) in parts { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, pw, ph), radius, fill }) }
+                }
+            }
+        }
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            let t = lit(mut v, "on", chosen)
+            let radio = v.style(ui.Style { corners: .Circle, bg: if t > 0.002 { .Some(mix(p.paper, p.primary, t)) } else { .None }, border_w: 1.0, border: .Some(mix(p.tick, p.primary, t)) })
+            v.row("radio", ui.Box { style: radio, w: px(15.0), h: px(15.0), align: .Center, justify: .Center }) { mut v => if chosen { icon(mut v, "c", .Check, 10.0, p.primary_ink) } }
+            say(mut v, "t", label, 12.0, if chosen { F_SEMI } else { F_MED }, mix(p.sub, p.deep, t))
+        }
+    }
+    v.on_click(.SetPref { pref: .DarkMode, on: dark })
+}

@@ -5,6 +5,18 @@ tools/*/target
 *.glb
 /models-raw/
 .gearapp-keys.env
+/native/vault_shares.inc
 /dist
 
 .env
+
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/gearapp
+

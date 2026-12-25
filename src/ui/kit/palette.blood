@@ -1,0 +1,163 @@
+// Studio palette, same values as the Rust app's ui/kit/palette.rs.
+namespace gearapp
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn tone(s: State, light: u32, dark: u32) -> ui.Color { tok(light, dark, ink_mix(darkness(s))) }
+
+fn is_dark(s: State) -> bool { s.prefs.dark_mode }
+
+// The palette of the current theme. Take it once per panel: `let p = pal(s)`.
+fn pal(s: State) -> Palette { palette(darkness(s)) }
+
+const THEME_FADE: u64 = 220
+
+// How long the fade to the current theme has run, or `THEME_FADE` when it is over.
+fn theme_age(s: State) -> u64 {
+    if s.theme_at == AT_NEXT_TURN { return s.theme_gone }
+    if s.theme_at == 0 { return THEME_FADE }
+    std.num.min(minus(s.now_ms, s.theme_at), THEME_FADE)
+}
+
+// 0 light .. 1 dark, between them while the theme changes.
+fn darkness(s: State) -> f32 {
+    let t = ease_mix(theme_age(s).to_f32(), THEME_FADE.to_f32())
+    if is_dark(s) { t } else { 1.0 - t }
+}
+
+// One turn of the main loop: whether the colors still change.
+fn theme_turn(mut s: State) -> bool {
+    if s.theme_at == 0 { return false }
+    if s.theme_at == AT_NEXT_TURN { s.theme_at = std.num.max(minus(s.now_ms, s.theme_gone), 1) }
+    if theme_age(s) >= THEME_FADE { s.theme_at = 0 }
+    true
+}
+
+// Starts the fade. Changing back halfway continues from the colors on the screen.
+fn fade_theme(mut s: State) {
+    s.theme_gone = THEME_FADE - theme_age(s)
+    s.theme_at = AT_NEXT_TURN
+}
+
+fn ink_mix(t: f32) -> f32 { ease_mix(t - 0.36, 0.28) }
+
+fn tok(light: u32, dark: u32, t: f32) -> ui.Color {
+    if t <= 0.0 { ink(light) } else if t >= 1.0 { ink(dark) } else { ui.Color.mix_srgb(ink(light), ink(dark), t) }
+}
+
+// GPUI blends in sRGB, Blood in linear light: pre-blend a translucent color over a known background.
+// The color to mix in linear light so that over `under` it looks like GPUI's sRGB mix of `tint` at `a`.
+fn veil(tint: ui.Color, a: f32, under: ui.Color) -> ui.Color {
+    let cover = 1.0 - std.f32.pow(1.0 - a, 2.2)
+    let want = blend(under, tint, a)
+    ui.Color { r: veil_part(want.r, under.r, cover, tint.r), g: veil_part(want.g, under.g, cover, tint.g), b: veil_part(want.b, under.b, cover, tint.b), a: cover }
+}
+
+fn veil_part(want: f32, under: f32, cover: f32, tint: f32) -> f32 {
+    // Halfway only: the full correction would turn dark things under the veil green.
+    (tint + std.f32.clamp((want - under * (1.0 - cover)) / cover, 0.0, 1.0)) / 2.0
+}
+
+fn blend(bg: ui.Color, fg: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(bg, fg, a) }
+
+struct Palette {
+    dark: f32   // 0 light .. 1 dark, already eased
+    ink: ui.Color
+    mut_text: ui.Color
+    sub: ui.Color
+    edge: ui.Color
+    ctrl_edge: ui.Color
+    soft: ui.Color
+    paper: ui.Color
+    rail_bg: ui.Color
+    surface: ui.Color
+    inset: ui.Color
+    view_bg: ui.Color
+    pressed: ui.Color
+    stage_bg: ui.Color
+    stage_glow: ui.Color
+    charge: ui.Color
+    accent: ui.Color
+    pale: ui.Color
+    deep: ui.Color
+    active_edge: ui.Color
+    primary: ui.Color
+    primary_ink: ui.Color
+    danger: ui.Color
+    track: ui.Color
+    tick: ui.Color
+    off: ui.Color
+    thumb: ui.Color
+    thumb_on: ui.Color
+    warn_bg: ui.Color
+    warn: ui.Color
+    toast: ui.Color
+    toast_ink: ui.Color
+    key_face: ui.Color
+    key_skirt: ui.Color
+    key_text: ui.Color
+    key_sel_bg: ui.Color
+    key_sel_skirt: ui.Color
+    board_case: ui.Color
+    board_shadow: ui.Color
+    // translucent in Rust: the color is opaque here, the sRGB-space alpha is separate; use `on(bg, c, a)`
+    hover: ui.Color
+    hover_a: f32
+    grid_dot: ui.Color
+    grid_dot_a: f32
+    veil: ui.Color
+    veil_a: f32
+}
+
+// Every token of palette.rs at mix `t` (0 light, 1 dark), interpolated in sRGB like the Rust app.
+// Halfway, text would have the grey of the surface below it, so inks change quickly in the middle.
+fn palette(t: f32) -> Palette {
+    let i = ink_mix(t)
+    Palette {
+        dark: t
+        ink: tok(0x20332f, 0xedf3f1, i)
+        mut_text: tok(0x536863, 0xb0c2bc, i)
+        sub: tok(0x405853, 0xccdbd6, i)
+        edge: tok(0xdce4e1, 0x364640, t)
+        ctrl_edge: tok(0xd2ddd8, 0x455851, t)
+        soft: tok(0xeff4f2, 0x293935, t)
+        paper: tok(0xfcfdfc, 0x1c2826, t)
+        rail_bg: tok(0xf7faf9, 0x192421, t)
+        surface: tok(0xffffff, 0x273631, t)
+        inset: tok(0xe7edea, 0x15211e, t)
+        view_bg: tok(0xdbe5e1, 0x1a2825, t)
+        pressed: tok(0xffffff, 0x3b504a, t)
+        stage_bg: tok(0xe1eae7, 0x21302d, t)
+        stage_glow: tok(0xf9fbfa, 0x435952, t)
+        charge: tok(0x28705b, 0x8cdec4, i)
+        accent: tok(0xd74c2e, 0xff886c, t)
+        pale: tok(0xffede7, 0x492e27, t)
+        deep: tok(0xa9361e, 0xffac96, i)
+        active_edge: tok(0xf2c4b3, 0x925548, t)
+        primary: tok(0xbf3e24, 0xff9278, t)
+        primary_ink: tok(0xffffff, 0x2d1610, i)
+        danger: tok(0xb33120, 0xff9d91, i)
+        track: tok(0xdae4e0, 0x465b54, t)
+        tick: tok(0xacbdb6, 0x7c948c, t)
+        off: tok(0x9aada6, 0x526860, t)
+        thumb: tok(0xffffff, 0xf8fcfa, t)
+        thumb_on: tok(0xffffff, 0x3c211a, t)
+        warn_bg: tok(0xfff3dc, 0x433421, t)
+        warn: tok(0x804506, 0xffd799, i)
+        toast: tok(0x20332f, 0xe6efeb, t)
+        toast_ink: tok(0xffffff, 0x16221e, i)
+        key_face: tok(0xf5f7f5, 0x3c4d47, t)
+        key_skirt: tok(0xacb8b4, 0x25342f, t)
+        key_text: tok(0x273932, 0xeff6f2, i)
+        key_sel_bg: tok(0xbe4026, 0xcf4f33, t)
+        key_sel_skirt: tok(0x922d19, 0x94311c, t)
+        board_case: tok(0x3a4b47, 0x2e3f3b, t)
+        board_shadow: tok(0x253732, 0x152420, t)
+        hover: tok(0x20332f, 0xdcefe9, t)
+        hover_a: 0.055 + (0.08 - 0.055) * t
+        grid_dot: tok(0x68847d, 0xc0d9d2, t)
+        grid_dot_a: 0.24 + (0.18 - 0.24) * t
+        veil: tok(0x112b25, 0x060c0b, t)
+        veil_a: 0.32 + (0.65 - 0.32) * t
+    }
+}

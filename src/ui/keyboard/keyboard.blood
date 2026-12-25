@@ -1,0 +1,144 @@
+// Shared pieces of the keyboard pages: names, values, grids, sliders, and the page switch.
+namespace gearapp
+
+const NO_KEY_ENTRY: str = "[0,0,0,0]"
+
+fn kb_pick(key: str, value: u64) -> Msg { .Pick { key: key.clone(), value } }
+
+fn kb_send(move edit: KbEdit) -> Msg { .Kb { edit: move edit } }
+
+fn kb_cap(d: Device, slot: u64) -> Option<Cap> {
+    for row in d.rows { for c in row { if c.slot == slot { return .Some(c.clone()) } } }
+    .None
+}
+
+fn kb_name(d: Device, slot: u64) -> str {
+    if slot == 84 && txt(d, "proto") == "AulaF75" { return "Knob" }
+    if kb_cap(d, slot) is .Some(cap) { cap.legend.clone() } else { "#$slot" }
+}
+
+// `n` hundredths of a millimetre, with one digit on boards which only step by 0.1 mm.
+fn kb_mm(d: Device, n: u64) -> str {
+    if num(d, "travel_step_um10", 10) >= 10 {
+        let tenths = (n + 5) / 10
+        return "${tenths / 10}.${tenths % 10} mm"
+    }
+    "${n / 100}.${n / 10 % 10}${n % 10} mm"
+}
+
+fn kb_tab(s: State, d: Device) -> u64 {
+    let first: u64 = if flag(d, "has_hall_effect") { 2 } else if flag(d, "supports_keymap") { 1 } else { 0 }
+    pick(s, "kb.tab", first)
+}
+
+fn kb_help(topic: u64) -> Option<Msg> { .Some(help_msg(topic)) }
+
+fn keyboard_panel(s: State, d: Device, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let w = panel_width(mut v)
+    match active_tool(s, d) {
+        .Keymap => kb_mapping(s, d, w, p, mut v)
+        .Hall => kb_hall(s, d, w, p, mut v)
+        .Advanced => kb_advanced(s, d, w, p, mut v)
+        .KeyPerf => kb_system(s, d, w, p, mut v)
+        _ => kb_lighting(s, d, w, p, mut v)
+    }
+}
+
+// Keyboard inspector section: 16 pt padding, 10 pt rhythm, divider below.
+@inline
+fn kb_group(mut v: ui.View<Msg>, key: str, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        v.col("in", ui.Box { gap: 10.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v => body(mut v) }
+        hline(mut v, "line", p.edge)
+    }
+}
+
+fn kb_hint(mut v: ui.View<Msg>, key: str, text: str, size: f32, w: f32, p: Palette) {
+    para(mut v, key, text, size, F_REG, p.sub, w, line_h(size))
+}
+
+fn kb_title(mut v: ui.View<Msg>, text: str, p: Palette) { section_head(mut v, "head", text, .None, "", p) }
+
+// Title with "?" on the left and a pill on the right.
+fn kb_head_pill(mut v: ui.View<Msg>, title: str, help: Option<Msg>, right: str, p: Palette) {
+    v.row("head", ui.Box { h: px(24.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.row("l", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+            say(mut v, "t", title, 13.5, F_SEMI, p.ink)
+            if help is .Some(msg) { btn_help(mut v, "h", p, msg.clone()) }
+        }
+        if !right.is_empty() { pill(mut v, "r", right, p) }
+    }
+}
+
+// Options in equal columns. `sel` past the end: none is selected.
+fn option_grid(mut v: ui.View<Msg>, key: str, cols: u64, gap: f32, h: f32, w: f32, labels: [str], sel: u64, p: Palette, send: |u64| -> Msg) {
+    let each = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    v.col(key, ui.Box { gap }) { mut v =>
+        for r in 0..((labels.len() + cols - 1) / cols) {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for i in (r * cols)..std.num.min((r + 1) * cols, labels.len()) {
+                    option_h(mut v, "o$i", labels[i], i == sel, true, each, h, p, send(i))
+                }
+            }
+        }
+    }
+}
+
+// `s_chip`: small soft button, highlighted while active.
+fn soft_chip(mut v: ui.View<Msg>, key: str, label: str, active: bool, w: ui.Sizing, p: Palette, move msg: Msg) {
+    let t = lit(mut v, "$key-on", active)
+    let st = v.style(ui.Style {
+        radius: 7.5, border_w: 1.0, border: .Some(mix(p.edge, p.active_edge, t))
+        bg: .Some(mix(p.soft, p.pale, t)), hover_bg: .Some(mix(blend(p.soft, p.hover, p.hover_a), p.pale, t)), pressed_bg: .Some(mix(p.inset, p.pale, t)), transition: .Snap
+    })
+    v.row(key, ui.Box { style: st, w, h: px(29.0), align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        say(mut v, "l", label, 12.0, if active { F_SEMI } else { F_MED }, mix(p.sub, p.deep, t))
+    }
+    v.on_click(move msg)
+}
+
+// Chips which wrap at `w`.
+fn chip_flow(mut v: ui.View<Msg>, key: str, gap: f32, w: f32, labels: [str], sel: u64, p: Palette, send: |u64| -> Msg) {
+    let rows: Vec<u64> = [0]
+    let x: f32 = 0.0
+    for i in 0..labels.len() {
+        let need = std.f32.ceil(v.measure_text(labels[i], font(12.0, if i == sel { F_SEMI } else { F_MED }))) + 20.0
+        if x > 0.0 && x + need > w {
+            rows.push(i)
+            x = 0.0
+        }
+        x += need + gap
+    }
+    rows.push(labels.len())
+    v.col(key, ui.Box { gap }) { mut v =>
+        for r in 0..(rows.len() - 1) {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for i in rows[r]..rows[r + 1] { soft_chip(mut v, "c$i", labels[i], i == sel, .Hug, p, send(i)) }
+            }
+        }
+    }
+}
+
+struct KbSlide { which: KbParam, value: u64, lo: u64, hi: u64, step: u64 }
+
+// Label, −/value/+ and the slider below.
+fn kb_slider(mut v: ui.View<Msg>, key: str, s: State, title: str, value: str, g: KbSlide, w: f32, p: Palette) {
+    let span = std.num.max(g.hi, g.lo + 1) - g.lo
+    let at = std.f32.clamp(minus(g.value, g.lo).to_f32() / span.to_f32(), 0.0, 1.0)
+    let down = std.num.clamp(minus(g.value, g.step), g.lo, g.hi)
+    let up = std.num.clamp(g.value + g.step, g.lo, g.hi)
+    // Light has only a few levels: glide between them even during a drag.
+    let stepped = g.which == .Brightness || g.which == .Speed || g.which == .SideBrightness
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            say_fill(mut v, "t", title, 12.5, F_MED, p.ink)
+            stepper(mut v, "n", value, 52.0, p, kb_send(.Param { which: g.which, value: down, drag: false }), kb_send(.Param { which: g.which, value: up, drag: false }))
+        }
+        slider(mut v, "bar", w, at, !stepped && pick(s, "kb.drag") == g.which.index() + 1, p) { ratio, held =>
+            let raw = g.lo.to_f32() + std.f32.clamp(ratio, 0.0, 1.0) * span.to_f32()
+            let step = g.step.to_f32()
+            kb_send(.Param { which: g.which, value: std.num.clamp(std.f32.round(std.f32.round(raw / step) * step).to_u64(), g.lo, g.hi), drag: held })
+        }
+    }
+}

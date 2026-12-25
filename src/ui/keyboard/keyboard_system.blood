@@ -1,0 +1,146 @@
+namespace gearapp
+
+@derive(std.Json)
+struct KbOptions {
+    win_lock: bool
+    mac_mode: bool
+    wasd_swap: bool
+    anti_mistouch: bool
+    rt_stabilizer: u64
+}
+
+fn kb_option(d: Device, field: str, level: u64 = 0) -> Msg {
+    let opts = KbOptions {
+        win_lock: flag(d,"win_key_lock"), mac_mode: flag(d,"mac_mode")
+        wasd_swap: flag(d,"wasd_arrow_swap"), anti_mistouch: flag(d,"anti_mistouch")
+        rt_stabilizer: num(d,"rt_stabilizer")
+    }
+    match field {
+        "mac_mode" => {
+            opts.mac_mode = !opts.mac_mode
+            if opts.mac_mode && txt(d,"proto").starts_with("Mchose") { opts.win_lock = false }
+        }
+        "win_key_lock" => opts.win_lock = !opts.win_lock
+        "wasd_arrow_swap" => opts.wasd_swap = !opts.wasd_swap
+        "anti_mistouch" => opts.anti_mistouch = !opts.anti_mistouch
+        _ => opts.rt_stabilizer = level
+    }
+    write(d,"KbSetOptions",std.json.encode(opts))
+}
+
+fn time_label(secs: u64) -> str { if secs % 60 == 0 { "${secs / 60}m" } else { "${secs}s" } }
+
+// One row of sleep times. `keys`: the timers which a choice sets.
+fn kb_sleep(s: State, d: Device, key: str, title: str, keys: Vec<str>, times: Vec<u64>, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let now = num(d, "sleep.${keys[0]}")
+    let labels: Vec<str> = []
+    let sel = times.len()
+    for i in 0..times.len() {
+        labels.push(if times[i] == 0 { tr(s, "Tắt", "Off") } else { time_label(times[i]) })
+        if times[i] == now { sel = i }
+    }
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        if !title.is_empty() {
+            v.row("t", ui.Box { align: .Center }) { mut v =>
+                say_fill(mut v, "l", title, 12.0, F_MED, p.sub)
+                if sel == times.len() { say(mut v, "r", time_label(now), 12.0, F_SEMI, p.sub) }
+            }
+        }
+        segments_fill(mut v, "o", w, labels, sel, p) { i =>
+            let sleep = Map.new<str, u64>()
+            for name in ["bt_idle_secs", "rf24_idle_secs", "bt_deep_secs", "rf24_deep_secs"] {
+                sleep.insert(name.clone(), if keys.contains(name) { times[i] } else { num(d, "sleep.$name") })
+            }
+            write(d, "KbSetSleepTime", "{\"sleep\":${std.json.encode(sleep)}}")
+        }
+    }
+}
+
+// Performance: polling, debounce, system options, sleep and maintenance.
+fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let proto = txt(d, "proto")
+    let aula = proto.starts_with("Aula")
+    let mchose = proto.starts_with("Mchose")
+    let hall = flag(d, "has_hall_effect")
+    let rate = "${group_digits(num(d, "polling_rate_hz"))} Hz"
+    if d.rates.len() > 1 {
+        kb_group(mut v, "rate", p) { mut v =>
+            section_head(mut v, "head", tr(s, "Tần số quét", "Polling rate"), kb_help(HELP_HZ), rate, p)
+            polling_segments(d, w, p, mut v)
+        }
+    } else if aula || proto == "MchoseRid9" || proto == "Zuoya" {
+        kb_group(mut v, "rate", p) { mut v =>
+            kb_head_pill(mut v, tr(s, "Tần số quét", "Polling rate"), kb_help(HELP_HZ), rate, p)
+            kb_hint(mut v, "t", tr(s, "Cố định 1,000 Hz (firmware)", "Fixed 1,000 Hz (firmware)"), 12.0, w, p)
+        }
+    }
+    if d.n.contains("aula_debounce_level") {
+        let level = std.num.min(num(d, "aula_debounce_level"), 4)
+        kb_group(mut v, "debounce", p) { mut v =>
+            kb_head_pill(mut v, tr(s, "Chống dội phím", "Key debounce"), .None, "${tr(s, "Mức", "Lv")} $level · ~${level + 1} ms", p)
+            segments_fill(mut v, "o", w, ["1ms", "2ms", "3ms", "4ms", "5ms"], level, p) { i => write(d, "KbSetAulaDebounce", "{\"level\":$i}") }
+            kb_hint(mut v, "t", tr(s, "Mức thấp phản hồi nhanh hơn; tăng mức nếu gặp lỗi nhấp đúp (~1–5 ms).", "Lower levels feel snappier; raise if you notice chatter (~1–5 ms)."), 11.5, w, p)
+        }
+    }
+    kb_group(mut v, "options", p) { mut v =>
+        kb_title(mut v, tr(s, "Tùy chọn hệ thống", "System options"), p)
+        toggle_row(mut v, "win", tr(s, "Khóa phím Windows", "Win key lock"), "", .None, flag(d, "win_key_lock"), w, p, kb_option(d, "win_key_lock"))
+        if proto != "Zuoya" { toggle_row(mut v, "mac", tr(s, "Chế độ macOS", "macOS mode"), "", .None, flag(d, "mac_mode"), w, p, kb_option(d, "mac_mode")) }
+        if d.n.contains("mchose_low_latency") {
+            let on = flag(d, "mchose_low_latency")
+            toggle_row(mut v, "latency", tr(s, "Chế độ độ trễ thấp", "Low-latency mode"), "", .None, on, w, p, write(d, "KbSetLowLatency", "{\"enabled\":${!on}}"))
+        }
+        if hall {
+            toggle_row(mut v, "wasd", tr(s, "Đảo WASD ↔ Mũi tên", "Swap WASD ↔ Arrows"), "", .None, flag(d, "wasd_arrow_swap"), w, p, kb_option(d, "wasd_arrow_swap"))
+            toggle_row(mut v, "anti", tr(s, "Chống chạm nhầm", "Anti-mistouch"), "", .None, flag(d, "anti_mistouch"), w, p, kb_option(d, "anti_mistouch"))
+        }
+        if flag(d, "supports_rt_stabilizer") {
+            let now = num(d, "rt_stabilizer")
+            v.col("stable", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.row("t", ui.Box { align: .Center }) { mut v =>
+                    say_fill(mut v, "l", tr(s, "Ổn định Rapid Trigger", "RT Stabilizer"), 12.5, F_MED, p.ink)
+                    pill(mut v, "r", "$now", p)
+                }
+                segments_fill(mut v, "o", w, ["0", "25", "50", "75", "100", "125"], if now % 25 == 0 { now / 25 } else { 6 }, p) { i => kb_option(d, "rt_stabilizer", i * 25) }
+            }
+        }
+    }
+    if d.n.contains("aula_knob_mode") {
+        let bar = num(d, "aula_side_bar_mode", 1)
+        kb_group(mut v, "knob", p) { mut v =>
+            kb_title(mut v, tr(s, "Chế độ núm xoay", "Rotary knob mode"), p)
+            seg_track(mut v, "o", w, [tr(s, "Âm lượng / Tắt tiếng", "Media (Vol/Mute)"), tr(s, "Độ sáng / Hiệu ứng", "Lighting (Bright/Effect)")], num(d, "aula_knob_mode"), p) { i =>
+                write(d, "KbSetAulaExtras", "{\"knob_mode\":$i,\"side_bar_mode\":$bar}")
+            }
+        }
+    }
+    if flag(d, "supports_sleep_time") {
+        let title = tr(s, "Thời gian ngủ không dây", "Wireless sleep")
+        kb_group(mut v, "sleep", p) { mut v =>
+            if aula || mchose {
+                let times: Vec<u64> = if proto == "AulaS75Pro" { [0, 60, 300, 1800] } else if mchose { [0, 60, 180, 300, 600, 1200, 1800] } else { [0, 60, 180, 300, 600, 1200] }
+                let now = num(d, "sleep.rf24_idle_secs")
+                section_head(mut v, "head", title, .None, if times.contains(now) { "" } else { time_label(now) }, p)
+                kb_sleep(s, d, "both", "", ["rf24_idle_secs", "bt_idle_secs"], times, w, p, mut v)
+            } else {
+                kb_title(mut v, title, p)
+                kb_sleep(s, d, "rfi", tr(s, "2.4 GHz · Tắt đèn chờ", "2.4 GHz · Idle"), ["rf24_idle_secs"], [120, 300, 600, 0], w, p, mut v)
+                kb_sleep(s, d, "rfd", tr(s, "2.4 GHz · Ngủ sâu", "2.4 GHz · Deep sleep"), ["rf24_deep_secs"], [900, 1800, 3600, 0], w, p, mut v)
+                kb_sleep(s, d, "bti", tr(s, "Bluetooth · Tắt đèn chờ", "Bluetooth · Idle"), ["bt_idle_secs"], [120, 300, 600, 0], w, p, mut v)
+                kb_sleep(s, d, "btd", tr(s, "Bluetooth · Ngủ sâu", "Bluetooth · Deep sleep"), ["bt_deep_secs"], [900, 1800, 3600, 0], w, p, mut v)
+            }
+        }
+    }
+    kb_group(mut v, "care", p) { mut v =>
+        kb_title(mut v, tr(s, "Bảo trì", "Maintenance"), p)
+        if hall {
+            btn(mut v, "calibrate", tr(s, "Hiệu chuẩn cảm biến", "Calibrate sensors"), p, .Fill, 32.0, .Ask { ask: Ask {
+                title: tr(s, "Hiệu chuẩn cảm biến từ?", "Calibrate magnetic sensors?"), ok: tr(s, "Bắt đầu", "Start")
+                body: tr(s, "Nhấn hết hành trình từng phím một lần trong quá trình hiệu chuẩn để cảm biến đọc chính xác nhất.", "Press every key fully once during calibration for accurate travel readings.")
+                commands: [command(d.id, "KbCalibrateStart", "{}")]
+            } })
+        }
+        reset_button(s, d, if hall { tr(s, "Toàn bộ thiết lập phím từ, gán phím, DKS/Mod-Tap và đèn RGB sẽ trở về mặc định.", "All actuation, keymap, advanced keys, and RGB settings will be reset to factory defaults.") }
+            else { tr(s, "Toàn bộ thiết lập đèn RGB, gán phím và tùy chọn bàn phím sẽ trở về mặc định.", "All lighting, keymap, and keyboard settings will be reset to factory defaults.") }, p, mut v)
+    }
+}

@@ -1,0 +1,105 @@
+namespace gearapp
+
+fn kb_usb_match(vid:u64,pid:u64,page:u64,usage:u64)->bool {
+    if vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) { return page >= 0xff00 }
+    if vid == 0x320f && (pid is 0x5055 | 0x5088) { return page == 0xff60 && usage == 0x61 }
+    if vid == 0xc45 && pid == 0x800a { return page == 0xff13 && usage == 1 }
+    if (vid is 0x3151 | 0x38ee | 0x39ab) && page == 0xffff && usage == 2 { return true }
+    sino_cable(vid, pid, page) || sino_dongle(vid, pid, page) || s75_receiver(vid, pid, page, usage)
+}
+
+/// The order interfaces are tried in: cables first, then the interface a receiver most likely answers on.
+fn kb_rank(vid: u64, pid: u64, page: u64, usage: u64) -> u64 {
+    if ry_dongle(vid, pid) || s75_receiver(vid, pid, page, usage) { return 41 }
+    if !sino_dongle(vid, pid, page) { return if sino_cable(vid, pid, page) && usage != 1 { 41 } else { 40 } }
+    if page != 0xff02 { 44 } else if usage == 2 { 42 } else { 43 }
+}
+
+/// Whether a product name may belong to a supported keyboard, for IDs other products use as well.
+fn kb_product(vid: u64, page: u64, product: str) -> bool {
+    if vid == 0x5ac && page != 0xff60 { return sino_not_apple(product) }
+    if vid is 0x5ac | 0xc45 { return s75_product(product, vid == 0x5ac) }
+    true
+}
+
+fn kb_template(mut d:Device,demos:Snapshot,proto:str,name:str)->bool {
+    let vid = num(d,"vendor_id")
+    let pid = num(d,"product_id")
+    for src in demos.devices {
+        if txt(src,"proto") != proto { continue }
+        if proto == "RoyalKludge" && flag(src,"supports_rgb_color") == (pid == 0x57) { continue }
+        d.rows = src.rows.clone()
+        d.rates = src.rates.clone()
+        for k in src.n.keys_view() {
+            if k.starts_with("supports_") || k.starts_with("max_") || k.starts_with("min_") ||
+                k.starts_with("travel_") || (k is "has_hall_effect" | "per_key_rgb_mode" | "static_rgb_mode" | "per_key_magnetism_supported") {
+                d.n.insert(k.clone(),num(src,k))
+            }
+        }
+        d.t.insert("proto",proto.clone())
+        d.t.insert("protocol",proto.clone())
+        d.t.insert("layout",txt(src,"layout"))
+        d.name = name.clone()
+        d.info = "$proto  ·  USB $vid/$pid"
+        d.kind = "keyboard"
+        d.online = true
+        d.connection = if vid == 0x320f && pid == 0x5088 { "2.4 GHz" } else { "USB" }
+        d.status = "Connected"
+        return true
+    }
+    false
+}
+
+/// `known`: this receiver was seen with a keyboard before.
+fn kb_usb_probe(h:u64,mut d:Device,demos:Snapshot,known:bool=false)->bool needs { Usb, std.sys.Clock } {
+    let vid = num(d,"vendor_id")
+    let pid = num(d,"product_id")
+    if !kb_usb_match(vid,pid,num(d,"usage_page"),num(d,"usage")) { return false }
+    if vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) {
+        let model = match pid { 0x57 => "RK84", 0xf3 => "RK84 Pro RGB", 0x10d => "RK84 RGB Wired", 0xf4 => "RK84 RGB ISO", _ => "RK84 RGB" }
+        if !kb_template(mut d,demos,"RoyalKludge","Royal Kludge $model") { return false }
+        d.status = "Write only"
+        d.n.insert("rk_sleep_code",5)
+        d.n.insert("rgb.speed",3)
+        d.n.insert("rgb.brightness",5)
+        d.n.insert("rgb.mode",17)
+        for i in 0..3u64 { d.n.insert("rgb.color.$i",255) }
+        d.rates = []
+        return true
+    }
+    if vid == 0x320f { return via_probe(h,mut d,demos) }
+    if vid is 0x3151 | 0x38ee | 0x39ab { return provide { KbPort.Hid } { ry_probe(h,mut d,demos) } }
+    if vid == 0xc45 || num(d,"usage_page") == 0xff60 { return provide { KbPort.Hid } { s75_probe(h,mut d,demos) } }
+    provide { KbPort.Hid } { sino_probe(h,mut d,demos,known) }
+}
+
+/// Drivers with their own poll, refresh and re-reading after a profile switch.
+fn kb_reads(d: Device) -> bool { (txt(d,"proto") is "Yc3121" | "Ry5088") || kb_sino(d) }
+
+/// An AULA or MCHOSE keyboard.
+fn kb_sino(d: Device) -> bool { txt(d,"proto").starts_with("Aula") || txt(d,"proto").starts_with("Mchose") }
+
+fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Clock } {
+    let poll = op is "PollStatus" | "SyncDeviceOnOpen"
+    if d.kind != "keyboard" || !(d.online || (poll && kb_reads(d))) { return false }
+    // The drivers send the values of the device as it is after the command.
+    let next = d.clone()
+    if !poll && !apply_command(mut next,op,args) { return false }
+    let slot = try { std.json.Cursor.new(args).field("matrix_index")?.as_u64()? } catch { std.json.Bad { .. } => 255u64 }
+    match txt(d,"proto") {
+        "RoyalKludge" => rk_send(h,next,op)
+        "Yc3121" | "Ry5088" => provide { KbPort.Hid } { ry_send(h,mut d,mut next,op,slot,args) }
+        "Zuoya" => via_send(h,next,op,slot)
+        "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot) }
+        _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot) }
+    }
+}
+
+fn kb_byte(d:Device,k:str)->u8 { std.num.min(255u64,num(d,k)).to_u8() }
+fn kb_wait(ms:i64) needs {std.sys.Clock} { std.time.sleep(std.time.millis(ms)) }
+
+fn kb_binding(d:Device,slot:u64,layer:bool)->Vec<u8> {
+    let key = if layer { "fn_keymap.$slot" } else { "keymap.$slot" }
+    let entry: Vec<u8> = try { std.json.decode<Vec<u8>>(txt(d,key))? } catch { std.json.Bad { .. } => [] }
+    if entry.len() == 4 { move entry } else { [] }
+}
