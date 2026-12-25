@@ -97,6 +97,8 @@ struct State {
     selected: str = ""
     picks: Map<str,u64> = Map.new<str,u64>()
     demo: bool = false
+    /// Demo chosen in the settings: connected devices do not end it.
+    demo_kept: bool = false
     settings: bool = false
     message: str = ""
     message_error: bool = false
@@ -134,6 +136,8 @@ enum Msg {
     Settings
     Scan
     Demo
+    /// The switch in the settings.
+    KeepDemo { on: bool }
     Quit
     /// Sends the waiting edits of every device, or forgets them.
     Apply

@@ -35,6 +35,8 @@ struct Core {
     relaunch: bool = false
     temp_dir: str = ""
     outbox: Vec<Request> = []
+    /// Edits of the real devices that wait while the demo is on.
+    parked: Vec<Draft> = []
     jobs: Vec<UpdateJob> = []
     notices: Vec<Notice> = []
 }
@@ -109,11 +111,13 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
     if s.restart {
         s.restart = false
         changed = true
-        s.drafts = []
         if s.demo {
+            core.parked = std.mem.take(mut s.drafts)
             enter_demo(mut core, mut s)
         } else {
-            s.snapshot = core.real.clone()
+            s.drafts = std.mem.take(mut core.parked)
+            s.drafts.retain { d => has_device(core.real.devices, d.request.id) }
+            core.reshow(mut s, now)
             select_first(core, mut s)
         }
     }
@@ -163,7 +167,8 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
     // The edits belong to the old profile, and could not be sent.
     if request.op == "SetProfile" && draft_count(s.drafts, request.id) > 0 { return }
     if request.op == "KbFactoryReset" { core.drop_edits(mut s, request.id, now) }
-    if s.demo {
+    // What was asked of a real device just before the demo still goes to it.
+    if s.demo && !has_device(core.real.devices, request.id) {
         if request.op == "KbFactoryReset" {
             reset_demo_device(mut core.demo, request.id)
             core.reshow(mut s, now)
@@ -236,7 +241,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     if !snapshot.notice.is_empty() && snapshot.notice != core.real.notice && !s.demo { announce(mut s, snapshot.notice, true) }
     core.real = snapshot.clone()
     if core.setup.force_demo { return }
-    if !snapshot.devices.is_empty() { s.demo = false }
+    if !snapshot.devices.is_empty() && !s.demo_kept { s.demo = false }
     if s.demo { return }
     s.snapshot = move snapshot
     s.drafts.retain { d => has_device(s.snapshot.devices, d.request.id) }
@@ -275,7 +280,7 @@ fn Core.install_update(mut core: Core, mut s: State) {
 }
 
 fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
-    if core.installed && s.drafts.is_empty() { core.relaunch = true }
+    if core.installed && s.drafts.is_empty() && core.parked.is_empty() { core.relaunch = true }
     if !s.prefs.auto_check_updates || core.setup.force_demo { return }
     // Nobody wants a restart in the middle of the first steps.
     if s.welcome > 0 && !s.hidden { return }

@@ -204,6 +204,11 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
         background_row(s, p, mut v)
         battery_row(s, p, mut v)
     }
+    pref_group(mut v, "demo", tr(s, "Dùng thử", "Try out"), false, p) { mut v =>
+        pref_row(mut v, "mode", PrefRow { label: tr(s, "Chế độ Demo", "Demo mode"), hint: tr(s, "Hiện thiết bị mẫu thay cho thiết bị thật. Thay đổi trong Demo không gửi tới thiết bị của bạn.", "Shows sample devices instead of yours. Changes made in the demo are not sent to your devices.") }, p) { mut v =>
+            toggle(mut v, "switch", s.demo, p, .KeepDemo { on: !s.demo })
+        }
+    }
 }
 
 fn settings_alerts(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {

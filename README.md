@@ -113,6 +113,10 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 Nếu thiết bị của bạn chưa có trong danh sách hoặc không được nhận, hãy mở [issue trên GitHub](https://github.com/Dino-VN/GearApp/issues) kèm tên in trên thiết bị, kiểu kết nối, hệ điều hành và ảnh chụp màn hình.
 
+## Xem thử không cần thiết bị
+
+Vào Cài đặt > Chung và bật **Chế độ Demo**. GearApp hiện các thiết bị mẫu, kể cả khi máy đang cắm chuột hoặc bàn phím thật. Thay đổi trong Demo không gửi tới thiết bị của bạn.
+
 ## Dành cho người phát triển
 
 GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.22 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.

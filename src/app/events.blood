@@ -43,6 +43,14 @@ fn open_device(mut s: State, id: str) {
     if !s.demo { enqueue(mut s, id, "SyncDeviceOnOpen", "{}") }
 }
 
+fn set_demo(mut s: State, on: bool) {
+    stop_live(mut s)
+    s.demo = on
+    s.demo_kept = false
+    show_toast(mut s, if on { tr(s, "Đã kết nối các thiết bị Demo", "Demo devices connected") } else { tr(s, "Đã thoát chế độ Demo", "Left Demo mode") })
+    s.restart = true
+}
+
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Kb { edit } => kb_apply(mut s, move edit)
@@ -111,11 +119,10 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if !s.prefs.tour_seen { set_pref(mut s, .TourSeen, true) }
         }
-        .Demo => {
-            stop_live(mut s)
-            s.demo = !s.demo
-            show_toast(mut s, if s.demo { tr(s, "Đã kết nối các thiết bị Demo", "Demo devices connected") } else { tr(s, "Đã thoát chế độ Demo", "Left Demo mode") })
-            s.restart = true
+        .Demo => set_demo(mut s, !s.demo)
+        .KeepDemo { on } => {
+            if on != s.demo { set_demo(mut s, on) }
+            s.demo_kept = on
         }
         .Scan => {
             s.scan_at = AT_NEXT_TURN

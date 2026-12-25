@@ -124,6 +124,32 @@ test "demo edits stay local and a real device ends the demo" {
     assert s.snapshot.devices.is_empty() && s.selected.is_empty()
 }
 
+test "the demo of the settings stays beside real devices and keeps their edits" {
+    let core = Core {}
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 0)
+    turned(mut core, mut s, "SetButtonBinding", BACK_MUTE)
+    s.live_device = "m"
+    update(mut s, .KeepDemo { on: true }, mut cmds)
+    let _ = core.turn(mut s, 9001 * MS)
+    let _ = core.turn(mut s, 9900 * MS)
+    assert s.demo && s.selected == "demo-f1-ultimate" && s.drafts.is_empty()
+    // The stream of the real device is still switched off.
+    assert core.outbox.len() == 1 && core.outbox[0].op == "KbSetMagnetismReport"
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m"), mouse("n")] } }, 10000 * MS)
+    assert s.demo && s.selected == "demo-f1-ultimate"
+    turned(mut core, mut s, "SetButtonBinding", BACK_TWICE)
+    s.queue.push(command(s.selected, "SetStageDpi", r#"{"stage_index":0,"dpi":450}"#))
+    let _ = core.turn(mut s, 11000 * MS)
+    let _ = core.turn(mut s, 12000 * MS)
+    assert core.outbox.len() == 1 && num(s.snapshot.devices[0], "dpi_0") == 450
+    update(mut s, .KeepDemo { on: false }, mut cmds)
+    let _ = core.turn(mut s, 13000 * MS)
+    assert !s.demo && !s.demo_kept && s.snapshot.devices.len() == 2 && s.selected == "m"
+    assert s.drafts.len() == 1 && s.drafts[0].request.id == "m" && back_of(s) == "Mute"
+}
+
 test "alerts fire once per change" {
     let core = Core {}
     let s = State {}
