@@ -498,6 +498,8 @@ int32_t gearapp_tray_notify(const uint8_t *title, uint64_t title_len, const uint
     if (!g_tray.shown) return 0;
     NOTIFYICONDATAW n = icon_data();
     n.uFlags |= NIF_INFO;
+    // Takes away the last one, which Windows would otherwise show to the end before this one.
+    Shell_NotifyIconW(NIM_MODIFY, &n);
     n.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME;
     n.hBalloonIcon = g_tray.icon;
     widen(title, title_len, n.szInfoTitle, ARRAYSIZE(n.szInfoTitle));

@@ -28,6 +28,8 @@ shareable extern service Usb {
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "hid_read_timeout"
     fn feature(h: u64, b: [u8]) -> i32 = "hid_send_feature_report"
     fn get_feature(h: u64, mut b: [u8]) -> i32 = "hid_get_feature_report"
+    // macOS only: 0 lets one device be open twice.
+    fn exclusive(on: i32) = "hid_darwin_set_open_exclusive"
 }
 
 fn usb_path(path: u64) -> str needs { std.Unsafe } {
@@ -293,6 +295,17 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     }
     result.devices = mouse_merge_links(move devices)
     move result
+}
+
+/// Opens the interface a mouse was found on. 0 when it is gone.
+fn usb_open_mouse(d: Device) -> u64 needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
+    if head == 0 { return 0 }
+    defer Usb.free(head)
+    for target in usb_targets(head) {
+        if target.path == txt(d, "usb_path") && target.role.kind == txt(d, "usb_kind") && target.info.usage.to_u64() == num(d, "usage") { return usb_open(target.info) }
+    }
+    0
 }
 
 // Re-enumerate to avoid keeping stale pointers or handles across hotplug.

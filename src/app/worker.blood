@@ -8,6 +8,7 @@ const STATUS_POLL: u64 = 6000 * MS
 const OFFLINE_POLL: u64 = 2000 * MS
 const OFFLINE_POLL_MAX: u64 = 15000 * MS
 const SETTLE_MS: i64 = 120
+const LISTEN_POLL: u64 = 200 * MS
 
 enum HidEvent {
     Scanning
@@ -82,16 +83,56 @@ fn LiveTravel.read(mut live: LiveTravel, mut devices: Vec<Device>, events: std.s
     true
 }
 
+/// An ATK mouse that is kept open, to hear at once when its own buttons change something.
+/// Listening sends it nothing.
+struct Ear { id: str, path: str, kind: str, h: u64 }
+
+/// Whether the mouse reported something since the last call. `h` becomes 0 when it is gone.
+fn Ear.heard(mut ear: Ear) -> bool needs { Usb } {
+    let news = false
+    for _turn in 0..128u64 {
+        let b = Vec.filled<u8>(65, 0)
+        let count = Usb.read(ear.h, mut b, 0)
+        if count == 0 { break }
+        if count < 0 { Usb.close(ear.h); ear.h = 0; break }
+        if mouse_usb_event(ear.kind, b[..count.to_u64()]) { news = true }
+    }
+    news
+}
+
+/// Opens the mice that are new and closes those that are gone.
+fn tune(move ears: Vec<Ear>, devices: Vec<Device>) -> Vec<Ear> needs { Usb, std.Unsafe } {
+    let out: Vec<Ear> = []
+    for ear in move ears {
+        let stays = false
+        for d in devices { if d.id == ear.id && txt(d, "usb_path") == ear.path { stays = true } }
+        if stays && ear.h != 0 { out.push(move ear) } else if ear.h != 0 { Usb.close(ear.h) }
+    }
+    for d in devices {
+        let kind = txt(d, "usb_kind")
+        if d.kind != "mouse" || !(kind is "COMPX" | "BitMouse") { continue }
+        let open = false
+        for ear in out { if ear.id == d.id { open = true } }
+        if open { continue }
+        let h = usb_open_mouse(d)
+        if h != 0 { out.push(Ear { id: d.id.clone(), path: txt(d, "usb_path"), kind, h }) }
+    }
+    move out
+}
+
 /// Found and awake, but its settings are still to be read.
 fn wants_load(d: Device) -> bool { flag(d, "unread") && d.online }
 
 fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEvent>) needs { Usb, std.Unsafe, std.sys.Clock } {
+    if std.os.target() is .MacOs { Usb.exclusive(0) }
     let templates = demo_devices()
     let _ = events.send(.Scanning)
     let seen = usb_topology()
     let snapshot = scan_devices(templates, [])
     let live = LiveTravel {}
     let _ = events.send(.Devices { snapshot: snapshot.clone() })
+    let ears = tune([], snapshot.devices)
+    let next_listen = std.sys.Clock.now() + LISTEN_POLL
     let next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
     let next_status = std.sys.Clock.now() + STATUS_POLL
     let offline_wait = OFFLINE_POLL
@@ -101,7 +142,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
         let now = std.sys.Clock.now()
         let loading = false
         for d in snapshot.devices { if wants_load(d) { loading = true } }
-        let deadline = if loading || live.h != 0 { now } else if snapshot.devices.is_empty() { next_topology } else { std.num.min(next_topology, next_status) }
+        let deadline = if loading || live.h != 0 { now } else if snapshot.devices.is_empty() { next_topology } else if ears.is_empty() { std.num.min(next_topology, next_status) } else { std.num.min(next_listen, std.num.min(next_topology, next_status)) }
         match requests.recv_timeout(if deadline > now { deadline - now } else { 0 }) {
             .Ok(request) => raw.push(request.clone())
             .Err(.Closed) => closed = true
@@ -155,7 +196,22 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
         }
         if closed {
             live.stop(mut snapshot.devices)
+            for ear in ears { if ear.h != 0 { Usb.close(ear.h) } }
             return
+        }
+
+        // Nothing may come between the live positions of a key.
+        if live.h == 0 && std.sys.Clock.now() >= next_listen {
+            for e in 0..ears.len() {
+                if ears[e].h == 0 || !ears[e].heard() { continue }
+                for i in 0..snapshot.devices.len() {
+                    if snapshot.devices[i].id != ears[e].id { continue }
+                    let before = snapshot.devices[i].clone()
+                    if !device_send(mut snapshot.devices[i], "PollStatus", "{}") { rescan = true }
+                    if before != snapshot.devices[i] { changed = true }
+                }
+            }
+            next_listen = std.sys.Clock.now() + LISTEN_POLL
         }
 
         if std.sys.Clock.now() >= next_topology {
@@ -178,6 +234,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                 if !snapshot.devices[i].online { all_online = false }
                 if before != snapshot.devices[i] { changed = true }
             }
+            ears = tune(move ears, snapshot.devices)
             next_status = std.sys.Clock.now() + if all_online { STATUS_POLL } else { offline_wait }
             offline_wait = if all_online { OFFLINE_POLL } else { std.num.min(offline_wait * 2, OFFLINE_POLL_MAX) }
         }
@@ -186,6 +243,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             seen = usb_topology()
             if everything { snapshot.devices = [] }
             snapshot = scan_devices(templates, snapshot.devices)
+            ears = tune(move ears, snapshot.devices)
             next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
             next_status = std.sys.Clock.now() + STATUS_POLL
         }

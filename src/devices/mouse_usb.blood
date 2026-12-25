@@ -137,6 +137,21 @@ fn mouse_usb_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
     ok
 }
 
+/// Whether a report the mouse sent by itself says that its buttons changed the DPI, rate or profile, or
+/// that its battery or sleep changed. Replies to requests are not.
+fn mouse_usb_event(kind: str, b: [u8]) -> bool {
+    if kind == "COMPX" {
+        let start = if b.len() > 16 && b[0] == 8 { 1u64 } else { 0u64 }
+        if b.len() < 16 || (b.len() > 16 && start == 0) || (b.len() == 16 && b[0] == 0x0d) { return false }
+        return b[start] == 10 && (b[start + 5] & 0x47) != 0
+    }
+    if kind != "BitMouse" || b.len() < 8 { return false }
+    // Some platforms strip the report ID; some firmware puts its checksum before the marker.
+    let start = if b[0] != 8 { 0u64 } else if b[1] != 0x73 && b[2] == 0x73 { 2u64 } else { 1u64 }
+    if b[start] == 0x73 { return b[start + 1] is 1 | 2 | 4 | 5 }
+    b[start] == 0x72 && b[start + 4] == 2
+}
+
 @derive(std.Json)
 struct MouseArgs {
     hz: u64 = 0
