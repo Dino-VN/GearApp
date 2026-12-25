@@ -219,13 +219,13 @@ fn apply_per_key_rgb(mut d: Device, a: std.json.Value) -> bool {
     let own_mode = match proto {
         "RoyalKludge" => 14
         "AulaF68" | "MchoseRid9" => 19
-        "AulaS75Pro" => 128
+        "AulaS75Pro" | "Ek308" => 128
         _ => if proto.starts_with("Aula") || proto.starts_with("Mchose") { 21 } else { 14u64 }
     }
     put(mut d, "rgb.mode", own_mode)
     if num(d, "rgb.brightness") == 0 {
         let most = num(d, "max_brightness", 4)
-        let bidir = proto.starts_with("Aula") || proto.starts_with("Mchose")
+        let bidir = proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Ek308"
         put(mut d, "rgb.brightness", if bidir { most } else { std.num.clamp(most, 1, 4) })
     }
     true

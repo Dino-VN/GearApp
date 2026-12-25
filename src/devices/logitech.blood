@@ -22,6 +22,10 @@ fn logi_receiver(pid: u64) -> bool {
 
 fn logi_wired(pid: u64) -> bool { pid >= 0xc000 && !logi_model(pid).is_empty() }
 
+/// Mice without any settings. They are only listed: their one interface is the mouse of the system.
+/// Logitech gives 0xC077 to several simple mice (M110 Silent, some B100 and M100).
+fn logi_plain(pid: u64) -> str { if pid is 0xc077 | 0xc064 { "Logitech M110" } else { "" } }
+
 fn logi_known(pid: u64) -> bool { logi_wired(pid) || logi_receiver(pid) }
 
 // Wired PID for a name reported by the mouse itself, 0 when it is not a G502.

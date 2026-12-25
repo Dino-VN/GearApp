@@ -1,0 +1,153 @@
+/// The EDRA EK308 RGB, wired: the key slots and most packets of the AULA S75 Pro, but every table is
+/// longer, lighting is one table and the keyboard answers a challenge. From its official driver V1.01.
+/// Nothing can be read back, so the app starts from the factory values.
+namespace gearapp
+
+fn ek_match(vid: u64, pid: u64, page: u64) -> bool { vid == 0xc45 && pid == 0x8006 && page >= 0xff00 }
+
+/// The answer to a command, `[]` when the keyboard refuses it five times.
+fn ek_ask(h: u64, op: u8, count: u8, wait: i64 = 15) -> Vec<u8> needs { KbPort } {
+    let packet: Vec<u8> = [4, op, 0, 0, 0, 0, 0, 0, count]
+    for _ in 0..5u64 {
+        KbPort.wait(15)
+        if !s75_feature(h, packet) { continue }
+        KbPort.wait(wait)
+        let r = s75_answer(h)
+        if r.len() == 64 && r[3] == 1 { return r }
+    }
+    []
+}
+
+/// The four bytes after the end of a transfer; `0x100000000` when nothing came.
+fn ek_end(h: u64) -> u64 needs { KbPort } {
+    KbPort.wait(15)
+    if !s75_feature(h, [4, 2]) { return 0x100000000 }
+    KbPort.wait(15)
+    let r = s75_answer(h)
+    if r.len() != 64 || r[0] != 4 || r[1] != 2 { return 0x100000000 }
+    r[4].to_u64() + r[5].to_u64() * 0x100 + r[6].to_u64() * 0x10000 + r[7].to_u64() * 0x1000000
+}
+
+fn ek_challenge() -> Vec<u8> { [((i * 37 + 11) % 256).to_u8() for i in 0..64u64] }
+
+/// What this family makes of the challenge.
+fn ek_reply(c: [u8]) -> u64 {
+    let high = (c[12].to_u64() + c[3].to_u64()) % 256
+    let mid = c[63].to_u64() * 8 % 256
+    let low = (c[6].to_u64() + 256 - c[13].to_u64()) % 256
+    (high * 0x1000000 + mid * 0x10000 + low * 0x100 + (c[36].to_u64() & 0xa5)) ^ 0x54711688
+}
+
+/// Other keyboards with this chip and ID must never be written to.
+fn ek_genuine(h: u64) -> bool needs { KbPort } {
+    if ek_ask(h, 0xab, 0).is_empty() { return false }
+    let c = ek_challenge()
+    KbPort.wait(15)
+    s75_feature(h, c) && ek_end(h) == ek_reply(c)
+}
+
+fn ek_write(h: u64, op: u8, data: [u8]) -> bool needs { KbPort } {
+    let count = data.len() / 64
+    // The flash is cleared first, 512 bytes at a time.
+    let clear = (data.len() + 511) / 512 * 35
+    if !ek_genuine(h) || ek_ask(h, op, count.to_u8(), clear.to_i64()).is_empty() { return false }
+    let sum = 0u64
+    for x in data { sum += x.to_u64() }
+    for i in 0..count {
+        KbPort.wait(15)
+        let sent = false
+        for _ in 0..5u64 { if !sent { sent = s75_feature(h, data[(i * 64)..(i * 64 + 64)]); if !sent { KbPort.wait(15) } } }
+        if !sent { return false }
+    }
+    if ek_end(h) != sum { return false }
+    KbPort.wait(15)
+    s75_feature(h, [4, 0xf0])
+}
+
+/// Up and down for one effect, right and left for three; the others have none.
+fn ek_way(d: Device) -> u8 {
+    let way = num(d, "rgb.option")
+    match num(d, "rgb.mode") { 10 => if way == 3 { 3 } else { 2 }, 11 | 16 | 18 => if way == 1 { 1 } else { 0 }, _ => 0 }
+}
+
+/// 32 slots of 16 bytes: the 19 effects and the painted keys; then the colours of the keys and the
+/// slot in use. There is no switch for the light, so off is a board painted black.
+fn ek_lighting(d: Device) -> Vec<u8> {
+    let out = Vec.filled<u8>(1152, 0)
+    let level = std.num.clamp(kb_byte(d, "rgb.brightness"), 1, 16)
+    let speed = std.num.clamp(kb_byte(d, "rgb.speed"), 1, 16)
+    let mode = num(d, "rgb.mode")
+    let off = mode == 0 || num(d, "rgb.brightness") == 0
+    let use = if off || mode == 128 { 19u64 } else { std.num.clamp(mode, 1, 19) - 1 }
+    for i in 0..20u64 {
+        let own = i == 19
+        out[i * 16] = if own { 128 } else { i.to_u8() + 1 }
+        out[i * 16 + 9] = level
+        out[i * 16 + 14] = 0xaa
+        out[i * 16 + 15] = 0x55
+        if own { continue }
+        for c in 0..3u64 { out[i * 16 + 1 + c] = kb_byte(d, "rgb.color.$c") }
+        out[i * 16 + 8] = if flag(d, "rgb.dazzle") { 1 } else { 0 }
+        out[i * 16 + 10] = speed
+        out[i * 16 + 11] = if i == use { ek_way(d) } else if i == 9 { 2 } else { 0 }
+    }
+    for slot in 0..144u64 { out[512 + slot * 4] = 0x80 }
+    if !off { for slot in s75_slots(d, true) { for c in 0..3u64 { out[513 + slot * 4 + c] = kb_byte(d, "per_key_rgb.$slot.$c") } } }
+    for i in 0..16u64 { out[1088 + i] = out[use * 16 + i] }
+    move out
+}
+
+fn ek_keys(d: Device) -> Vec<u8> {
+    let out = Vec.filled<u8>(640, 0)
+    let keys = s75_keys(d, false)
+    for i in 0..576u64 { out[i] = keys[i] }
+    out[638] = 0xaa
+    out[639] = 0x55
+    move out
+}
+
+/// The game mode of the official driver, with only the Windows key in it.
+fn ek_settings(d: Device) -> Vec<u8> {
+    let out = Vec.filled<u8>(64, 0)
+    let lock: u8 = if flag(d, "win_key_lock") { 1 } else { 0 }
+    out[0] = 10
+    out[1] = lock
+    out[4] = lock
+    out[62] = 0xaa
+    out[63] = 0x55
+    move out
+}
+
+fn ek_defaults(mut d: Device) {
+    for (key, value) in [("mode", 1u64), ("brightness", 16), ("speed", 12), ("dazzle", 0), ("option", 0), ("color.0", 0x5a), ("color.1", 0xff), ("color.2", 0xff)] { d.n.insert("rgb.$key", value) }
+    d.n.insert("win_key_lock", 0)
+    for slot in s75_slots(d, true) {
+        set_key_entry(mut d, slot, 0, default_entry(d, slot))
+        for c in 0..3u64 { d.n.insert("per_key_rgb.$slot.$c", [0u64, 0, 255][c]) }
+    }
+}
+
+fn ek_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
+    if !ek_genuine(h) || !kb_template(mut d, demos, "Ek308", "EDRA EK308 RGB") { return false }
+    d.connection = "USB"
+    d.status = "Write only"
+    d.rates = []
+    ek_defaults(mut d)
+    true
+}
+
+fn ek_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64) -> bool needs { KbPort } {
+    match op {
+        "PollStatus" | "SyncDeviceOnOpen" | "RefreshDevice" => true
+        "KbSetRgb" | "KbSetPerKeyRgb" => ek_write(h, 0x13, ek_lighting(next))
+        "KbSetOptions" => ek_write(h, 0x17, ek_settings(next))
+        "KbSetKeyBinding" => s75_slots(d, false).contains(slot) && ek_write(h, 0x11, ek_keys(next))
+        "KbFactoryReset" => {
+            ek_defaults(mut next)
+            let done = ek_write(h, 0x11, ek_keys(next)) && ek_write(h, 0x17, ek_settings(next)) && ek_write(h, 0x13, ek_lighting(next))
+            if done { d = next.clone() }
+            done
+        }
+        _ => false
+    }
+}

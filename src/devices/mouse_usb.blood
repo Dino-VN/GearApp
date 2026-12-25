@@ -171,6 +171,7 @@ struct MouseArgs {
 }
 
 fn mouse_supports(d: Device, op: str) -> bool {
+    if flag(d, "is_plain") { return false }
     if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
     if flag(d, "is_logitech") {
         return op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetProfile" | "SetAngleSnapping" | "SetButtonBinding"

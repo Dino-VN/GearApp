@@ -3,6 +3,7 @@ namespace gearapp
 fn kb_usb_match(vid:u64,pid:u64,page:u64,usage:u64)->bool {
     if vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) { return page >= 0xff00 }
     if vid == 0x320f && (pid is 0x5055 | 0x5088) { return page == 0xff60 && usage == 0x61 }
+    if ek_match(vid, pid, page) { return true }
     if vid == 0xc45 && pid == 0x800a { return page == 0xff13 && usage == 1 }
     if (vid is 0x3151 | 0x38ee | 0x39ab) && page == 0xffff && usage == 2 { return true }
     sino_cable(vid, pid, page) || sino_dongle(vid, pid, page) || s75_receiver(vid, pid, page, usage)
@@ -69,6 +70,7 @@ fn kb_usb_probe(h:u64,mut d:Device,demos:Snapshot,known:bool=false)->bool needs 
     }
     if vid == 0x320f { return via_probe(h,mut d,demos) }
     if vid is 0x3151 | 0x38ee | 0x39ab { return provide { KbPort.Hid } { ry_probe(h,mut d,demos) } }
+    if vid == 0xc45 && pid == 0x8006 { return provide { KbPort.Hid } { ek_probe(h,mut d,demos) } }
     if vid == 0xc45 || num(d,"usage_page") == 0xff60 { return provide { KbPort.Hid } { s75_probe(h,mut d,demos) } }
     provide { KbPort.Hid } { sino_probe(h,mut d,demos,known) }
 }
@@ -90,6 +92,7 @@ fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Cl
         "RoyalKludge" => rk_send(h,next,op)
         "Yc3121" | "Ry5088" => provide { KbPort.Hid } { ry_send(h,mut d,mut next,op,slot,args) }
         "Zuoya" => via_send(h,next,op,slot)
+        "Ek308" => provide { KbPort.Hid } { ek_send(h,mut d,mut next,op,slot) }
         "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot) }
         _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot) }
     }

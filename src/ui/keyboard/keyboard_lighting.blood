@@ -29,7 +29,7 @@ fn kb_rgb_command(d: Device, zone: str, rgb: KbLight) -> str { command(d.id, kb_
 fn kb_wake(d: Device) -> u64 {
     let proto = txt(d, "proto")
     let most = std.num.max(num(d, "max_brightness", 4), 1)
-    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" { most } else { std.num.min(most, 4) }
+    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" || proto == "Ek308" { most } else { std.num.min(most, 4) }
 }
 
 fn kb_light(d: Device, zone: str, field: str, value: u64, color: Vec<u64> = []) -> Msg {
@@ -59,7 +59,7 @@ fn hidden_light(d: Device) -> (bool, bool, bool) {
     let mode = num(d, "rgb.mode")
     let own = kb_custom_on(d)
     if proto.starts_with("Mchose") { return (mode is 15 | 17 || own, mode is 1 | 15 | 17 || own, mode is 3 | 6 | 15 | 16 | 17) }
-    if proto == "AulaS75Pro" { return (false, mode is 0 | 1 || own, mode is 0 | 6 | 8) }
+    if proto == "AulaS75Pro" || proto == "Ek308" { return (false, mode is 0 | 1 || own, mode is 0 | 6 | 8) }
     if proto.starts_with("Aula") { return (false, mode is 0 | 1 || own, mode is 0 | 3 | 15 | 16 | 17) }
     if proto == "Zuoya" { return (false, mode is 0 | 6, mode is 4 | 11 | 12 | 18) }
     (false, false, false)
@@ -211,6 +211,16 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 v.col("way", ui.Box { gap: 5.0 }) { mut v =>
                     say(mut v, "t", tr(s, "Hướng hiệu ứng", "Direction"), 12.5, F_MED, p.ink)
                     option_grid(mut v, "o", n, 5.0, 32.0, w, ways[0..n], num(d, "rgb.option"), p) { i => kb_light(d, "rgb", "option", i) }
+                }
+            }
+            if proto == "Ek308" && (mode is 10 | 11 | 16 | 18) {
+                // The numbers of the keyboard: right, left, up, down.
+                let up = mode == 10
+                let now = num(d, "rgb.option")
+                v.col("way", ui.Box { gap: 5.0 }) { mut v =>
+                    say(mut v, "t", tr(s, "Hướng hiệu ứng", "Direction"), 12.5, F_MED, p.ink)
+                    option_grid(mut v, "o", 2, 5.0, 32.0, w, if up { [tr(s, "Lên", "Up"), tr(s, "Xuống", "Down")] } else { [tr(s, "Trái", "Left"), tr(s, "Phải", "Right")] },
+                        if up { if now == 3 { 1 } else { 0 } } else if now == 1 { 0 } else { 1 }, p) { i => kb_light(d, "rgb", "option", if up { i + 2 } else { 1 - i }) }
                 }
             }
             if no_level && no_speed && (no_color || !color) {

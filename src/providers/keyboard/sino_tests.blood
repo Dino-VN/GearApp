@@ -555,3 +555,117 @@ test "AULA S75 Pro on the cable" {
     }
     std.hot.box_drop<FakeS75>(state)
 }
+
+// ---- EDRA EK308 RGB
+
+struct FakeEk { genuine: bool = true, lose: bool = false, area: u8 = 0, left: u64 = 0, sum: u64 = 0, asked: bool = false, reply: Vec<u8> = [], areas: Vec<(u8, Vec<u8>)> = [], applied: u64 = 0 }
+
+/// Counts and adds up what it gets, as the keyboard does, and answers the challenge.
+priv layer FakeEkKb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeEk>(state)
+        defer std.hot.box_put<FakeEk>(state, move k)
+        if b.len() != 65 || b[0] != 0 { return -1 }
+        let p = fake_part(b, 1, 65)
+        if k.asked {
+            k.asked = false
+            k.sum = if k.genuine { ek_reply(p) } else { 1 }
+            return 65
+        }
+        if k.left > 0 {
+            k.left -= 1
+            for x in p { k.sum += x.to_u64() }
+            let last = k.areas.len() - 1
+            for x in p { k.areas[last].1.push(x) }
+            if k.lose { k.sum += 1 }
+            return 65
+        }
+        k.reply = Vec.filled<u8>(64, 0)
+        k.reply[0] = 4
+        k.reply[1] = p[1]
+        match p[1] {
+            0xab => { k.asked = true; k.reply[3] = 1 }
+            2 => for i in 0..4u64 { k.reply[4 + i] = ((k.sum >> (8 * i)) & 255).to_u8() }
+            0xf0 => k.applied += 1
+            0x11 | 0x13 | 0x17 => { k.reply[3] = 1; k.left = p[8].to_u64(); k.sum = 0; k.areas.push((p[1], [])) }
+            _ => {}
+        }
+        65
+    }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeEk>(state)
+        defer std.hot.box_put<FakeEk>(state, move k)
+        for i in 0..64u64 { b[i + 1] = k.reply[i] }
+        65
+    }
+    fn write(h: u64, b: [u8]) -> i32 { -1 }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 { -1 }
+    fn wait(ms: i64) {}
+}
+
+priv fn ek_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
+    let next = d.clone()
+    if !apply_command(mut next, op, args) { return false }
+    let slot = arg(std.json.Value.parse(args) ?? return false, "matrix_index", 255)
+    ek_send(1, mut d, mut next, op, slot) && apply_command(mut d, op, args)
+}
+
+priv fn ek_sent(state: u64) -> Vec<(u8, Vec<u8>)> {
+    let k = std.hot.box_take<FakeEk>(state)
+    let areas = std.mem.take(mut k.areas)
+    std.hot.box_put<FakeEk>(state, move k)
+    move areas
+}
+
+test "EDRA EK308 takes whole tables, and only after its answer to the challenge" {
+    // Worked out by hand from the official driver: bytes 3, 6, 12, 13, 36 and 63.
+    let c = Vec.filled<u8>(64, 0)
+    for (i, value) in [(3u64, 0x10u8), (12, 0xf5), (63, 0x21), (6, 2), (13, 5), (36, 0xff)] { c[i] = value }
+    assert ek_reply(c) == 0x0508fda5 ^ 0x54711688
+    assert usb_roles(0xc45, 0x8006, 0xff13, 1)[0].kind == "keyboard" && usb_roles(0xc45, 0x8006, 1, 6).is_empty()
+    let state = std.hot.box_new<FakeEk>(FakeEk {})
+    provide { FakeEkKb(state) } {
+        let d = sino_unit(0xc45, 0x8006, 0xff13, "USB Keyboard")
+        assert ek_probe(1, mut d, demo_devices()) && d.name == "EDRA EK308 RGB" && ek_sent(state).is_empty()
+        assert s75_slots(d, true).len() == 104 && s75_slots(d, false).len() == 103 && num(d, "max_brightness") == 16 && !flag(d, "supports_fn_layer")
+        assert ek_run(mut d, "KbSetRgb", r#"{"rgb":{"mode":11,"brightness":7,"speed":9,"color":[1,2,3],"dazzle":true,"option":1}}"#)
+        let a = ek_sent(state)
+        assert a.len() == 1 && a[0].0 == 0x13 && a[0].1.len() == 1152
+        // The slot of the effect, the painted keys and the copy of the slot in use.
+        let slot: Vec<u8> = [11, 1, 2, 3, 0, 0, 0, 0, 1, 7, 9, 1, 0, 0, 0xaa, 0x55]
+        assert a[0].1[160..176] == slot && a[0].1[1088..1104] == slot && a[0].1[304..320] == [128u8, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0xaa, 0x55]
+        assert a[0].1[516..520] == [0x80u8, 0, 0, 255] && a[0].1[320] == 0 && a[0].1[1104] == 0
+        assert ek_run(mut d, "KbSetPerKeyRgb", r#"{"colors":[[94,[9,8,7]]]}"#) && num(d, "rgb.mode") == 128
+        a = ek_sent(state)
+        assert a[0].1[1088] == 128 && a[0].1[888..892] == [0x80u8, 9, 8, 7]
+        // Off: painted black.
+        assert ek_run(mut d, "KbSetRgb", r#"{"rgb":{"mode":0,"brightness":7,"speed":9,"color":[1,2,3],"dazzle":false,"option":0}}"#)
+        a = ek_sent(state)
+        assert a[0].1[1088] == 128
+        for i in 0..144u64 { assert a[0].1[512 + i * 4] == 0x80 && a[0].1[513 + i * 4] == 0 && a[0].1[515 + i * 4] == 0 }
+        assert ek_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[0,0,44,0]}"#)
+        a = ek_sent(state)
+        assert a[0].0 == 0x11 && a[0].1.len() == 640 && a[0].1[4..8] == [2u8, 0, 44, 0] && a[0].1[8] == 0 && a[0].1[638..640] == [0xaau8, 0x55]
+        assert !ek_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":96,"entry":[0,0,44,0]}"#)
+        assert ek_run(mut d, "KbSetOptions", r#"{"win_lock":true,"mac_mode":false,"wasd_swap":false,"anti_mistouch":false,"rt_stabilizer":0}"#)
+        a = ek_sent(state)
+        assert a[0].0 == 0x17 && a[0].1[0..5] == [10u8, 1, 0, 0, 1] && a[0].1[62] == 0xaa
+        assert ek_run(mut d, "KbFactoryReset", "{}") && txt(d, "keymap.1") == "[0,0,41,0]" && num(d, "rgb.mode") == 1 && !flag(d, "win_key_lock")
+        let k = std.hot.box_take<FakeEk>(state)
+        assert k.applied == 8
+        // A byte lost on the way is noticed and not applied.
+        k.lose = true
+        std.hot.box_put<FakeEk>(state, move k)
+        assert !ek_run(mut d, "KbSetRgb", LIGHT_ON)
+        k = std.hot.box_take<FakeEk>(state)
+        assert k.applied == 8
+        k.lose = false
+        k.genuine = false
+        k.areas = []
+        std.hot.box_put<FakeEk>(state, move k)
+        // Another keyboard with this ID is neither listed nor written to.
+        let other = sino_unit(0xc45, 0x8006, 0xff13, "USB Keyboard")
+        assert !ek_probe(1, mut other, demo_devices()) && !ek_run(mut d, "KbSetRgb", LIGHT_ON) && ek_sent(state).is_empty()
+    }
+    std.hot.box_drop<FakeEk>(state)
+}

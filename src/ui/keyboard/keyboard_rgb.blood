@@ -15,7 +15,7 @@ fn glow_of(proto: str, mode: u64) -> Glow {
             7 | 8 | 19 => .Rows, 9 | 11 | 12 => .Band, 13 => .Tilt, 20 => .Shadow, 21 => .React, _ => .Stream
         }
     }
-    if proto == "AulaS75Pro" {
+    if proto == "AulaS75Pro" || proto == "Ek308" {
         return match mode {
             1 => .Static, 2 => .React, 3 => .Shadow, 4 => .Stars, 5 => .Rain, 6 => .Drift, 7 => .Breathe, 8 => .Slide
             9 | 13 => .Outward, 10 => .Scroll, 11 | 16 => .Stream, 12 => .Windmill, 14 => .Laser, 15 => .Ripple
@@ -45,7 +45,7 @@ fn glow_of(proto: str, mode: u64) -> Glow {
 // Effects which always run through all colors.
 fn glow_rainbow(proto: str, mode: u64) -> bool {
     if proto == "Zuoya" { return mode is 4 | 11 | 12 | 18 }
-    if proto == "AulaS75Pro" { return mode is 6 | 8 }
+    if proto == "AulaS75Pro" || proto == "Ek308" { return mode is 6 | 8 }
     if proto.starts_with("Mchose") { return mode is 3 | 6 | 15 | 16 | 17 }
     if proto.starts_with("Aula") { return mode == 3 }
     if proto == "RoyalKludge" { return false }
@@ -82,8 +82,8 @@ fn lamp_of(d: Device, now_ms: u64) -> Lamp {
         base: if color { rgb_at(d, "rgb.color") } else { 0xdceeff }
         bright: 0.38 + 0.62 * std.f32.min(level.to_f32() / std.num.max(num(d, "max_brightness", 4), 1).to_f32(), 1.0)
         phase: (now_ms % period).to_f32() / period.to_f32()
-        keys: if proto == "AulaS75Pro" { [39, 56, 57, 58] } else if proto == "Zuoya" { [32, 46, 47, 48] } else { [9, 14, 15, 21] }
-        back: proto == "AulaS75Pro" && num(d, "rgb.option") == 1
+        keys: if proto == "AulaS75Pro" || proto == "Ek308" { [39, 56, 57, 58] } else if proto == "Zuoya" { [32, 46, 47, 48] } else { [9, 14, 15, 21] }
+        back: (proto == "AulaS75Pro" || proto == "Ek308") && num(d, "rgb.option") == 1
     }
 }
 

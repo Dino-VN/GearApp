@@ -105,7 +105,7 @@ fn kb_modes(proto: str, color: bool, wheel: bool) -> Vec<(u64,str)> {
             (17, "Hoa nở"),
         ]
     }
-    if proto == "AulaS75Pro" {
+    if proto == "AulaS75Pro" || proto == "Ek308" {
         return [
             (0, "Tắt đèn"),
             (1, "Sáng tĩnh"),

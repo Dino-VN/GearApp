@@ -85,7 +85,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     kb_group(mut v, "options", p) { mut v =>
         kb_title(mut v, tr(s, "Tùy chọn hệ thống", "System options"), p)
         toggle_row(mut v, "win", tr(s, "Khóa phím Windows", "Win key lock"), "", .None, flag(d, "win_key_lock"), w, p, kb_option(d, "win_key_lock"))
-        if proto != "Zuoya" { toggle_row(mut v, "mac", tr(s, "Chế độ macOS", "macOS mode"), "", .None, flag(d, "mac_mode"), w, p, kb_option(d, "mac_mode")) }
+        if proto != "Zuoya" && proto != "Ek308" { toggle_row(mut v, "mac", tr(s, "Chế độ macOS", "macOS mode"), "", .None, flag(d, "mac_mode"), w, p, kb_option(d, "mac_mode")) }
         if d.n.contains("mchose_low_latency") {
             let on = flag(d, "mchose_low_latency")
             toggle_row(mut v, "latency", tr(s, "Chế độ độ trễ thấp", "Low-latency mode"), "", .None, on, w, p, write(d, "KbSetLowLatency", "{\"enabled\":${!on}}"))

@@ -204,6 +204,14 @@ test "interfaces map to the right protocol" {
     assert usb_roles(0x05ac, 0x024f, 1, 6).is_empty()
     assert usb_roles(0x373b, 0x11e4, 1, 2).is_empty()
     assert usb_roles(0x046d, 0xc52b, 0xff00, 1).is_empty()
+    // A mouse without settings is listed by its only interface, a plain mouse.
+    assert usb_roles(0x046d, 0xc077, 1, 2)[0].kind == "Plain" && usb_roles(0x046d, 0xc08b, 1, 2).is_empty()
+    let plain = Device { kind: "mouse", online: true }
+    plain.n.insert("vendor_id", 0x046d)
+    plain.n.insert("product_id", 0xc077)
+    plain_mouse(mut plain)
+    assert plain.name == "Logitech M110" && tools_for(plain) == [Tool.Test] && !has_profiles(plain) && live_summary(State {}, plain) == "1,000 DPI" && link_text(State {}, plain) == "USB"
+    assert !mouse_supports(plain, "SetStageDpi") && mouse_demo_send(mut plain, "RefreshDevice", "{}")
 }
 
 test "mouse command arguments" {

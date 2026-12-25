@@ -28,7 +28,7 @@ fn is_wired(d: Device) -> bool { d.connection.starts_with("USB") }
 fn link_text(s: State, d: Device) -> str {
     if !d.online { return tr(s, "Đang ngủ", "Sleeping") }
     if flag(d, "unread") { return tr(s, "Đang đọc cài đặt…", "Reading settings…") }
-    if is_wired(d) { return "USB-C" }
+    if is_wired(d) { return if flag(d, "is_plain") { "USB" } else { "USB-C" } }
     if d.connection.starts_with("2.4G") { return "2.4 GHz${d.connection[4..d.connection.len()]}" }
     d.connection.clone()
 }
@@ -45,6 +45,7 @@ fn light_name(s: State, d: Device) -> str {
 
 fn live_summary(s: State, d: Device) -> str {
     let rate = rate_label(num(d, "polling_rate_hz"))
+    if flag(d, "is_plain") { return "${group_digits(num(d, "active_dpi"))} DPI" }
     if d.kind == "mouse" {
         return "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI  /  $rate Hz"
     }

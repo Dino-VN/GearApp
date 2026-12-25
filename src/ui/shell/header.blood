@@ -1,4 +1,4 @@
-// Title bar: brand, guide, demo exit, theme switch, settings and window buttons.
+// Title bar: brand, guide, demo exit, settings and window buttons.
 namespace gearapp
 
 const HEADER_H: f32 = 55.0
@@ -22,8 +22,6 @@ fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
                 drag_area(mut v)
                 guide_entry(s, p, mut v)
                 if s.demo { btn_ghost(mut v, "exit-demo", .Some(Icon.Exit), tr(s, "Thoát Demo", "Exit Demo"), p.ink, p.paper, p, .Demo) }
-                vline(mut v, "line", 18.0, p.edge)
-                theme_switch(s, p, mut v)
                 v.stack("gear", ui.Box { w: px(32.0), h: px(32.0) }) { mut v =>
                     btn_icon(mut v, "settings", .Gear, tr(s, "Cài đặt", "Settings"), 32.0, 19.0, p.sub, p.paper, p, .Settings)
                     if s.update is .Available { .. } { v.col("new", pos(20.0, 5.0)) { mut v => status_dot(mut v, 7.0, p) } }
@@ -68,16 +66,6 @@ fn guide_entry(s: State, p: Palette, mut v: ui.View<Msg>) {
         v.on_click(.Tour { step: 1 })
         v.row("dismiss", ui.Box { style: part, w: px(24.0), h: px(24.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "x", .Close, 13.0, p.mut_text) }
         v.on_click(.Tour { step: 0 })
-    }
-}
-
-fn theme_switch(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let dark = is_dark(s)
-    let labels = [tr(s, "Sáng", "Light"), tr(s, "Tối", "Dark")]
-    let ws = [0.0f32, 0.0f32]
-    for i in 0u64..2u64 { ws[i] = std.f32.ceil(v.measure_text(labels[i], font(12.0, F_SEMI))) + 42.0 }
-    segmented(mut v, "theme", SegStyle { gap: 2.0, h: 29.0, r: 10.0, item_r: 7.0, size: 12.0 }, labels, [Icon.Sun, Icon.Moon], ws, if dark { 1 } else { 0 }, p.inset, p) {
-        i => .SetPref { pref: .DarkMode, on: i == 1 }
     }
 }
 

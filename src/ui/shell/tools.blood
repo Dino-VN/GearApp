@@ -5,10 +5,11 @@ namespace gearapp
 enum Tool { Dpi, MousePerf, Buttons, Test, Light, Keymap, Hall, Advanced, KeyPerf }
 
 fn tools_for(d: Device) -> Vec<Tool> {
+    if flag(d, "is_plain") { return [Tool.Test] }
     if d.kind == "mouse" { return [Tool.Dpi, Tool.MousePerf, Tool.Buttons, Tool.Test] }
     if flag(d, "has_hall_effect") { return [Tool.Hall, Tool.Advanced, Tool.Keymap, Tool.Light, Tool.KeyPerf] }
     let proto = txt(d, "proto")
-    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" { return [Tool.Keymap, Tool.Light, Tool.KeyPerf] }
+    if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" || proto == "Ek308" { return [Tool.Keymap, Tool.Light, Tool.KeyPerf] }
     if flag(d, "supports_keymap") { return [Tool.Keymap, Tool.Light] }
     [Tool.Light]
 }

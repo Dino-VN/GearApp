@@ -78,7 +78,7 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let proto = txt(d, "proto")
     let cats: Vec<u64> = [0, 1]
     let names: Vec<str> = [tr(s, "Bàn phím", "Keyboard"), "Media"]
-    if flag(d, "has_hall_effect") || proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" {
+    if flag(d, "has_hall_effect") || proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" || proto == "Ek308" {
         cats.push(2)
         names.push(tr(s, "Chuột", "Mouse"))
     }

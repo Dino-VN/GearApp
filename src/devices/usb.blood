@@ -70,6 +70,7 @@ struct UsbRole {
 fn usb_roles(vid: u64, pid: u64, page: u64, usage: u64) -> Vec<UsbRole> {
     if kb_usb_match(vid, pid, page, usage) { return [UsbRole { kind: "keyboard", rank: kb_rank(vid, pid, page, usage) }] }
     if vid == 0x046d {
+        if page == 1 && usage == 2 && !logi_plain(pid).is_empty() { return [UsbRole { kind: "Plain", rank: 30 }] }
         if page != 0xff00 || !logi_known(pid) { return [] }
         return [UsbRole { kind: "HID++", rank: match usage { 2 => 20, 1 => 21, _ => 22 } }]
     }
@@ -107,7 +108,7 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
             if path.is_empty() || (role.kind == "keyboard" && !kb_product(vid, info.page.to_u64(), usb_text(info.product))) { continue }
             let serial = usb_text(info.serial)
             let unit = if serial.is_empty() { "if${info.interface_number}" } else { serial.clone() }
-            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", _ => "keyboard" }
+            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Plain" => "plain", _ => "keyboard" }
             let key = if role.kind == "keyboard" { path.clone() } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
             found.push(UsbTarget { info, role: move role, path: move path, key: move key })
         }
@@ -172,6 +173,15 @@ fn usb_device(target: UsbTarget) -> Device needs { std.Unsafe } {
     d.t.insert("product_name", if product.is_empty() { "HID device" } else { product })
     d.t.insert("serial", serial)
     move d
+}
+
+/// A mouse without settings: listed as found, never opened.
+fn plain_mouse(mut d: Device) {
+    d.name = logi_plain(num(d, "product_id"))
+    d.connection = "USB"
+    d.status = "Online"
+    d.info = "${txt(d, "product_name")} · USB ${hex_text(num(d, "vendor_id"), 4)}:${hex_text(num(d, "product_id"), 4)}"
+    for (key, value) in [("is_plain", 1u64), ("is_logitech", 1), ("is_wired", 1), ("dpi_count", 1), ("dpi_0", 1000), ("active_dpi_index", 0), ("active_dpi", 1000)] { d.n.insert(key.clone(), value) }
 }
 
 fn scan_receiver(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort, std.Unsafe } {
@@ -264,6 +274,13 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     let charging: Vec<u64> = []
     for target in usb_targets(head) {
         if seen.contains(target.key) { continue }
+        if target.role.kind == "Plain" {
+            let d = usb_device(target)
+            plain_mouse(mut d)
+            devices.push(move d)
+            let _new = seen.insert(target.key.clone())
+            continue
+        }
         let usb_id = target.info.vid.to_u64() * 65536 + target.info.pid.to_u64()
         let h = usb_open(target.info)
         if h == 0 {
@@ -314,6 +331,7 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
     let path = txt(d, "usb_path")
     if flag(d, "is_demo") || path.is_empty() { return false }
     let kind = txt(d, "usb_kind")
+    if kind == "Plain" { return op is "PollStatus" | "SyncDeviceOnOpen" | "RefreshDevice" }
     if !d.online && kind == "keyboard" && !(op is "PollStatus" | "SyncDeviceOnOpen") { return false }
     let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
     if head == 0 { return false }

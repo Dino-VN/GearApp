@@ -67,6 +67,7 @@ fn protocol_name(d: Device) -> str {
         "MchoseG75Pro" => "MCHOSE G75 Pro HID"
         "MchoseRid6" => "MCHOSE Sinowealth HID"
         "MchoseRid9" => "MCHOSE Sinowealth R9 HID"
+        "Ek308" => "EDRA EK308 HID"
         "Zuoya" => "Zuoya VIA HID"
         _ => proto
     }
