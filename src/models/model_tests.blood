@@ -35,18 +35,24 @@ test "picking follows the scans" {
     assert surface(.F1, M3 { y: 10.0, z: 37.5 }, up).part == PART_WHEEL
 }
 
-test "both G502 scans separate all nine buttons" {
+// Points on both sides of the split lines, with the height of the shell there.
+test "the G502 regions follow the split lines of each scan" {
     let up = M3 { y: 1.0 }
-    let side = M3 { x: 0.95, y: 0.1 }
-    for shape in [Shape.G502X, Shape.G502Hero] {
-        for case in [
-            (-4.4f32, 14.0f32, 35.0f32, up, PART_WHEEL), (5.0, 8.0, 38.0, up, 0), (-16.0, 6.0, 38.0, up, 1),
-            (22.0, 4.8, -3.0, side, PART_BACK), (22.5, 2.2, 12.0, side, PART_FORWARD), (18.5, -5.5, 22.0, side, PART_SNIPER),
-            (15.5, 11.0, 26.0, up, PART_DPI_DOWN), (14.5, 6.0, 41.0, up, PART_DPI_UP), (-4.4, 17.5, 16.0, up, PART_SHELL),
-            (-4.4, 18.5, 2.5, up, PART_PROFILE), (0.0, -17.0, 20.0, up, PART_BASE),
-        ] {
-            assert surface(shape, M3 { x: case.0, y: case.1, z: case.2 }, case.3).part == case.4
-        }
+    for case in [
+        (Shape.G502Hero, -4.6f32, 14.0f32, 40.0f32, PART_WHEEL), (.G502Hero, -4.6, 14.0, 22.5, PART_WHEEL), (.G502Hero, -4.6, 8.0, 43.0, PART_SHELL),
+        (.G502Hero, 0.0, 10.0, 31.0, PART_SHELL), (.G502Hero, 2.0, 10.0, 31.0, 0), (.G502Hero, 2.0, -3.5, 60.0, 0), (.G502Hero, 2.0, -8.0, 50.0, PART_SHELL),
+        (.G502Hero, -11.5, 10.0, 31.0, 1), (.G502Hero, -24.8, 3.0, 20.0, 1), (.G502Hero, -27.0, 3.0, 20.0, PART_SHELL), (.G502Hero, -10.0, -7.0, 62.0, 1),
+        (.G502Hero, 14.7, 9.0, 29.0, 0), (.G502Hero, 17.0, 8.0, 31.0, PART_DPI_UP), (.G502Hero, 17.0, 10.0, 27.0, PART_DPI_DOWN), (.G502Hero, 17.0, 6.0, 27.0, PART_SHELL),
+        (.G502Hero, -5.5, 19.0, 4.0, PART_PROFILE), (.G502Hero, -5.5, 19.0, 13.5, PART_SHELL), (.G502Hero, 6.0, 18.0, -6.0, PART_SHELL),
+        (.G502Hero, 23.0, 4.0, 5.0, PART_FORWARD), (.G502Hero, 20.0, 5.0, -12.0, PART_BACK), (.G502Hero, 23.0, -8.0, 15.0, PART_SNIPER), (.G502Hero, 23.0, -8.0, 26.0, PART_SHELL),
+        (.G502X, -4.1, 14.0, 39.5, PART_WHEEL), (.G502X, -4.1, 14.0, 21.5, PART_WHEEL), (.G502X, -4.1, -13.0, 40.0, PART_SHELL), (.G502X, -4.1, 3.0, 50.0, PART_SHELL),
+        (.G502X, 2.0, 10.0, 31.0, 0), (.G502X, 14.7, 9.0, 31.0, 0), (.G502X, 17.0, 8.0, 33.0, PART_DPI_UP), (.G502X, 17.0, 10.0, 29.0, PART_DPI_DOWN),
+        (.G502X, -10.7, 10.0, 31.0, 1), (.G502X, -25.8, 3.0, 20.0, 1), (.G502X, -24.0, -9.0, 30.0, PART_SHELL), (.G502X, -15.0, 16.0, 6.0, PART_SHELL),
+        (.G502X, -4.3, 19.0, 4.0, PART_PROFILE), (.G502X, -4.3, 19.0, 12.0, PART_SHELL), (.G502X, 6.0, 18.0, -3.0, PART_SHELL),
+        (.G502X, 23.0, 4.0, 5.0, PART_FORWARD), (.G502X, 20.0, 5.0, -15.0, PART_BACK), (.G502X, 23.0, -8.0, 15.0, PART_SNIPER), (.G502X, 23.0, -11.0, 24.0, PART_SHELL),
+        (.G502X, 0.0, -17.0, 20.0, PART_BASE), (.G502Hero, 0.0, -17.0, 20.0, PART_BASE),
+    ] {
+        assert surface(case.0, M3 { x: case.1, y: case.2, z: case.3 }, up).part == case.4
     }
 }
 
