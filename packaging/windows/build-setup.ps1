@@ -3,8 +3,9 @@
 # -Blood: a command that runs `blood` with the MSVC tools, clang and static hidapi.lib and sodium.lib
 #         (vcpkg triplet x64-windows-static-md) in LIB, so gearapp.exe needs no DLL of its own,
 #         and before those of MSVC what static-runtime.ps1 makes.
+# -PrivateModels: also the 3D models that may not be published, for this computer only.
 # -Trial: an installer that lives beside an installed GearApp, to try the packaging itself.
-param([string]$Blood = 'blood', [string]$Iscc = 'iscc.exe', [string]$Python = 'python', [switch]$Trial, [switch]$SkipBuild)
+param([string]$Blood = 'blood', [string]$Iscc = 'iscc.exe', [string]$Python = 'python', [switch]$Trial, [switch]$SkipBuild, [switch]$PrivateModels)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $out = "$root\dist\windows"
@@ -24,7 +25,7 @@ if (-not $SkipBuild) {
         Pop-Location
         if (Test-Path $shares) { Remove-Item $shares }
     }
-    & "$PSScriptRoot\brand.ps1" -Exe "$out\gearapp.exe" -Icon "$root\assets\icons\gearapp.ico" -Version $version -Models "$root\assets\models"
+    & "$PSScriptRoot\brand.ps1" -Exe "$out\gearapp.exe" -Icon "$root\assets\icons\gearapp.ico" -Version $version -Models "$root\assets\models" -PrivateModels:$PrivateModels
 }
 
 # The names of the DLLs are in the file as plain text.

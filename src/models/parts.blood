@@ -15,8 +15,9 @@ const PART_BASE: u8 = 10
 const PART_COUNT: u64 = 11
 const PART_NONE: u8 = 255
 
+// `Marked`: the file itself says which part every vertex belongs to.
 @derive(Copy, Eq)
-enum Shape { X1, A9, F1, R1, G502X, G502Hero }
+enum Shape { X1, A9, F1, R1, G502X, G502Hero, Marked }
 
 fn shape_of(slug: str) -> Shape {
     match slug {
@@ -25,6 +26,7 @@ fn shape_of(slug: str) -> Shape {
         "r1" => .R1
         "g502-x" => .G502X
         "g502-hero" => .G502Hero
+        "shark-x11" | "shark-r1" | "shark-x3" | "shark-x6" => .Marked
         _ => .X1
     }
 }

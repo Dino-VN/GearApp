@@ -25,8 +25,16 @@ fn model_slug(name: str) -> str {
         words.push_byte(if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { b } else { 32 })
     }
     let tokens = (words.to_str() ?? "").split(" ")
-    // Their X1 and R1 are other mice than those of ATK and VXE.
-    if lower.starts_with("attack shark") { return "" }
+    // Their X1 and R1 are other mice than those of ATK and VXE. The X11 and X11 SE share one shell.
+    if lower.starts_with("attack shark") {
+        return match lower {
+            "attack shark x11" | "attack shark x11 se" => "shark-x11"
+            "attack shark r1" => "shark-r1"
+            "attack shark x3" => "shark-x3"
+            "attack shark x6" => "shark-x6"
+            _ => ""
+        }
+    }
     if lower.contains("g502") {
         if lower.contains("hero") || (tokens.contains("g502") && !lower.contains("g502 x") && !lower.contains("g502x")) {
             return "g502-hero"

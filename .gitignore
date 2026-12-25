@@ -20,3 +20,6 @@ tools/*/target
 *.obj
 /gearapp
 
+
+# Shapes from eloshapes.com, for personal use only: not published.
+/assets/models/shark-*.gm3d.enc

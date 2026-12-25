@@ -13,6 +13,7 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 - Chỉnh DPI, polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
 - Chỉnh phím, điểm kích hoạt, Rapid Trigger và đèn RGB trên bàn phím Hall Effect và bàn phím cơ.
 - Chức năng phím và nút chuột chỉ được ghi vào thiết bị khi bạn bấm **Áp dụng**.
+- Xem chuột bằng mô hình 3D hoặc ảnh sản phẩm, đổi được theo màu vỏ.
 - Hiện pin ngay trên thanh taskbar Windows hoặc menu bar macOS. Có thể kéo để sắp xếp và ẩn bớt thiết bị.
 - Chạy nền, khởi động cùng máy, báo pin yếu, sạc và đổi DPI.
 - Tự cập nhật từ GitHub Releases. Bản mới được chạy thử trước khi thay bản đang dùng.
@@ -133,11 +134,12 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 - `src/app`: trạng thái, thiết lập, cập nhật và tác vụ nền
 - `src/devices`: nhận USB và giao thức chuột
 - `src/providers/keyboard`: giao thức bàn phím
-- `src/models`: mô hình 3D của chuột
+- `src/models`: mô hình 3D, màu vỏ và ảnh của chuột
+- `assets/photos`: ảnh sản phẩm, tên file là `<dòng chuột>-<màu>.webp`. Ứng dụng tải ảnh từ thư mục này khi cần rồi giữ lại trên máy
 - `src/ui`: giao diện
 - `native`: phần C và Objective-C cho taskbar, menu bar, thanh tiêu đề và lần mở đầu tiên
 - `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1) và [macOS](packaging/macos/build-dmg.sh)
 
 ## Giấy phép
 
-GearApp được phát hành theo [giấy phép MIT](LICENSE).
+GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark và Logitech.

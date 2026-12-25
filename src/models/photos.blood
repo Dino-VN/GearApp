@@ -1,0 +1,125 @@
+/// Product photos of the mice, for those without a 3D model and for when 3D is off.
+/// The repository is their only source: a copy beside the program, else the file kept from
+/// an earlier download, else GitHub.
+namespace gearapp
+
+const PHOTO_SOURCE: str = "https://raw.githubusercontent.com/Dino-VN/GearApp/v2/assets/photos/"
+const PHOTO_MAX_BYTES: u64 = 1_048_576
+/// How long after a failed download it is tried again.
+const PHOTO_RETRY: u64 = 60_000
+
+/// `rgba` is empty when the photo could not be had.
+struct Photo { name: str, w: u32 = 0, h: u32 = 0, rgba: Vec<u8> = [] }
+
+/// `wanted` is the photo of the selected mouse, `shown` the one in `image`.
+struct PhotoStage {
+    wanted: str = ""
+    shown: str = ""
+    image: ui.ImageId = ui.ImageId.none()
+    w: f32 = 0.0
+    h: f32 = 0.0
+    failed: bool = false
+    retry_at: u64 = 0
+    /// Names for `run_photos`, and what came back.
+    asks: Vec<str> = []
+    arrived: Option<Photo> = .None
+}
+
+fn photo_cache() -> Option<str> needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => {
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/Library/Caches/GearApp/photos")
+        }
+        .Windows => {
+            let local = std.sys.Env.var("LOCALAPPDATA")?
+            .Some("$local\\GearApp\\cache\\photos")
+        }
+        .Linux | .Wasm => {
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/.cache/gearapp/photos")
+        }
+    }
+}
+
+fn decode_photo(name: str, raw: [u8]) -> Photo {
+    if raw.is_empty() { return Photo { name: name.clone() } }
+    let picture = image.decode(raw, image.Caps { max_pixels: 1_048_576 }) ?? return Photo { name: name.clone() }
+    Photo { name: name.clone(), w: picture.w, h: picture.h, rgba: std.mem.take(mut picture.pixels) }
+}
+
+fn load_photo(name: str, dir: str) -> Photo needs { std.sys.Fs, std.sys.Process } {
+    for root in model_roots() {
+        let raw = std.sys.Fs.read("$root/assets/photos/$name.webp") ?? []
+        let photo = decode_photo(name, raw)
+        if !photo.rgba.is_empty() { return photo }
+    }
+    let kept = std.path.join(dir, "$name.webp")
+    if !dir.is_empty() {
+        let raw = std.sys.Fs.read(kept) ?? []
+        let photo = decode_photo(name, raw)
+        if !photo.rgba.is_empty() { return photo }
+    }
+    let reply = gearapp.net.get(gearapp.net.Get { url: "$PHOTO_SOURCE$name.webp", max_bytes: PHOTO_MAX_BYTES, timeout_ms: 10_000 }) ?? return Photo { name: name.clone() }
+    if reply.status != 200 { return Photo { name: name.clone() } }
+    let photo = decode_photo(name, reply.body)
+    if !photo.rgba.is_empty() && !dir.is_empty() {
+        // Without the copy it is only downloaded again.
+        std.sys.Fs.make_dir_all(dir) ?? ()
+        std.sys.Fs.write(kept, reply.body) ?? ()
+    }
+    photo
+}
+
+/// `dir`: the folder that keeps downloads, empty for none.
+fn run_photos(names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, dir: str) needs { std.sys.Fs, std.sys.Process } {
+    loop {
+        let name = names.recv() ?? return
+        let _ = photos.send(load_photo(name, dir))
+    }
+}
+
+/// Whether the selected mouse turns in 3D, so that no photo is needed.
+fn shows_solid(s: State, d: Device) -> bool {
+    s.prefs.show_3d_models && s.model.slug == model_slug(d.name) && !s.model.mesh.vertices.is_empty()
+}
+
+/// Asks for the photo of the selected mouse once, and again a while after a failure.
+fn want_photo(mut s: State) {
+    if s.hidden || s.settings { return }
+    let .Some(index) = selected_mouse(s) else { return }
+    let d = s.snapshot.devices[index].clone()
+    if shows_solid(s, d) { return }
+    let name = photo_name(d.name, shell_color_id(s, d))
+    let again = s.photo.failed && s.now_ms >= s.photo.retry_at
+    if s.photo.wanted == name && !again { return }
+    s.photo.wanted = name.clone()
+    s.photo.failed = false
+    if !name.is_empty() && s.photo.shown != name { s.photo.asks.push(name) }
+}
+
+/// Takes a photo from `run_photos`; one that is no longer wanted is dropped.
+fn take_photo(mut s: State, move photo: Photo) {
+    if photo.name != s.photo.wanted { return }
+    if photo.rgba.is_empty() {
+        s.photo.failed = true
+        s.photo.retry_at = s.now_ms + PHOTO_RETRY
+        return
+    }
+    s.photo.arrived = .Some(move photo)
+}
+
+/// Hands the photo that arrived to the window.
+fn upload_photo(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
+    let .Some(photo) = s.photo.arrived else { return }
+    let .Some(ix) = r.find_slot(0) else { return }
+    if r.take_slot(ix) is .Some(window) {
+        defer r.restore_slot(ix, move window)
+        s.photo.image = window.sh.replace_image(s.photo.image, photo.rgba, photo.w.to_u64(), photo.h.to_u64())
+        s.photo.shown = photo.name.clone()
+        s.photo.w = photo.w.to_f32()
+        s.photo.h = photo.h.to_f32()
+        s.photo.arrived = .None
+    }
+    r.invalidate_all()
+}

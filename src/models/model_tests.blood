@@ -11,7 +11,8 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("Logitech G502 X Plus") == "g502-x"
     assert model_slug("Logitech G502 HERO") == "g502-hero"
     assert model_slug("FX11") == ""
-    assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == ""
+    assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "shark-r1" && model_slug("Attack Shark X11 Pro") == ""
+    assert model_slug("Attack Shark X11") == "shark-x11" && model_slug("Attack Shark X11 SE") == "shark-x11"
 }
 
 test "model geometry rejects invalid deltas and truncated headers" {
@@ -60,11 +61,54 @@ test "shell colors keep the first official color as default" {
     assert color_variants("ATK F1 Ultimate 2.0 (Demo)").len() == 6
     assert color_variants("Logitech G502 HERO").len() == 1
     assert color_variants("Unknown mouse").len() == 0
+    assert color_variants("Attack Shark X11 SE").len() == 4 && color_variants("Attack Shark").is_empty()
     let s = State {}
     let d = Device { id: "m", name: "ATK F1 Ultimate 2.0", kind: "mouse" }
     assert shell_color(s, d) == 0x141414
     s.prefs.mouse_colors.insert("m", "lev")
     assert shell_color(s, d) == 0x38a6f6
+}
+
+test "every shell color has a photo in the repository, and it decodes" {
+    provide { std.sys.Host } {
+        let names = [
+            "ATK A9", "ATK A9 SE 3.0", "ATK A9 Mag", "ATK A9 Wireless Charging", "ATK A9 Sprigatito", "ATK X1", "ATK X1 V2", "ATK F1", "ATK F1 V2", "ATK Z1", "ATK Z1 V2",
+            "ATK U2", "ATK U2 V2", "ATK Y9", "ATK Zero", "ATK Duckbill", "ATK Ghost", "ATK Phantom", "ATK Fierce X", "ATK ARC 01", "VXE MAD R", "VXE R1", "VXE V3 Pro",
+            "Logitech G502 HERO", "Logitech G502 X", "Attack Shark X11", "Attack Shark X11 SE", "Attack Shark X3 Max", "Attack Shark X6", "Attack Shark X1",
+            "Attack Shark X8 Pro", "Attack Shark R1", "Attack Shark G3", "Attack Shark V3 Pro", "Attack Shark V5 SE", "Attack Shark V6", "Attack Shark R6", "Attack Shark R5 Ultra",
+        ]
+        for name in names {
+            let paints = color_variants(name)
+            assert !paints.is_empty()
+            for paint in paints {
+                let file = photo_name(name, paint.0)
+                if name == "VXE V3 Pro" && paint.0 == "pink" { assert file.is_empty(); continue }
+                let photo = decode_photo(file, std.sys.Fs.read("assets/photos/$file.webp") ?? [])
+                assert photo.h == 480 && photo.rgba.len() == photo.w.to_u64() * 480 * 4
+                // The corner is outside the mouse, the palm inside.
+                assert photo.rgba[3] == 0 && photo.rgba[((330 * photo.w + photo.w / 2) * 4 + 3).to_u64()] > 0
+            }
+        }
+    }
+    assert photo_name("Attack Shark X3 / X6", "") == "" && photo_name("Unknown mouse", "") == ""
+}
+
+test "a photo that fails is asked for again later, and late ones are dropped" {
+    let s = State { selected: "m", now_ms: 1000 }
+    s.snapshot.devices.push(Device { id: "m", name: "Attack Shark X8 Pro", kind: "mouse" })
+    want_photo(mut s)
+    want_photo(mut s)
+    assert s.photo.asks == ["shark-x8-black"]
+    take_photo(mut s, Photo { name: "shark-x8-black" })
+    want_photo(mut s)
+    assert s.photo.failed && s.photo.asks.len() == 1
+    s.now_ms += PHOTO_RETRY
+    want_photo(mut s)
+    assert s.photo.asks.len() == 2
+    s.prefs.mouse_colors.insert("m", "rose")
+    want_photo(mut s)
+    take_photo(mut s, Photo { name: "shark-x8-black", w: 1, h: 1, rgba: [0, 0, 0, 0] })
+    assert s.photo.wanted == "shark-x8-rose" && s.photo.arrived is .None
 }
 
 test "dragging orbits, clicking a part opens the button tool" {

@@ -35,6 +35,7 @@ struct State {
     prefs: gearapp.settings.AppSettings = gearapp.settings.AppSettings {}
     i18n: gearapp.i18n.I18n = gearapp.i18n.I18n.builtin()
     model: ModelStage = ModelStage {}
+    photo: PhotoStage = PhotoStage {}
     effects: Vec<Effect> = []
     hidden: bool = false
     /// Title bar requests for `run_window_ops`; `window_manager` is set where they work.

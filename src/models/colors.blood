@@ -1,4 +1,4 @@
-// Official shell colors per mouse series, port of src/mouse_visuals/images.rs without the product photos.
+// Official shell colors per mouse series. assets/photos has a picture of each, "<series>-<color>.webp".
 namespace gearapp
 
 fn g502_x_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9)] }
@@ -27,42 +27,79 @@ fn madr_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2)]
 fn r1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("orange", 0xee6a28), ("purple", 0xc1b5e0), ("pink", 0xecd2c9), ("yellow", 0xe6e63b)] }
 fn v3_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("blue", 0x4f83d1), ("purple", 0x7a5ea8), ("pink", 0xf0b2c4)] }
 
+fn shark_paints(ids: Vec<str>) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    for id in ids { out.push((id.clone(), match id { "black" => 0x1d2029, "white" => 0xeceef4, "red" => 0xf02a2a, "green" => 0x1f6f56, _ => 0xf2297f })) }
+    move out
+}
+
+/// A series and its colors, the default one first. Both are empty for unknown mice.
+struct Series { id: str = "", paints: Vec<(str, u32)> = [] }
+
+/// The variants of a model (SE, Pro, Max) share its shell.
+fn shark_series(name: str) -> Series {
+    let words = name.split(" ")
+    if words.len() < 3 { return Series {} }
+    let model = words[2].clone()
+    let colors: Vec<str> = match model {
+        "x1" | "x3" | "x6" | "r1" => ["black", "white", "red"]
+        "x8" | "g3" | "v3" | "v6" => ["black", "white", "rose"]
+        "x11" => ["black", "white", "red", "rose"]
+        "v5" | "r6" => ["black", "white"]
+        "r5" => ["black", "white", "green", "red"]
+        _ => return Series {}
+    }
+    // The receiver cannot tell the X3 from the X6.
+    if words.len() > 3 && words[3] == "/" { return Series {} }
+    Series { id: if model == "r5" { "shark-r5-ultra" } else { "shark-$model" }, paints: shark_paints(colors) }
+}
+
 // `(id, shell rgb)`, the default color first; empty for unknown series.
-fn color_variants(name: str) -> Vec<(str, u32)> {
+fn color_variants(name: str) -> Vec<(str, u32)> { mouse_series(name).paints.clone() }
+
+/// The file of a mouse in assets/photos without ".webp", empty when there is none.
+fn photo_name(name: str, color: str) -> str {
+    let series = mouse_series(name)
+    // The one color its maker shows no picture of.
+    if series.id.is_empty() || (series.id == "v3" && color == "pink") { return "" }
+    "${series.id}-$color"
+}
+
+fn mouse_series(name: str) -> Series {
     let m = std.text.ascii_lower_str(name)
-    // Attack Shark reuses the names X11 and R1; the paints below are ATK's.
-    if m.starts_with("attack shark") { return [] }
+    // Attack Shark reuses names of ATK and VXE.
+    if m.starts_with("attack shark") { return shark_series(m) }
     let v2 = m.contains("2.0") || m.contains("v2") || m.contains("v3")
     if m.contains("g502") {
         let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))
-        return if hero { g502_hero_paints() } else { g502_x_paints() }
+        return if hero { Series { id: "g502-hero", paints: g502_hero_paints() } } else { Series { id: "g502-x", paints: g502_x_paints() } }
     }
     if m.contains("a9") {
-        if m.contains("mag") { return a9_mag_paints() }
-        if m.contains("sprigatito") { return a9_sprigatito_paints() }
-        if m.contains("wireless charging") { return a9_gold_paints() }
-        if m.contains("a9 se 3.0") || m.contains("a9 2.0 nk") { return a9_white_first_paints() }
-        return a9_paints()
+        if m.contains("mag") { return Series { id: "a9-mag", paints: a9_mag_paints() } }
+        if m.contains("sprigatito") { return Series { id: "a9", paints: a9_sprigatito_paints() } }
+        if m.contains("wireless charging") { return Series { id: "a9", paints: a9_gold_paints() } }
+        if m.contains("a9 se 3.0") || m.contains("a9 2.0 nk") { return Series { id: "a9", paints: a9_white_first_paints() } }
+        return Series { id: "a9", paints: a9_paints() }
     }
     if m.contains("x1") {
         let new = v2 || m.contains("extreme") || m.contains("gt") || m.contains("air")
-        return if new { x1_v2_paints() } else { x1_v1_paints() }
+        return if new { Series { id: "x1-v2", paints: x1_v2_paints() } } else { Series { id: "x1", paints: x1_v1_paints() } }
     }
     if m.contains("f1") {
         let new = v2 || m.contains("extreme") || m.contains("ultimate") || m.contains("leviatan")
-        return if new { f1_v2_paints() } else { f1_v1_paints() }
+        return if new { Series { id: "f1-v2", paints: f1_v2_paints() } } else { Series { id: "f1", paints: f1_v1_paints() } }
     }
-    if m.contains("z1") { return if v2 { z1_v2_paints() } else { z1_v1_paints() } }
-    if m.contains("u2") { return if v2 { u2_v2_paints() } else { u2_v1_paints() } }
-    if m.contains("y9") { return y9_paints() }
-    if m.contains("zero") { return zero_paints() }
-    if m.contains("duckbill") { return duckbill_paints() }
-    if m.contains("ghost") { return ghost_paints() }
-    if m.contains("phantom") { return phantom_paints() }
-    if m.contains("fierce") { return fierce_x_paints() }
-    if m.contains("arc 01") || m.contains("arc01") { return arc01_paints() }
-    if m.contains("mad r") || m.contains("madr") { return madr_paints() }
-    if m.contains("r1") { return r1_paints() }
-    if m.contains("v3") { return v3_paints() }
-    []
+    if m.contains("z1") { return if v2 { Series { id: "z1-v2", paints: z1_v2_paints() } } else { Series { id: "z1", paints: z1_v1_paints() } } }
+    if m.contains("u2") { return if v2 { Series { id: "u2-v2", paints: u2_v2_paints() } } else { Series { id: "u2", paints: u2_v1_paints() } } }
+    if m.contains("y9") { return Series { id: "y9", paints: y9_paints() } }
+    if m.contains("zero") { return Series { id: "zero", paints: zero_paints() } }
+    if m.contains("duckbill") { return Series { id: "duckbill", paints: duckbill_paints() } }
+    if m.contains("ghost") { return Series { id: "ghost", paints: ghost_paints() } }
+    if m.contains("phantom") { return Series { id: "phantom", paints: phantom_paints() } }
+    if m.contains("fierce") { return Series { id: "fierce-x", paints: fierce_x_paints() } }
+    if m.contains("arc 01") || m.contains("arc01") { return Series { id: "arc01", paints: arc01_paints() } }
+    if m.contains("mad r") || m.contains("madr") { return Series { id: "madr", paints: madr_paints() } }
+    if m.contains("r1") { return Series { id: "r1", paints: r1_paints() } }
+    if m.contains("v3") { return Series { id: "v3", paints: v3_paints() } }
+    Series {}
 }

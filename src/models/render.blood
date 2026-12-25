@@ -124,7 +124,9 @@ fn shade_sample(r: Raster, mesh: MouseMesh, looks: [Finish; 11], camera: Camera,
     let c = mesh.vertices[mesh.indices[base + 2].to_u64()]
     let p = mix3(a.pos, b.pos, c.pos, u, v, k)
     let n = unit3(mix3(a.normal, b.normal, c.normal, u, v, k))
-    let hit_at = surface(mesh.shape, M3 { x: p.x * mesh.scale.x, y: p.y * mesh.scale.y, z: p.z * mesh.scale.z }, n)
+    // The triangles of a marked mesh never reach across two parts.
+    let hit_at = if mesh.shape == .Marked { Surface { part: mesh.parts[mesh.indices[base].to_u64()], ao: 1.0 } }
+        else { surface(mesh.shape, M3 { x: p.x * mesh.scale.x, y: p.y * mesh.scale.y, z: p.z * mesh.scale.z }, n) }
     (hit_at.part, shade(looks[hit_at.part.to_u64()], rotate(n, camera), unit3(view), hit_at.ao))
 }
 

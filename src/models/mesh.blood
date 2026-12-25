@@ -11,6 +11,8 @@ struct MouseMesh {
     shape: Shape = Shape.X1
     vertices: Vec<MeshVertex> = []
     indices: Vec<u32> = []
+    /// The part of every vertex, for `Shape.Marked` only.
+    parts: Vec<u8> = []
     scale: M3 = M3 {}
     radius: f32 = 1.0
 }
@@ -76,6 +78,8 @@ fn gm_mesh(raw: [u8], slug: str) -> MouseMesh {
         }
         span[i] = std.num.max(hi - lo[i], 0.00001)
     }
+    let shape = shape_of(slug)
+    let parts: Vec<u8> = []
     let vertices = Vec.with_capacity<MeshVertex>(count)
     let max2 = 1.0f32
     for i in 0..count {
@@ -85,6 +89,7 @@ fn gm_mesh(raw: [u8], slug: str) -> MouseMesh {
         let z = gm_coord(raw, at + 4, lo[2], span[2])
         max2 = std.num.max(max2, x*x + y*y + z*z)
         vertices.push(MeshVertex { pos: M3 { x,y,z }, normal: oct_normal(raw[at+6], raw[at+7]) })
+        if shape == .Marked { parts.push(std.num.min(raw[at+8], PART_BASE)) }
     }
     let indices = Vec.with_capacity<u32>(3 * triangles)
     let index = 0i64
@@ -95,5 +100,5 @@ fn gm_mesh(raw: [u8], slug: str) -> MouseMesh {
         indices.push(index.to_u32())
     }
     let scale = M3 { x: 64.245 / span[0], y: 39.931 / span[1], z: 127.671 / span[2] }
-    MouseMesh { shape: shape_of(slug), vertices: move vertices, indices: move indices, scale, radius: std.f32.sqrt(max2) }
+    MouseMesh { shape, vertices: move vertices, indices: move indices, parts: move parts, scale, radius: std.f32.sqrt(max2) }
 }
