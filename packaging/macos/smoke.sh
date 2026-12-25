@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts the packaged app twice with an empty home folder, in demo mode and as on a first start, and takes
-# pictures. For the CI: it fails when the app does not start or ends by itself.
+# Starts the packaged app twice with an empty home folder, in demo mode and as on a first start, clicks a
+# few things and takes pictures. For the CI: it fails when the app does not start or ends by itself.
 # Usage: smoke.sh <dmg> <out_dir>
 set -uo pipefail
 DMG="${1:?dmg}"
@@ -12,9 +12,10 @@ cp -R "$WORK/dmg/GearApp.app" "$WORK/"
 hdiutil detach "$WORK/dmg" >/dev/null
 codesign --verify --deep "$WORK/GearApp.app" || echo "smoke: the signature does not verify"
 file "$WORK/GearApp.app/Contents/MacOS/gearapp"
+clang -O1 -framework ApplicationServices "$(dirname "$0")/click.c" -o "$WORK/click" || exit 1
 FAILED=0
 
-try() { # name, seconds, demo or empty
+try() { # name, seconds, demo or empty, clicks
   local home="$WORK/home-$1" log="$OUT/$1.log" args=()
   mkdir -p "$home"
   [ -n "$3" ] && args=(--demo) && export GEARAPP_FORCE_DEMO=1
@@ -22,6 +23,15 @@ try() { # name, seconds, demo or empty
   local pid=$!
   sleep "$2"
   screencapture -x "$OUT/$1.png" || echo "smoke: no picture"
+  # What to click, from the upper left corner of the window; "item" is the one in the menu bar.
+  local n=0 at
+  for at in "${@:4}"; do
+    n=$((n + 1))
+    # shellcheck disable=SC2086
+    "$WORK/click" "$pid" $at || echo "smoke: could not click $at"
+    sleep 2
+    screencapture -x "$OUT/$1-$n.png"
+  done
   if kill -0 "$pid" 2>/dev/null; then
     echo "$1: running, $(($(ps -o rss= -p "$pid") / 1024)) MB resident"
     footprint "$pid" 2>/dev/null | grep -m1 -i footprint
@@ -36,8 +46,10 @@ try() { # name, seconds, demo or empty
   tail -20 "$log"
 }
 
-try demo 15 yes
-try first-start 12 ""
+# The gear, back, the same gear near the upper edge, the item in the menu bar, and the yellow button.
+try demo 12 yes "966 27" "160 27" "966 15" "item" "item" "43 27"
+# The start of the setup.
+try first-start 10 "" "125 402"
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
 rm -rf "$WORK"
 exit "$FAILED"
