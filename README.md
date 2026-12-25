@@ -91,4 +91,4 @@ Nếu model của bạn chưa có trong danh sách hoặc không được nhận
 
 ## Giấy phép
 
-GearApp được phát hành theo giấy phép MIT.
+GearApp được phát hành theo [giấy phép MIT](LICENSE).
