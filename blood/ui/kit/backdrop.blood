@@ -1,0 +1,71 @@
+// Radial glow and dot grid behind the device stage.
+namespace gearapp
+
+
+fn ch(c: u32, sh: u32) -> f32 { ((c >> sh) & 255u32).to_f32() }
+
+// The radial glow of kit/backdrop.rs as `n` x `n` straight-alpha sRGB RGBA, dithered.
+fn glow_rgba(n: u32, dark: bool) -> Vec<u8> {
+    let c0: u32 = if dark { 0x435952 } else { 0xf9fbfa }
+    let c1: u32 = if dark { 0x293b37 } else { 0xeaf0ee }
+    let c2: u32 = if dark { 0x21302d } else { 0xe1eae7 }
+    let cy: f32 = if dark { 0.42 } else { 0.39 }
+    let out: Vec<u8> = Vec.with_capacity((n * n * 4).to_u64())
+    let seed: u32 = 0x4a67
+    for j in 0..n {
+        for i in 0..n {
+            let dx = ((i.to_f32() + 0.5) / n.to_f32() - 0.47) / 0.53
+            let dy = ((j.to_f32() + 0.5) / n.to_f32() - cy) / (1.0 - cy)
+            let r = std.f32.min(((dx * dx + dy * dy) / 2.0).sqrt(), 1.0)
+            let lower = r < 0.6
+            let t = if lower { r / 0.6 } else { (r - 0.6) / 0.4 }
+            let a = if lower { c0 } else { c1 }
+            let b = if lower { c1 } else { c2 }
+            for sh in [16u32, 8u32, 0u32] {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                let dither = (seed >> 16).to_f32() / 65536.0
+                out.push(std.f32.floor(ch(a, sh) + (ch(b, sh) - ch(a, sh)) * t + dither).to_u32().to_u8())
+            }
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+// The dot grid of kit/backdrop.rs, painted on the open stack/col (call before its first child).
+// `x0`,`w`,`h`: the stage in window coordinates; the caller's box starts at (x0, 0).
+fn dot_grid<Msg>(mut v: ui.View<Msg>, x0: f32, y0: f32, w: f32, h: f32, p: Palette) {
+    let gy0 = y0 + h * 0.12
+    let gy1 = y0 + h * 0.83
+    let rows = std.f32.floor((gy1 - gy0) / 18.0)
+    let top = std.f32.round(gy0 + ((gy1 - gy0) - rows * 18.0) / 2.0)
+    let sx = std.f32.round(x0 + std.f32.rem_euclid(w, 18.0) / 2.0 - 9.0)
+    if sx > x0 { sx = sx - 18.0 }
+    // 2x2 device-pixel dots; linear blending needs a different alpha than sRGB (measured).
+    let base = if p.dark > 0.5 { 0.095 } else { 0.27 }
+    let r: f32 = 0.0
+    while r < rows {
+        let fade = std.f32.min(std.f32.min((r + 0.5) / 7.0, (rows - r - 0.5) / 7.0), 1.0)
+        if fade > 0.05 {
+            let ink = ui.Color { a: base * fade, ..p.grid_dot }
+            let x = sx + 9.0
+            while x < x0 + w {
+                if x > x0 {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0 - x0, top + r * 18.0 + 8.0 - y0, 2.0, 2.0), fill: ink })
+                }
+                x += 18.0
+            }
+        }
+        r += 1.0
+    }
+}
+
+
+// Uploads the light and dark glow once per window.
+fn load_backdrop(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
+    if s.backdrop_ready { return }
+    s.backdrop_ready = r.with_window(0) { mut w =>
+        s.glow_light = w.upload_image(glow_rgba(256, false), 256, 256)
+        s.glow_dark = w.upload_image(glow_rgba(256, true), 256, 256)
+    }
+}

@@ -1,0 +1,82 @@
+namespace gearapp
+
+// A button action: a named action, or `KeyCombo` with a HID modifier mask and key code.
+@derive(std.Json)
+struct MouseBind {
+    name: str = ""
+    mods: u64 = 0
+    key: u64 = 0
+}
+
+fn mouse_slots() -> Vec<str> {
+    ["Left", "Right", "Middle", "Back", "Forward", "Dpi", "DpiDown", "DpiUp", "Profile", "ScrollLeft", "ScrollRight"]
+}
+
+fn mouse_slot_index(slot: str) -> u64 {
+    let slots = mouse_slots()
+    for i in 0..slots.len() {
+        if slots[i] == slot { return i }
+    }
+    255
+}
+
+fn mouse_default_bind(index: u64, logitech: bool) -> MouseBind {
+    let names = [
+        "LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "DpiCycle",
+        "DpiDown", "DpiUp", "ProfileCycle", "ScrollLeft", "ScrollRight",
+    ]
+    MouseBind { name: if logitech && index == 5 { "DpiShift" } else { names[index].clone() } }
+}
+
+fn mouse_bind_text(b: MouseBind) -> str {
+    if b.name != "KeyCombo" { return b.name.clone() }
+    "KeyCombo { modifiers: ${b.mods}, keycode: ${b.key} }"
+}
+
+// Consumer page usage of a media action, 0 when `name` is not one.
+fn media_usage(name: str) -> u64 {
+    match name {
+        "PlayPause" => 0xcd
+        "NextTrack" => 0xb5
+        "PrevTrack" => 0xb6
+        "VolumeUp" => 0xe9
+        "VolumeDown" => 0xea
+        "Mute" => 0xe2
+        _ => 0
+    }
+}
+
+fn media_name(usage: u64) -> str {
+    match usage {
+        0xcd => "PlayPause"
+        0xb5 => "NextTrack"
+        0xb6 => "PrevTrack"
+        0xe9 => "VolumeUp"
+        0xea => "VolumeDown"
+        0xe2 => "Mute"
+        _ => ""
+    }
+}
+
+struct BindRequest {
+    slot: u64 = 255
+    bind: MouseBind = MouseBind {}
+}
+
+fn parse_bind_request(args: str) -> BindRequest {
+    try {
+        let root = std.json.Cursor.new(args)
+        let slot = mouse_slot_index(root.field("slot")?.as_str()?)
+        let binding = root.field("binding")?
+        if binding.kind()? == .Str {
+            return BindRequest { slot, bind: MouseBind { name: binding.as_str()? } }
+        }
+        let combo = binding.field("KeyCombo")?
+        let mods = combo.field("modifiers")?.as_u64()?
+        let key = combo.field("keycode")?.as_u64()?
+        if mods > 255 || key > 255 { return BindRequest {} }
+        BindRequest { slot, bind: MouseBind { name: "KeyCombo", mods, key } }
+    } catch {
+        std.json.Bad { .. } => BindRequest {}
+    }
+}

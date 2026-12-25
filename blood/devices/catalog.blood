@@ -1,0 +1,327 @@
+namespace gearapp
+
+// ATK Hub hardware identifiers. BitMouse and COMPX reuse CID/MID pairs.
+struct UsbModel { name: str = "", sensor: str = "", led: bool = false, far: bool = false }
+
+fn bitmouse_model(cid:u64, mid:u64) -> UsbModel {
+    match (cid * 256 + mid) {
+        0x0101 => UsbModel { name: "ATK ZERO", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0102 => UsbModel { name: "ATK A9 Ultimate 3.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0103 => UsbModel { name: "ATK Ghost Ultimate", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0104 => UsbModel { name: "ATK A9 Mini +", sensor: "Paw3955Master", led: false, far: true }
+        0x0106 => UsbModel { name: "ATK A9 Air +", sensor: "Paw3955Master", led: false, far: true }
+        0x0107 => UsbModel { name: "ATK A9 ULTRA MAX 2.0 +", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0108 => UsbModel { name: "ATK ZERO +", sensor: "Paw3955Master", led: false, far: true }
+        0x0109 => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master", led: false, far: true }
+        0x010a => UsbModel { name: "ATK PHANTOM ULTIMATE", sensor: "Paw3955Master", led: false, far: true }
+        0x010c => UsbModel { name: "ATK X1 ULTIMATE 2.0+", sensor: "Paw3955Master", led: false, far: true }
+        0x010d => UsbModel { name: "ATK X1 Ultra Max 2.0 + Tri-Mode", sensor: "Paw3955Master", led: false, far: true }
+        0x010e => UsbModel { name: "ATK X1 Air+", sensor: "Paw3955Master", led: false, far: true }
+        0x010f => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master", led: false, far: true }
+        0x0110 => UsbModel { name: "ATK A9 Mini", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0111 => UsbModel { name: "ATK F1 V3 ULTIMATE+", sensor: "Paw3955Master", led: false, far: true }
+        0x0112 => UsbModel { name: "ATK F1 V3 ULTIMATE+", sensor: "Paw3955Master", led: false, far: true }
+        0x0113 => UsbModel { name: "ATK F1 V3 ULTRA MAX", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0115 => UsbModel { name: "ATK PHANTOM ULTIMATE", sensor: "Paw3955Master", led: false, far: true }
+        0x0116 => UsbModel { name: "ATK A9 Ultimate", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0118 => UsbModel { name: "ATK ZERO + GENGAR EDITION", sensor: "Paw3955Master", led: false, far: true }
+        0x011a => UsbModel { name: "ATK A9 Air", sensor: "Paw3950Ultra", led: false, far: true }
+        0x011b => UsbModel { name: "ATK F1 V3 ULTIMATE", sensor: "Paw3950Ultra", led: false, far: false }
+        0x011c => UsbModel { name: "ATK F1 V3 ULTIMATE+", sensor: "Paw3955Master", led: false, far: false }
+        0x0123 => UsbModel { name: "ATK Flux 9", sensor: "Paw3955Master", led: false, far: true }
+        0x0124 => UsbModel { name: "ATK PHANTOM ULTIMATE", sensor: "Paw3955Master", led: false, far: true }
+        0x0201 => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3395Ultra", led: false, far: false }
+        0x0202 => UsbModel { name: "ATK A9 SE NK", sensor: "Paw3311", led: false, far: false }
+        0x0203 => UsbModel { name: "ATK A9 2.0 NK", sensor: "Paw3395Se", led: false, far: false }
+        0x0204 => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3395Ultra", led: false, far: false }
+        0x0205 => UsbModel { name: "VXE V3 NK", sensor: "Paw3311", led: false, far: false }
+        0x0206 => UsbModel { name: "VXE V3 PRO NK", sensor: "Paw3395Se", led: false, far: false }
+        0x0207 => UsbModel { name: "VXE V3 Plus", sensor: "Paw3395Ultra", led: false, far: false }
+        0x0208 => UsbModel { name: "VXE R1 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x0209 => UsbModel { name: "VXE R1 S NK", sensor: "Paw3311", led: true, far: false }
+        0x020d => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x020e => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x020f => UsbModel { name: "VXE V3 PRO Max", sensor: "Core26K", led: false, far: false }
+        0x0210 => UsbModel { name: "ATK X1 SE Nearlink", sensor: "Paw3395Se", led: true, far: false }
+        0x0211 => UsbModel { name: "VXE R1 PRO MAX 2.0 NK", sensor: "Paw3950Ultra", led: true, far: false }
+        0x0213 => UsbModel { name: "VXE R2 SE NK", sensor: "Paw3315", led: true, far: false }
+        0x0214 => UsbModel { name: "ATK A9 NB ULTRA", sensor: "Paw3950Ultra", led: true, far: false }
+        0x0215 => UsbModel { name: "VXE V3 NK", sensor: "Paw3315", led: false, far: false }
+        0x0216 => UsbModel { name: "VXE R1 SE+", sensor: "Core26K", led: true, far: false }
+        0x0219 => UsbModel { name: "ATK U2 Plus NK", sensor: "Paw3950Ultra", led: true, far: false }
+        0x021a => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3950Dm", led: false, far: false }
+        0x021b => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3950Dm", led: false, far: false }
+        0x021c => UsbModel { name: "VXE R1 NK", sensor: "Core26K", led: true, far: false }
+        0x021d => UsbModel { name: "ATK A9 3.0 NK", sensor: "Core26K", led: false, far: false }
+        0x021e => UsbModel { name: "VXE V3 PRO NK", sensor: "Core26K", led: false, far: false }
+        0x021f => UsbModel { name: "VXE R1 S NK", sensor: "Paw3315", led: true, far: false }
+        0x0220 => UsbModel { name: "ATK A9 SE 3.0 NK", sensor: "Paw3315", led: false, far: false }
+        0x0221 => UsbModel { name: "ATK X1 SE NK", sensor: "Core26K", led: false, far: false }
+        0x0222 => UsbModel { name: "ATK A9 Plus 3.0 NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x0223 => UsbModel { name: "ATK A9 Pro Max 3.0 NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x0226 => UsbModel { name: "ATK A9 3.0 NK", sensor: "Core26K", led: false, far: false }
+        0x0227 => UsbModel { name: "ATK A9 SE 3.0 NK", sensor: "Paw3315", led: false, far: false }
+        0x0228 => UsbModel { name: "ATK A9 Plus 3.0 NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x0229 => UsbModel { name: "ATK A9 Pro Max 3.0 NK", sensor: "Paw3950Ultra", led: false, far: false }
+        0x022a => UsbModel { name: "VXE R1 SE+", sensor: "Core26K", led: false, far: false }
+        0x022b => UsbModel { name: "VXE R1 NK", sensor: "Core26K", led: false, far: false }
+        0x022c => UsbModel { name: "VXE R1 S NK", sensor: "Paw3315", led: true, far: false }
+        0x022d => UsbModel { name: "VXE V3 NK", sensor: "Paw3315", led: false, far: false }
+        0x0230 => UsbModel { name: "VXE V3 Silent NK", sensor: "Paw3315", led: false, far: false }
+        0x0231 => UsbModel { name: "VXE V3 Pro Silent NK", sensor: "Core26K", led: false, far: false }
+        0x0232 => UsbModel { name: "ATK X1 V3 SE NK", sensor: "Core26K", led: true, far: false }
+        0x0801 => UsbModel { name: "ATK ZERO +", sensor: "Paw3955Master", led: false, far: true }
+        _ => UsbModel {}
+    }
+}
+
+fn compx_model(cid:u64, mid:u64) -> UsbModel {
+    match (cid * 256 + mid) {
+        0x0102 => UsbModel { name: "ATK Duckbill Ultra", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0103 => UsbModel { name: "ATK A9 Ultimate", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0104 => UsbModel { name: "ATK ZERO EX", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0105 => UsbModel { name: "ATK Y9 Ultimate", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0106 => UsbModel { name: "ATK A9 ULTRA MAX 2.0", sensor: "Paw3395Ultra", led: false, far: true }
+        0x0107 => UsbModel { name: "ATK F1 EXTREME 2.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0108 => UsbModel { name: "ATK F1 Ultimate 2.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0109 => UsbModel { name: "ATK X1 EXTREME 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x010a => UsbModel { name: "ATK X1 Ultimate 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x010b => UsbModel { name: "ATK X1 Ultra Max 2.0", sensor: "Paw3395Ultra", led: true, far: true }
+        0x010c => UsbModel { name: "ATK F1 Ultra Max 2.0", sensor: "Paw3395Ultra", led: false, far: true }
+        0x010d => UsbModel { name: "ATK F1 LEVIATAN 2.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x010f => UsbModel { name: "ATK A9 Ultra Max 2.0 Tri-Mode", sensor: "Paw3395Ultra", led: false, far: true }
+        0x0110 => UsbModel { name: "ATK U2 Ultimate 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0111 => UsbModel { name: "ATK U2 Mini 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0112 => UsbModel { name: "ATK U2 Ultra Max 2.0", sensor: "Paw3395Ultra", led: true, far: true }
+        0x0113 => UsbModel { name: "ATK Z1 Ultimate 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0114 => UsbModel { name: "VXE R1 Ultra", sensor: "Paw3395Ultra", led: true, far: true }
+        0x0115 => UsbModel { name: "ATK A9 Air", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0116 => UsbModel { name: "ATK X1 EXTREME GT", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0117 => UsbModel { name: "ATK Ghost EXTREME", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0118 => UsbModel { name: "ATK Ghost Ultimate", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0119 => UsbModel { name: "ATK Duckbill EXTREME", sensor: "Paw3950Ultra", led: true, far: true }
+        0x011a => UsbModel { name: "ATK ZERO", sensor: "Paw3950Ultra", led: true, far: true }
+        0x011b => UsbModel { name: "ATK A9 Mini", sensor: "Paw3950Ultra", led: false, far: true }
+        0x011c => UsbModel { name: "ATK A9 Mini", sensor: "Paw3950Ultra", led: false, far: true }
+        0x011e => UsbModel { name: "ATK PHANTOM EXTREME", sensor: "Paw3955Master", led: true, far: true }
+        0x011f => UsbModel { name: "ATK A9 Mini +", sensor: "Paw3955Master", led: false, far: true }
+        0x0120 => UsbModel { name: "ATK X1 Ultra Max 2.0", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0121 => UsbModel { name: "ATK F1 Ultra Max 2.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0125 => UsbModel { name: "ATK A9 Ultra Max 2.0 Tri-Mode", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0126 => UsbModel { name: "ATK A9 ULTRA MAX 2.0", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0127 => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master", led: false, far: true }
+        0x0128 => UsbModel { name: "ATK A9 Air +", sensor: "Paw3955Master", led: false, far: true }
+        0x012a => UsbModel { name: "ATK X1 Air +", sensor: "Paw3955Master", led: true, far: true }
+        0x012d => UsbModel { name: "ATK X1 EXTREME 2.0 +", sensor: "Paw3955Master", led: true, far: true }
+        0x012e => UsbModel { name: "ATK X1 Ultimate 2.0 +", sensor: "Paw3955Master", led: true, far: true }
+        0x012f => UsbModel { name: "ATK ZERO EX +", sensor: "Paw3955Master", led: false, far: true }
+        0x0130 => UsbModel { name: "ATK Ghost EXTREME +", sensor: "Paw3955Master", led: true, far: true }
+        0x0131 => UsbModel { name: "ATK Ghost Ultimate +", sensor: "Paw3955Master", led: true, far: true }
+        0x0132 => UsbModel { name: "ATK U2 Ultimate 2.0 +", sensor: "Paw3955Master", led: true, far: true }
+        0x0133 => UsbModel { name: "ATK U2 Mini 2.0 +", sensor: "Paw3955Master", led: true, far: true }
+        0x0134 => UsbModel { name: "ATK A9 Mini +", sensor: "Paw3955Master", led: false, far: true }
+        0x0135 => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master", led: false, far: true }
+        0x0136 => UsbModel { name: "ATK A9 Air +", sensor: "Paw3955Master", led: false, far: true }
+        0x0137 => UsbModel { name: "ATK PHANTOM ULTIMATE", sensor: "Paw3955Master", led: false, far: true }
+        0x013a => UsbModel { name: "ATK F1 V3 EXTREME +", sensor: "Paw3955Master", led: false, far: true }
+        0x013b => UsbModel { name: "ATK F1 Ultimate 2.0 +", sensor: "Paw3955Master", led: false, far: true }
+        0x013c => UsbModel { name: "ATK F1 V3 LEVIATAN +", sensor: "Paw3955Master", led: false, far: true }
+        0x013d => UsbModel { name: "ATK X1 Air +", sensor: "Paw3955Master", led: true, far: true }
+        0x013e => UsbModel { name: "ATK F1 V3 ULTIMATE +", sensor: "Paw3955Master", led: false, far: true }
+        0x013f => UsbModel { name: "ATK F1 V3 ULTIMATE +", sensor: "Paw3955Master", led: false, far: true }
+        0x0140 => UsbModel { name: "ATK F1 V3 ULTIMATE +", sensor: "Paw3955Master", led: false, far: true }
+        0x0142 => UsbModel { name: "ATK Y9 Ultimate +", sensor: "Paw3955Master", led: false, far: true }
+        0x0143 => UsbModel { name: "ATK Z1 Ultimate 2.0 +", sensor: "Paw3955Master", led: true, far: true }
+        0x0147 => UsbModel { name: "ATK A9 Wireless Charging", sensor: "Paw3955Master", led: false, far: true }
+        0x014b => UsbModel { name: "ATK A9 Ultimate Silent", sensor: "Paw3955Master", led: false, far: true }
+        0x014c => UsbModel { name: "ATK X1 Ultimate 2.0 Silent", sensor: "Paw3955Master", led: true, far: true }
+        0x0150 => UsbModel { name: "ATK ARC 01 ULTIMATE+", sensor: "Paw3955Master", led: false, far: true }
+        0x0154 => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
+        0x0155 => UsbModel { name: "ATK F1 V3 ULTIMATE", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0156 => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: true, far: true }
+        0x0157 => UsbModel { name: "ATK X1 Ultra Max 2.0", sensor: "Paw3950Dm", led: true, far: true }
+        0x0158 => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
+        0x015a => UsbModel { name: "ATK F1 V3 PIKACHU Edition", sensor: "Paw3955Master", led: false, far: true }
+        0x015b => UsbModel { name: "ATK A9 Mini SPRIGATITO Edition", sensor: "Paw3955Master", led: false, far: true }
+        0x015c => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
+        0x015e => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
+        0x0201 => UsbModel { name: "ATK Dragonfly F1 PRO", sensor: "Paw3395", led: true, far: true }
+        0x0202 => UsbModel { name: "ATK Dragonfly F1 PRO", sensor: "Paw3395", led: true, far: true }
+        0x0203 => UsbModel { name: "ATK Dragonfly F1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x0204 => UsbModel { name: "ATK Dragonfly F1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x0205 => UsbModel { name: "ATK Dragonfly F1 MOBA", sensor: "Paw3395", led: true, far: true }
+        0x0206 => UsbModel { name: "ATK Dragonfly F1 MOBA", sensor: "Paw3395", led: true, far: true }
+        0x0207 => UsbModel { name: "VXE R1 PRO", sensor: "Paw3395", led: true, far: true }
+        0x0208 => UsbModel { name: "VXE R1 PRO", sensor: "Paw3395", led: true, far: true }
+        0x020b => UsbModel { name: "VXE R1", sensor: "Paw3395", led: true, far: true }
+        0x020c => UsbModel { name: "VXE R1", sensor: "Paw3395", led: true, far: true }
+        0x0213 => UsbModel { name: "ATK Dragonfly F1S", sensor: "Paw3395", led: true, far: true }
+        0x0214 => UsbModel { name: "ATK Dragonfly Dragonfly F1S", sensor: "Paw3395", led: true, far: true }
+        0x021b => UsbModel { name: "VXE R1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x021c => UsbModel { name: "VXE R1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x021d => UsbModel { name: "VXE R1SE", sensor: "Paw3395Se", led: true, far: true }
+        0x021e => UsbModel { name: "VXE R1SE", sensor: "Paw3395Se", led: true, far: true }
+        0x021f => UsbModel { name: "VXE R1SE+", sensor: "Paw3395Se", led: true, far: true }
+        0x0220 => UsbModel { name: "VXE R1SE+", sensor: "Paw3395Se", led: true, far: true }
+        0x0221 => UsbModel { name: "ATK Dragonfly F1 MOBA", sensor: "Paw3395", led: true, far: true }
+        0x0222 => UsbModel { name: "VXE R1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x0224 => UsbModel { name: "ATK F1 PRO", sensor: "Paw3950", led: true, far: true }
+        0x0225 => UsbModel { name: "ATK F1 PRO MAX", sensor: "Paw3950", led: true, far: true }
+        0x0226 => UsbModel { name: "ATK X1 PRO", sensor: "Paw3950", led: true, far: true }
+        0x0227 => UsbModel { name: "ATK X1 PRO MAX", sensor: "Paw3950", led: true, far: true }
+        0x0228 => UsbModel { name: "ATK Z1 PRO", sensor: "Paw3950", led: true, far: true }
+        0x0229 => UsbModel { name: "ATK Z1 PRO MAX", sensor: "Paw3950", led: true, far: true }
+        0x022a => UsbModel { name: "ATK F1 Ultimate", sensor: "Paw3950Ultra", led: false, far: true }
+        0x022b => UsbModel { name: "ATK X1 Ultra", sensor: "Paw3950Ultra", led: true, far: true }
+        0x022c => UsbModel { name: "ATK FIERCE X", sensor: "Paw3950Ultra", led: true, far: true }
+        0x022d => UsbModel { name: "ATK F1 Ultra", sensor: "Paw3950Ultra", led: false, far: true }
+        0x022e => UsbModel { name: "ATK X1 Ultimate", sensor: "Paw3950Ultra", led: true, far: true }
+        0x022f => UsbModel { name: "MAD R MAJOR", sensor: "Paw3950", led: true, far: true }
+        0x0230 => UsbModel { name: "ATK Dragonfly F1 PRO MAX Elden", sensor: "Paw3395", led: true, far: true }
+        0x0231 => UsbModel { name: "MAD R", sensor: "Paw3395", led: true, far: true }
+        0x0232 => UsbModel { name: "ATK F1 EXTREME", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0234 => UsbModel { name: "ATK Dragonfly F1 PRO MAX JOJO", sensor: "Paw3395", led: true, far: true }
+        0x0235 => UsbModel { name: "ATK Z1 Ultra", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0236 => UsbModel { name: "MAD R +", sensor: "Paw3395", led: true, far: true }
+        0x0237 => UsbModel { name: "MAD R MAJOR+", sensor: "Paw3950", led: true, far: true }
+        0x0238 => UsbModel { name: "ATK F1 LEVIATAN", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0239 => UsbModel { name: "VXE R1 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x023f => UsbModel { name: "VXE R1S+", sensor: "Paw3311", led: true, far: true }
+        0x0240 => UsbModel { name: "ATK U2 MINI", sensor: "Paw3950", led: true, far: true }
+        0x0241 => UsbModel { name: "ATK U2 Ultimate", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0242 => UsbModel { name: "ATK U2 Ultra", sensor: "Paw3950", led: true, far: true }
+        0x0243 => UsbModel { name: "VXE R1 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x0246 => UsbModel { name: "ATK X1 EXTREME", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0248 => UsbModel { name: "VXE V3 NK", sensor: "Paw3311", led: true, far: false }
+        0x0249 => UsbModel { name: "VXE V3 PRO NK", sensor: "Paw3395Se", led: true, far: false }
+        0x024c => UsbModel { name: "ATK X1 S NK", sensor: "Paw3395", led: true, far: false }
+        0x024d => UsbModel { name: "ATK X1 SE NK", sensor: "Paw3395Se", led: true, far: false }
+        0x024e => UsbModel { name: "ATK U2 Plus NK", sensor: "Paw3395", led: true, far: false }
+        0x024f => UsbModel { name: "ATK U2 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x0253 => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3395", led: false, far: false }
+        0x0254 => UsbModel { name: "ATK A9 NK", sensor: "Paw3395Se", led: false, far: false }
+        0x0255 => UsbModel { name: "ATK A9 Pro Max", sensor: "Paw3395Ultra", led: false, far: true }
+        0x0257 => UsbModel { name: "ATK A9 Ultra", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0258 => UsbModel { name: "ATK A9 SE NK", sensor: "Paw3311", led: false, far: false }
+        0x0259 => UsbModel { name: "ATK X1 Lite", sensor: "Paw3395", led: true, far: false }
+        0x025a => UsbModel { name: "ATK X1E", sensor: "Paw3395Se", led: true, far: true }
+        0x025c => UsbModel { name: "ATK U2 SE NK", sensor: "Paw3311", led: true, far: false }
+        0x025d => UsbModel { name: "DRAGONFLY F1 V2 Plus NK", sensor: "Paw3395", led: true, far: false }
+        0x025e => UsbModel { name: "DRAGONFLY F1 V2 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x025f => UsbModel { name: "DRAGONFLY F1 V2 SE NK", sensor: "Paw3311", led: true, far: false }
+        0x0260 => UsbModel { name: "ATK Y9 Plus NK", sensor: "Paw3395", led: true, far: false }
+        0x0261 => UsbModel { name: "ATK Y9 NK", sensor: "Paw3395Se", led: true, far: false }
+        0x0262 => UsbModel { name: "ATK Y9 SE NK", sensor: "Paw3311", led: true, far: false }
+        0x0263 => UsbModel { name: "ATK A9", sensor: "Paw3395Se", led: false, far: true }
+        0x0264 => UsbModel { name: "ATK U2 Pro Max", sensor: "Paw3395Ultra", led: true, far: true }
+        0x0268 => UsbModel { name: "ATK Dragonfly F1 PRO", sensor: "Paw3395", led: true, far: true }
+        0x0269 => UsbModel { name: "ATK Dragonfly F1 PRO MAX", sensor: "Paw3395", led: true, far: true }
+        0x026a => UsbModel { name: "ATK Dragonfly F1 MOBA", sensor: "Paw3395", led: true, far: true }
+        0x026b => UsbModel { name: "ATK A9 X", sensor: "Paw3395Se", led: true, far: true }
+        0x026c => UsbModel { name: "ATK Y9 PRO MAX", sensor: "Paw3950", led: false, far: true }
+        0x026d => UsbModel { name: "ATK U2", sensor: "Paw3395Se", led: true, far: true }
+        0x026e => UsbModel { name: "DRAGONFLY F1 V2 PRO MAX", sensor: "Paw3395Ultra", led: true, far: true }
+        0x0272 => UsbModel { name: "VXE R1 UlTRA", sensor: "Paw3395", led: true, far: true }
+        0x0273 => UsbModel { name: "ATK A9 NB ULTRA", sensor: "Paw3950Ultra", led: false, far: true }
+        0x0274 => UsbModel { name: "VXE R1SE+", sensor: "Paw3395Se", led: true, far: true }
+        0x0275 => UsbModel { name: "VXE R1 S NK", sensor: "Paw3311", led: true, far: false }
+        0x0278 => UsbModel { name: "ATK A9 NB", sensor: "Paw3395Se", led: false, far: true }
+        0x0279 => UsbModel { name: "VXE X3", sensor: "Paw3315", led: true, far: true }
+        0x027a => UsbModel { name: "VXE X3 Pro", sensor: "Paw3395Se", led: true, far: true }
+        0x027b => UsbModel { name: "VXE X3 Turbo", sensor: "Paw3395Se", led: true, far: true }
+        0x027c => UsbModel { name: "ATK U2 Plus NK", sensor: "Paw3950Ultra", led: true, far: false }
+        0x027d => UsbModel { name: "VXE R1 PRO", sensor: "Paw3950Ultra", led: true, far: true }
+        0x027e => UsbModel { name: "VXE R1 PRO MAX", sensor: "Paw3950Ultra", led: true, far: true }
+        0x027f => UsbModel { name: "VXE R1", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0280 => UsbModel { name: "ATK U2 Pro Max", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0281 => UsbModel { name: "ATK A9 NB ULTRA +", sensor: "Paw3955Master", led: false, far: true }
+        0x0282 => UsbModel { name: "VXE R1SE+ Silent", sensor: "Paw3395Se", led: true, far: false }
+        0x0283 => UsbModel { name: "Flow 7", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0284 => UsbModel { name: "ATK X1 S NK", sensor: "Paw3950Ultra", led: true, far: false }
+        0x0285 => UsbModel { name: "MAD R+", sensor: "Paw3950Ultra", led: true, far: true }
+        0x0286 => UsbModel { name: "ATK A9 MAG", sensor: "Paw3955Master", led: false, far: true }
+        0x0287 => UsbModel { name: "ATK X1 MAG", sensor: "Paw3955Master", led: false, far: true }
+        0x0288 => UsbModel { name: "VXE R1SE+", sensor: "Core26K", led: true, far: true }
+        0x0289 => UsbModel { name: "VXE R1SE+ Silent", sensor: "Core26K", led: true, far: true }
+        _ => UsbModel {}
+    }
+}
+
+fn bitmouse_pid(pid:u64) -> UsbModel {
+    match pid {
+        0x11DB => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3395Ultra" }
+        0x1264 => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3395Ultra" }
+        0x1301 => UsbModel { name: "ATK A9 Pro Max 2.0 NK", sensor: "Paw3395Ultra" }
+        0x1338 => UsbModel { name: "ATK A9 Pro Max 3.0 NK", sensor: "Paw3950Ultra" }
+        0x1350 => UsbModel { name: "ATK A9 Pro Max 3.0 NK", sensor: "Paw3950Ultra" }
+        0x1222 => UsbModel { name: "ATK A9 SE NK", sensor: "Paw3311" }
+        0x130F => UsbModel { name: "ATK A9 SE 3.0 NK", sensor: "Paw3315" }
+        0x134D => UsbModel { name: "ATK A9 SE 3.0 NK", sensor: "Paw3315" }
+        0x1223 => UsbModel { name: "ATK A9 2.0 NK", sensor: "Paw3395Se" }
+        0x1305 => UsbModel { name: "ATK A9 3.0 NK", sensor: "Core26K" }
+        0x134E => UsbModel { name: "ATK A9 3.0 NK", sensor: "Core26K" }
+        0x1224 => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3395Ultra" }
+        0x1263 => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3395Ultra" }
+        0x1300 => UsbModel { name: "ATK A9 Plus NK", sensor: "Paw3395Ultra" }
+        0x1337 => UsbModel { name: "ATK A9 Plus 3.0 NK", sensor: "Paw3950Ultra" }
+        0x134F => UsbModel { name: "ATK A9 Plus 3.0 NK", sensor: "Paw3950Ultra" }
+        0x1211 => UsbModel { name: "ATK A9 Ultimate 3.0", sensor: "Paw3950Ultra" }
+        0x1287 => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master" }
+        0x12F1 => UsbModel { name: "ATK A9 Ultimate +", sensor: "Paw3955Master" }
+        0x128F => UsbModel { name: "ATK A9 ULTRA MAX 2.0 +", sensor: "Paw3950Ultra" }
+        0x1268 => UsbModel { name: "ATK A9 Mini", sensor: "Paw3950Ultra" }
+        0x1251 => UsbModel { name: "ATK A9 Mini +", sensor: "Paw3955Master" }
+        0x1343 => UsbModel { name: "ATK A9 Air", sensor: "Paw3950Ultra" }
+        0x1288 => UsbModel { name: "ATK A9 Air +", sensor: "Paw3955Master" }
+        0x12D0 => UsbModel { name: "ATK A9 NB ULTRA", sensor: "Paw3950Ultra" }
+        0x1314 => UsbModel { name: "ATK A9 Ultimate", sensor: "Paw3950Ultra" }
+        _ => UsbModel {}
+    }
+}
+
+fn usb_paw3315() -> Vec<u64> {
+    [
+        131172, 262344, 393516, 524688, 655860, 787032, 1049276, 1180448, 1311620, 1442792,
+        1573964, 1836208, 1967380, 2098552, 2229724, 2491968, 2623140, 2754312, 2885484, 3278900,
+        3410072, 3541244, 3672416, 3803588, 3934760, 4197004, 4328176, 4459348, 4590520, 4721692,
+        4983936, 5115108, 5246280, 5377452, 5508624, 5770868, 5902040, 6033212, 6295556, 6557800,
+        6688972, 6820144, 6951316, 7082488, 7213660, 7475904, 7607076, 7738248, 7869420, 8000592,
+        8262836, 8394008, 8525180, 8656352, 8787524, 9049768, 9180940, 9443284, 9574456, 9836700,
+        9967872, 10099044, 10230216, 10361388, 10492560, 10754804, 10885976, 11017148, 11148320, 11279492,
+        11541736, 11672908, 11804080, 11935252, 12066424, 12328668, 12591012, 12722184, 12853356, 13115600,
+        13246772, 13377944, 13509116, 13640288, 13771460, 14033704, 14164876, 14296048, 14427220, 14558392,
+        14820636, 14951808, 15082980, 15214152, 15345324, 15738741, 15869913, 16001085, 16132257, 16394501,
+        16525673, 16656845, 16788017, 16919189, 17181433, 17312605, 17443777, 17574949, 17706121, 17837293,
+        18099537, 18230709, 18361881, 18493053, 18886469, 19017641, 19148813, 19279985, 19411157, 19673401,
+        19804573, 19935745, 20066917, 20198089, 20460333, 20591505, 20722677, 20853849, 20985021, 21116193,
+        21378437, 21509609, 21640781, 21903125, 22165369, 22296541, 22427713, 22558885, 22690057, 22952301,
+        23083473, 23214645, 23345817, 23476989, 23739233, 23870405, 24001577, 24132749, 24263921, 24395093,
+        24657337, 24788509, 25050853, 25182025, 25444269, 25575441, 25706613, 25837785, 25968957, 26231201,
+        26362373, 26493545, 26624717, 26755889, 27018133, 27149305, 27280477, 27411649, 27542821, 27673993,
+        27936237, 28198580, 28329752, 28460924, 28723168, 28854340, 28985512, 29116684, 29247856, 29510100,
+        29641272, 29772444, 29903616, 30034788, 30297032, 30428204, 30559376, 30690548, 30821720, 31083964,
+    ]
+}
+fn usb_paw3395se() -> Vec<u64> {
+    [
+        131172, 262344, 393516, 524688, 655860, 787032, 1049276, 1180448, 1311620, 1442792,
+        1573964, 1836208, 1967380, 2098552, 2229724, 2360896, 2492068, 2754312, 2885484, 3147828,
+        3279000, 3541244, 3672416, 3803588, 3934760, 4065932, 4197104, 4459348, 4590520, 4721692,
+        4852864, 4984036, 5115208, 5377452, 5508624, 5639796, 5770968, 5902140, 6295556, 6426728,
+        6557900, 6689072, 6820244, 7082488, 7213660, 7344832, 7476004, 7607176, 7738348, 8000592,
+        8131764, 8262936, 8394108, 8525280, 8787524, 8918696, 9049868, 9312212, 9443384, 9705628,
+        9836800, 9967972, 10099144, 10230316, 10361488, 10623732, 10754904, 10886076, 11017248, 11148420,
+        11410664, 11541836, 11673008, 11804180, 11935352, 12066524, 12459940, 12591112, 12722284, 12853456,
+        12984628, 13246872, 13378044, 13509216, 13640388, 13771560, 14033804, 14164976, 14296148, 14427320,
+        14558492, 14689664, 14951908, 15083080, 15214252, 15476597, 15607769, 15870013, 16001185, 16132357,
+        16263529, 16394701, 16656945, 16788117, 16919289, 17050461, 17181633, 17312805, 17575049, 17706221,
+        17837393, 17968565, 18099737, 18230909, 18624325, 18755497, 18886669, 19017841, 19280085, 19411257,
+        19542429, 19673601, 19804773, 19935945, 20198189, 20329361, 20460533, 20591705, 20722877, 20854049,
+        21116293, 21247465, 21378637, 21640981, 21903225, 22034397, 22165569, 22296741, 22427913, 22559085,
+        22821329, 22952501, 23083673, 23214845, 23346017, 23477189, 23739433, 23870605, 24001777, 24132949,
+        24264121, 24526365, 24788709, 24919881, 25051053, 25182225, 25444469, 25575641, 25706813, 25837985,
+        25969157, 26100329, 26362573, 26493745, 26624917, 26756089, 26887261, 27149505, 27280677, 27411849,
+        27543021, 27805364, 28067608, 28198780, 28329952, 28461124, 28592296, 28723468, 28985712, 29116884,
+        29248056, 29379228, 29510400, 29772644, 29903816, 30034988, 30166160, 30297332, 30428504, 30690748,
+    ]
+}

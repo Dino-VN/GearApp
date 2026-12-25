@@ -1,0 +1,58 @@
+namespace gearapp.i18n
+
+test "builtin vi and en have the same keys" {
+    let s = I18n.builtin()
+    let .Some(vi) = s.locales.get_view("vi") else { assert false; return }
+    let .Some(en) = s.locales.get_view("en") else { assert false; return }
+    assert vi.name == "Tiếng Việt"
+    assert en.name == "English"
+    assert vi.strings.len() == en.strings.len()
+    assert vi.strings.len() > 300
+    vi.strings.for_each { k, _ => assert en.strings.contains(k) }
+}
+
+test "fallbacks and placeholders" {
+    let s = I18n.builtin()
+    assert s.tr("vi", "nav.devices") == "Thiết bị"
+    assert s.tr("en", "nav.devices") == "Devices"
+    assert s.tr("fr", "nav.settings") == "Settings"
+    assert s.tr("vi-VN", "nav.settings") == "Cài đặt"
+    assert s.tr("vi", "nonexistent.translation.key") == "nonexistent.translation.key"
+    assert s.tr_fmt("en", "perf.stage_profile_meta", [("stage", "2"), ("profile", "1")]) == "Stage 2 · Profile 1"
+    assert s.tr_fmt("vi", "overview.profile_n", [("n", "3")]) == "Hồ sơ 3"
+    assert format_template("{a} {b}", [("a", "{b}"), ("b", "ok")]) == "{b} ok"
+    assert format_template("{x} {a", [("a", "1")]) == "{x} {a"
+    assert format_template("đ{a}ữ {", [("a", "ế")]) == "đếữ {"
+}
+
+test "custom locales and overrides from a directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("loc")?
+        std.sys.write_text("loc/ja.json", r#"{"_code": "ja", "_name": "日本語", "nav.devices": "デバイス"}"#)?
+        std.sys.write_text("loc/vi.json", r#"{"_code": "vi", "nav.devices": "Chuột của tôi"}"#)?
+        std.sys.write_text("loc/de.json", r#"{"_name": "Deutsch", "nav.devices": "Geräte"}"#)?
+        std.sys.write_text("loc/bad.json", "{")?
+        let s = I18n.builtin()
+        s.merge_dir("loc")
+        let metas = s.available()
+        let codes = ""
+        for m in metas { codes.push(m.code); codes.push(" ") }
+        assert codes == "vi en de ja "
+        assert metas[0].name == "Tiếng Việt"
+        assert s.tr("vi", "nav.devices") == "Chuột của tôi"
+        assert s.tr("vi", "nav.settings") == "Cài đặt"
+        assert s.tr("ja", "nav.devices") == "デバイス"
+        assert s.tr("ja", "nav.settings") == "Settings"
+        assert s.tr("de", "nav.devices") == "Geräte"
+    }
+}
+
+namespace gearapp
+
+test "t follows the chosen language" {
+    let s = State {}
+    assert t(s, "nav.devices") == "Thiết bị"
+    s.prefs.language = "en"
+    assert t(s, "nav.devices") == "Devices"
+    assert tf(s, "overview.profile_n", [("n", "3")]).contains("3")
+}

@@ -1,0 +1,72 @@
+// Text helpers. Linux draws every weight with the regular outline, like the Rust app.
+namespace gearapp
+
+
+// Linux: user face slots which all point at the desktop font. Elsewhere: the system font's weights 0..3.
+const F_REG: u8 = 16u8
+const F_MED: u8 = 17u8
+const F_SEMI: u8 = 18u8
+const F_BOLD: u8 = 19u8
+
+fn on_linux() -> bool { std.os.target_os() == 0u8 }
+
+fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, if on_linux() { face } else { face - 16u8 }) }
+
+fn load_fonts(mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
+    if !on_linux() { return }
+    for face in [F_REG, F_MED, F_SEMI, F_BOLD] { r.font(face, "Adwaita Sans") }
+}
+
+// GPUI's default line height: phi * font size, rounded to whole pixels.
+fn line_h(size: f32) -> f32 { std.f32.round(size * 1.618034) }
+
+// One line of text in a GPUI-sized line box. Hugs its width.
+fn say<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    say_lh(mut v, key, text, size, face, ink, line_h(size))
+}
+
+fn say_lh<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, lh: f32) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(ink) })
+    let w = std.f32.ceil(v.measure_text(text, font(size, face)))
+    v.text_box(key, text, .Fixed { pt: w }, .Fixed { pt: lh }, st)
+}
+
+// `.flex_1().min_w_0().truncate()`: fills the free width and ends in an ellipsis when too long.
+fn say_fill<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(ink) })
+    v.text_box(key, text, .Fill, .Fixed { pt: line_h(size) }, st)
+}
+
+// Greedy word wrap at `max_w`, like GPUI's paragraph wrap.
+fn wrap_lines<Msg>(mut v: ui.View<Msg>, text: str, f: ui.Font, max_w: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let next = if line.len() == 0 { word.clone() } else { "$line $word" }
+        if line.len() > 0 && v.measure_text(next, f) > max_w {
+            lines.push(move line)
+            line = word.clone()
+        } else {
+            line = move next
+        }
+    }
+    if line.len() > 0 { lines.push(move line) }
+    lines
+}
+
+// Paragraph with an explicit line height (Blood's own wrapping uses the font's pitch, not phi).
+fn para<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, max_w: f32, lh: f32) {
+    let lines = wrap_lines(mut v, text, font(size, face), max_w)
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(ink) })
+    v.col(key, ui.Box { w: .Fixed { pt: max_w } }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: lh } }) { mut v => v.text_box("l", lines[i], .Fill, .Fill, st) }
+        }
+    }
+}
+
+
+fn is_english(s: State) -> bool { s.prefs.language == "en" }
+
+// Short interface text which has no locale key in the Rust app (`tr_pair`).
+fn tr(s: State, vi: str, en: str) -> str { if is_english(s) { en.clone() } else { vi.clone() } }

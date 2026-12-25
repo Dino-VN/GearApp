@@ -1,0 +1,141 @@
+namespace gearapp
+
+fn mouse_dock(s: State, _d: Device, mut v: ui.View<Msg>) {
+    let page = pick(s, "mouse")
+    v.row("mouse-tabs", ui.Box { justify: .Center, gap: 6.0, align: .Center }) { mut v =>
+        chip(s, mut v, "dpi", "Độ nhạy", page == 0, .Pick { key: "mouse", value: 0 })
+        chip(s, mut v, "sense", "Hiệu suất", page == 1, .Pick { key: "mouse", value: 1 })
+        chip(s, mut v, "keys", "Gán nút", page == 2, .Pick { key: "mouse", value: 2 })
+        chip(s, mut v, "test", "Kiểm tra", page == 3, .Pick { key: "mouse", value: 3 })
+    }
+}
+
+fn mouse_stage(s: State, d: Device, mut v: ui.View<Msg>) {
+    model_stage(s, d, is_wide(mut v), mut v)
+    if pick(s, "mouse") == 3 { mouse_test_input(mut v) }
+}
+
+fn mouse_panel(s: State, d: Device, mut v: ui.View<Msg>) {
+    let row = ui.Box { gap: 7.0, align: .Center }
+    if num(d, "profile_count") > 1 {
+        v.row("profiles", row) { mut v =>
+            note(s, mut v, "label", "Hồ sơ")
+            for i in 0..num(d, "profile_count") {
+                chip(s, mut v, "p$i", "P${i + 1}", i == num(d, "profile_index"),
+                    write(d, "SetProfile", "{\"profile\":$i}"))
+            }
+        }
+    }
+    let page = pick(s, "mouse")
+    match page {
+        1 => mouse_sensor(s, d, mut v)
+        2 => mouse_buttons(s, d, mut v)
+        3 => mouse_tester(s, mut v)
+        _ => mouse_dpi(s, d, mut v)
+    }
+}
+
+// A logarithmic scale keeps ordinary desktop DPI usable even with 45K sensors.
+fn dpi_ratio(dpi: u64, lo: u64, hi: u64) -> f32 {
+    let base = std.f32.ln(lo.to_f32())
+    (std.f32.ln(std.num.clamp(dpi, lo, hi).to_f32()) - base) / (std.f32.ln(hi.to_f32()) - base)
+}
+
+fn dpi_at(ratio: f32, lo: u64, hi: u64) -> u64 {
+    let base = std.f32.ln(lo.to_f32())
+    let dpi = std.f32.exp(base + std.num.clamp(ratio, 0.0, 1.0) * (std.f32.ln(hi.to_f32()) - base))
+    std.num.clamp(std.f32.round(dpi / 50.0).to_u64() * 50, lo, hi)
+}
+
+fn dpi_msg(d: Device, stage: u64, value: u64) -> Msg {
+    write(d, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$value}")
+}
+
+fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
+    let stage = num(d, "active_dpi_index")
+    let lo = num(d, "min_dpi")
+    let hi = num(d, "max_dpi")
+    if lo == 0 || hi <= lo || stage >= num(d, "dpi_count") {
+        note(s, mut v, "missing", "Chưa đọc được các mức DPI.")
+        return
+    }
+    let current = num(d, "dpi_$stage")
+    let row = ui.Box { gap: 8.0, align: .Center }
+    heading(s, mut v, "stage", "Mức ${stage + 1}    ·    $lo – $hi DPI")
+    v.row("adjust", row) { mut v =>
+        chip(s, mut v, "minus", "−50", false, dpi_msg(d, stage, std.num.max(lo, std.num.max(current, 50) - 50)))
+        v.space()
+        heading(s, mut v, "dpi-value", "$current DPI")
+        v.space()
+        chip(s, mut v, "plus", "+50", false, dpi_msg(d, stage, std.num.min(hi, current + 50)))
+    }
+    ui.kit.slider(mut v, "dpi", "Độ nhạy DPI", dpi_ratio(current, lo, hi),
+        ui.kit.SliderSpec { width: 288.0 }, if enabled(s, 128) { .Dark } else { .Light }) { pos => dpi_msg(d, stage, dpi_at(pos, lo, hi)) }
+    heading(s, mut v, "levels", "Các mức DPI")
+    for i in 0..num(d, "dpi_count") {
+        let value = num(d, "dpi_$i")
+        v.row("stage$i", row) { mut v =>
+            let color = num(d, "color_$i", 0xff886c).to_u32()
+            let dot = v.style(ui.Style { bg: .Some(ink(color)), radius: 7.0 })
+            v.rect("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: dot })
+            note(s, mut v, "name", "Mức ${i + 1}")
+            v.space()
+            chip(s, mut v, "set", "$value DPI", stage == i, write(d, "SetActiveDpiStage", "{\"stage_index\":$i}"))
+        }
+    }
+    if !flag(d, "is_logitech") {
+        let palette: Vec<u64> = [0xe05a3a, 0x4481e8, 0x34b36c, 0xe8a92c, 0xa85ce8, 0x24b0bd, 0xeb70a5, 0xebf0ee]
+        note(s, mut v, "label", "Màu mức DPI")
+        v.row("colors", row) { mut v =>
+            for c in palette {
+                let style = v.style(ui.Style {
+                    radius: 14.0, bg: .Some(ui.Color.from_rgb(c.to_u32(), 1.0)),
+                    color: .Some(ui.Color.from_rgb(0x06161c, 1.0))
+                })
+                let mark = if c == num(d, "color_$stage") { "✓" } else { " " }
+                v.button_box("c$c", mark, .Fixed(28.0), .Fixed(28.0), style,
+                    write(d, "SetStageColor", stage_color_args(stage, c)))
+            }
+        }
+    }
+    if flag(d, "has_dpi_led") { mouse_led(s, d, mut v) }
+}
+
+fn stage_color_args(stage: u64, color: u64) -> str {
+    "{\"stage_index\":$stage,\"color\":[${color / 65536},${color / 256 % 256},${color % 256}]}"
+}
+
+fn led_msg(d: Device, enabled: bool, mode: u64, brightness: u64, speed: u64) -> Msg {
+    write(d, "SetDpiLed", "{\"enabled\":$enabled,\"mode\":$mode,\"brightness\":$brightness,\"speed\":$speed}")
+}
+
+fn mouse_led(s: State, d: Device, mut v: ui.View<Msg>) {
+    let on = flag(d, "dpi_led_enabled")
+    let mode = num(d, "dpi_led_mode", 1)
+    let bright = num(d, "dpi_led_brightness")
+    let speed = num(d, "dpi_led_speed")
+    let row = ui.Box { gap: 7.0, align: .Center }
+    heading(s, mut v, "indicator", "Đèn báo DPI")
+    v.row("led", row) { mut v =>
+        chip(s, mut v, "off", "Tắt", !on, led_msg(d, false, mode, bright, speed))
+        chip(s, mut v, "steady", "Sáng tĩnh", on && mode == 1, led_msg(d, true, 1, bright, speed))
+        chip(s, mut v, "pulse", "Nhịp thở", on && mode == 2, led_msg(d, true, 2, bright, speed))
+    }
+    if on {
+        let labels = ["Thấp", "Vừa", "Cao"]
+        v.row("brightness", row) { mut v =>
+            note(s, mut v, "label", "Độ sáng")
+            for i in 0..3u64 {
+                chip(s, mut v, "b$i", labels[i], i == bright, led_msg(d, true, mode, i, speed))
+            }
+        }
+        if mode == 2 {
+            v.row("speed", row) { mut v =>
+                note(s, mut v, "label", "Tốc độ")
+                for i in 0..3u64 {
+                    chip(s, mut v, "s$i", labels[i], i == speed, led_msg(d, true, mode, bright, i))
+                }
+            }
+        }
+    }
+}

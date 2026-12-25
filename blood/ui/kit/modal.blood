@@ -1,0 +1,56 @@
+// Modal window frame: dimmed backdrop, centered card, title and close button.
+namespace gearapp
+
+// Declare it as the last child of the root stack (see `modal_layer`). `w`: card width.
+// Escape and a click outside send `on_close`. The body gets a column with 14 pt gaps, 20 pt padding.
+@inline
+fn modal(mut v: ui.View<Msg>, key: str, title: str, w: f32, p: Palette, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    modal_card(mut v, key, w, p, on_close) { mut v =>
+        v.col("in", ui.Box { gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            modal_head(mut v, title, p, on_close.clone())
+            body(mut v)
+        }
+    }
+}
+
+fn modal_head(mut v: ui.View<Msg>, title: str, p: Palette, move on_close: Msg) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        say_fill(mut v, "title", title, 16.5, F_SEMI, p.ink)
+        btn_icon(mut v, "close", .Close, title, 32.0, 15.0, p.sub, p.paper, p, move on_close)
+    }
+}
+
+// The frame without title and padding.
+@inline
+fn modal_card(mut v: ui.View<Msg>, key: str, w: f32, p: Palette, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let veil = ui.Color { a: 1.0 - std.f32.pow(1.0 - p.veil_a, 2.2), ..p.veil }
+    let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(veil), fade_enter: true })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
+        v.rect("outside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(on_close.clone())
+        v.key(.Escape, ui.Mods {}, on_close.clone())
+        v.decorative()
+        let card = v.style(card_shadow(p, ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(p.paper), radius: 16.0
+            border_w: 1.0, border: .Some(p.ctrl_edge), clip_children: true
+        }))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.col("card", ui.Box { w: px(w), style: card }) { mut v => body(mut v) }
+        }
+    }
+}
+
+// Title, message, cancel and confirm.
+fn confirm_modal(mut v: ui.View<Msg>, title: str, message: str, cancel: str, confirm: str, danger: bool, p: Palette, on_cancel: Msg, on_confirm: Msg) {
+    modal(mut v, "confirm", title, 420.0, p, on_cancel) { mut v =>
+        para(mut v, "body", message, 12.5, F_REG, p.sub, 378.0, 18.0)
+        v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            btn(mut v, "cancel", cancel, p, .Hug, 32.0, on_cancel.clone())
+            if danger {
+                btn_danger(mut v, "ok", confirm, p, on_confirm.clone())
+            } else {
+                btn_primary(mut v, "ok", confirm, p, on_confirm.clone())
+            }
+        }
+    }
+}

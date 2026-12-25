@@ -1,0 +1,101 @@
+namespace gearapp
+
+@derive(std.Json)
+struct KbLight {
+    mode: u64
+    brightness: u64
+    speed: u64
+    color: Vec<u64>
+    dazzle: bool
+    option: u64
+}
+
+fn kb_light(d: Device, zone: str, field: str, value: u64, color: Vec<u64> = []) -> Msg {
+    let rgb = KbLight {
+        mode: num(d, "$zone.mode"), brightness: num(d, "$zone.brightness")
+        speed: num(d, "$zone.speed"), option: num(d, "$zone.option")
+        dazzle: flag(d, "$zone.dazzle")
+        color: [num(d, "$zone.color.0"), num(d, "$zone.color.1"), num(d, "$zone.color.2")]
+    }
+    match field {
+        "brightness" => rgb.brightness = value
+        "speed" => rgb.speed = value
+        "option" => rgb.option = value
+        "color" => { rgb.color = color.clone()
+            rgb.dazzle = false }
+        "dazzle" => rgb.dazzle = !rgb.dazzle
+        _ => {
+            rgb.mode = value
+            if value > 0 && rgb.brightness == 0 {
+                rgb.brightness = if zone == "rgb" { num(d, "max_brightness", 4) } else { 4 }
+            }
+        }
+    }
+    write(d, if zone == "rgb" { "KbSetRgb" } else { "KbSetSideRgb" }, "{\"rgb\":${std.json.encode(rgb)}}")
+}
+
+fn kb_lighting(s: State, d: Device, slot: u64, mut v: ui.View<Msg>) {
+    let proto = txt(d, "proto")
+    let color = flag(d, "supports_rgb_color")
+    let mode = num(d, "rgb.mode")
+    let effects = kb_modes(proto, color, flag(d, "supports_mchose_mode6"))
+    heading(s, mut v, "effect", "Hiệu ứng ánh sáng")
+    for r in 0..((effects.len() + 1) / 2) {
+        v.row("effects$r", ui.Box { gap: 5.0 }) { mut v =>
+            for i in (r * 2)..std.num.min((r + 1) * 2, effects.len()) {
+                let (id, label) = effects[i]
+                chip(s, mut v, "mode$id", label, id == mode, kb_light(d, "rgb", "mode", id))
+            }
+        }
+    }
+    if proto == "AulaS75Pro" && (mode is 10 | 11 | 12 | 16 | 18) {
+        let dirs: Vec<str> = if mode == 10 { ["Trái","Phải","Lên","Xuống"] } else { ["Trái","Phải"] }
+        kb_choices(s, mut v, "dir", "Hướng", num(d, "rgb.option"), dirs) { i => kb_light(d, "rgb", "option", i) }
+    }
+    let bright = num(d, "rgb.brightness")
+    let speed = num(d, "rgb.speed")
+    kb_step(s, mut v, "brightness", "Độ sáng  ·  $bright", bright, 0, num(d, "max_brightness"), 1) { i => kb_light(d, "rgb", "brightness", i) }
+    kb_step(s, mut v, "speed", "Tốc độ  ·  $speed", speed, num(d, "min_speed"), num(d, "max_speed"), 1) { i => kb_light(d, "rgb", "speed", i) }
+    let custom = flag(d, "supports_per_key_rgb") && mode == num(d, "per_key_rgb_mode", 256) && slot < 255
+    if color || custom {
+        let source = if custom { "per_key_rgb.$slot" } else { "rgb.color" }
+        let palette: Vec<(str, u64)> = [("Đỏ",0xff3855), ("Cam",0xff9e25), ("Vàng",0xffeb00), ("Lục",0x00ff70), ("Lam",0x008aff), ("Tím",0xb04dff), ("Trắng",0xffffff), ("Tắt",0)]
+        if custom { note(s, mut v, "per", "Chỉ đổi màu phím đã chọn") }
+        for r in 0..2u64 {
+            v.row("palette$r",ui.Box { gap: 4.0 }) { mut v =>
+                for j in (r * 4)..((r + 1) * 4) {
+                    let item = palette[j]
+                    let (name, hex) = item
+                    if !color && hex != 0 && hex != 0xffffff { continue }
+                    let rgb: Vec<u64> = [hex / 65536, (hex / 256) % 256, hex % 256]
+                    let selected = rgb[0] == num(d,"$source.0") && rgb[1] == num(d,"$source.1") && rgb[2] == num(d,"$source.2")
+                    let action = if custom {
+                        write(d,"KbSetPerKeyRgb","{\"colors\":[[$slot,${std.json.encode(rgb)}]]}")
+                    } else { kb_light(d, "rgb", "color", 0, rgb) }
+                    chip(s, mut v, name, name, selected, move action)
+                }
+            }
+        }
+        if !custom {
+            kb_switch(s, mut v,"rainbow","Đa sắc",flag(d, "rgb.dazzle"),kb_light(d, "rgb", "dazzle", 0))
+        }
+    }
+    if d.n.contains("side_rgb.mode") {
+        kb_choices(s, mut v,"side","Đèn viền",num(d,"side_rgb.mode"),["Tắt","Tĩnh","Nhịp thở","Neon","Sóng"]) { i => kb_light(d,"side_rgb","mode",i) }
+        let side = num(d,"side_rgb.brightness")
+        kb_step(s, mut v,"side_b","Độ sáng viền  ·  $side",side,0,4,1) { i => kb_light(d,"side_rgb","brightness",i) }
+    }
+    if d.n.contains("aula_side_bar_mode") {
+        let modes: Vec<str> = if proto == "AulaS75Pro" { ["Tắt","Bật"] } else { ["Tắt","Dải sáng","Nhịp thở","Tĩnh"] }
+        let knob = num(d,"aula_knob_mode")
+        kb_choices(s, mut v,"bar","Đèn cạnh",num(d,"aula_side_bar_mode"),modes) { i =>
+            write(d,"KbSetAulaExtras","{\"knob_mode\":$knob,\"side_bar_mode\":$i}")
+        }
+    }
+    if d.n.contains("rk_sleep_code") {
+        let current = std.num.max(1u64,num(d,"rk_sleep_code")) - 1
+        kb_choices(s, mut v,"sleep","Hẹn tắt đèn",current,["5 phút","10 phút","20 phút","30 phút","Tắt"]) { i =>
+            write(d,"KbSetRkSleep","{\"sleep_code\":${i + 1}}")
+        }
+    }
+}

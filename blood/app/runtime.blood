@@ -1,0 +1,287 @@
+/// One turn of the main loop: carries requests from the interface to the background tasks and
+/// their answers back into `State`. Port of `GearCore::tick` in the Rust app/core.rs.
+namespace gearapp
+
+const BANNER_TIME: u64 = 4000 * MS
+const ERROR_TIME: u64 = 7000 * MS
+const TOAST_TIME: u64 = 3500 * MS
+const DPI_QUIET: u64 = 2000 * MS
+const HOUR: u64 = 3600_000 * MS
+
+/// Test switches of the Rust debug build: a device id or `keyboard`, and a demo that uses neither
+/// USB devices nor the update check.
+struct TestSetup { initial_device: str = "", force_demo: bool = false }
+
+/// What the main loop remembers but the interface never draws.
+struct Core {
+    setup: TestSetup = TestSetup {}
+    real: Snapshot = Snapshot { scanning: true }
+    writes: WriteQueue = WriteQueue {}
+    alerts: AlertMemory = AlertMemory {}
+    dpi: Map<str, str> = Map.new()
+    dpi_quiet: Map<str, u64> = Map.new()
+    scanned: bool = false
+    banner: str = ""
+    banner_until: u64 = 0
+    toast_until: u64 = 0
+    last_check: u64 = 0
+    notified_version: str = ""
+    attempted_version: str = ""
+    relaunch: bool = false
+    temp_dir: str = ""
+    outbox: Vec<Request> = []
+    jobs: Vec<UpdateJob> = []
+    notices: Vec<Notice> = []
+}
+
+fn Core.start(mut core: Core, mut s: State) {
+    if core.setup.force_demo { s.demo = true }
+    if s.demo { enter_demo(core, mut s) } else { s.snapshot = Snapshot { scanning: true } }
+}
+
+fn enter_demo(core: Core, mut s: State) {
+    s.snapshot = demo_devices()
+    select_first(core, mut s)
+}
+
+fn select_first(core: Core, mut s: State) {
+    let wanted = core.setup.initial_device
+    let id = if s.snapshot.devices.is_empty() { "" } else { s.snapshot.devices[0].id.clone() }
+    for i in 0..s.snapshot.devices.len() {
+        let d = s.snapshot.devices[s.snapshot.devices.len() - 1 - i]
+        if !wanted.is_empty() && (d.id == wanted || d.kind == wanted) { id = d.id.clone() }
+    }
+    let settings = s.settings
+    select_device(mut s, id)
+    s.settings = settings
+}
+
+fn announce(mut s: State, text: str, failed: bool) {
+    s.message = text.clone()
+    s.message_error = failed
+}
+
+fn refused(s: State) -> str {
+    tr(s, "Lệnh bị từ chối. Hãy kiểm tra kết nối và cấu hình.", "The device refused this command. Check the connection and settings.")
+}
+
+/// Handles everything `update` left for the main loop. Returns whether the window must be redrawn.
+fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
+    let changed = core.expire(mut s, now)
+    if s.restart {
+        s.restart = false
+        changed = true
+        if s.demo {
+            enter_demo(core, mut s)
+        } else {
+            s.snapshot = core.real.clone()
+            select_first(core, mut s)
+        }
+    }
+    for raw in std.mem.take(mut s.queue) {
+        core.request(mut s, parse_request(raw), now)
+        changed = true
+    }
+    for request in core.writes.flush_due(now) {
+        if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
+        core.outbox.push(request.clone())
+    }
+    changed
+}
+
+fn Core.expire(mut core: Core, mut s: State, now: u64) -> bool {
+    let changed = false
+    if s.message != core.banner {
+        core.banner = s.message.clone()
+        core.banner_until = now + if s.message_error { ERROR_TIME } else { BANNER_TIME }
+    } else if !s.message.is_empty() && now >= core.banner_until {
+        core.banner = ""
+        s.message = ""
+        s.message_error = false
+        changed = true
+    }
+    if !s.toast.is_empty() && now >= core.toast_until { s.toast = ""; changed = true }
+    changed
+}
+
+fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
+    if request.op == "RescanAll" {
+        if core.real.devices.is_empty() && !s.demo { s.snapshot.scanning = true }
+        core.outbox.push(move request)
+        return
+    }
+    if s.demo {
+        if request.op == "KbFactoryReset" { reset_demo_device(mut s, request.id); return }
+        if !apply_to(mut s.snapshot.devices, request) { announce(mut s, refused(s), true) }
+        return
+    }
+    let _ = apply_to(mut s.snapshot.devices, request)
+    if is_dpi_op(request.op) {
+        core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET)
+        for d in s.snapshot.devices { if d.id == request.id { core.dpi.insert(d.id.clone(), dpi_state(d)) } }
+    }
+    for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
+}
+
+fn reset_demo_device(mut s: State, id: str) {
+    for fresh in demo_devices().devices {
+        for i in 0..s.snapshot.devices.len() { if fresh.id == id && s.snapshot.devices[i].id == id { s.snapshot.devices[i] = fresh.clone() } }
+    }
+}
+
+fn dpi_state(d: Device) -> str {
+    let stage = num(d, "active_dpi_index")
+    "$stage:${num(d, "dpi_$stage")}"
+}
+
+fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
+    match move event {
+        .Scanning => {
+            core.real.scanning = true
+            if !s.demo { s.snapshot.scanning = true }
+        }
+        .Rejected { id, op } => {
+            core.writes.forget(id)
+            announce(mut s, refused(s), true)
+        }
+        .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
+    }
+}
+
+fn has_device(devices: Vec<Device>, id: str) -> bool {
+    for d in devices { if d.id == id { return true } }
+    false
+}
+
+fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u64) {
+    let gone = ""
+    let added = ""
+    for old in core.real.devices {
+        if has_device(snapshot.devices, old.id) { continue }
+        if gone.is_empty() { gone = device_title(old) }
+        core.writes.forget(old.id)
+        core.alerts.forget(old.id)
+        let _ = core.dpi.remove(old.id)
+        if s.live_device == old.id { s.live_device = "" }
+    }
+    for d in snapshot.devices { if added.is_empty() && !has_device(core.real.devices, d.id) { added = device_title(d) } }
+    if core.scanned && !(gone.is_empty() && added.is_empty()) {
+        s.toast_connected = gone.is_empty()
+        s.toast = if gone.is_empty() { tf(s, "notify.device_connected", [("device", added.clone())]) } else { tf(s, "notify.device_disconnected", [("device", gone.clone())]) }
+        core.toast_until = now + TOAST_TIME
+    }
+    core.scanned = true
+
+    core.writes.protect(mut snapshot.devices, now)
+    core.note_dpi(s, snapshot.devices, now)
+    if !snapshot.notice.is_empty() && snapshot.notice != core.real.notice && !s.demo { announce(mut s, snapshot.notice, true) }
+    core.real = snapshot.clone()
+    if core.setup.force_demo { return }
+    if !snapshot.devices.is_empty() { s.demo = false }
+    if s.demo { return }
+    s.snapshot = move snapshot
+    if !has_device(s.snapshot.devices, s.selected) { select_first(core, mut s) }
+    for notice in core.alerts.check(s) { core.notices.push(Notice { tag: notice.tag.clone(), title: notice.title.clone(), body: notice.body.clone() }) }
+}
+
+/// A DPI change nobody made in the app comes from the button on the mouse.
+fn Core.note_dpi(mut core: Core, s: State, devices: Vec<Device>, now: u64) {
+    for d in devices {
+        if d.kind != "mouse" || !d.online { continue }
+        let state = dpi_state(d)
+        let quiet = (core.dpi_quiet.lookup(d.id) ?? 0) > now || core.writes.touches_dpi(d.id)
+        if core.dpi.lookup(d.id) is .Some(before) && before != state && !quiet && s.prefs.dpi_change_alert {
+            let stage = num(d, "active_dpi_index")
+            core.notices.push(dpi_notice(s, device_title(d), stage, num(d, "dpi_$stage")))
+        }
+        core.dpi.insert(d.id.clone(), state)
+    }
+}
+
+fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
+    if s.update is .Checking | .Downloading { .. } | .InstalledRestarting { .. } { return }
+    core.last_check = now
+    if manual { core.attempted_version = "" }
+    s.update = .Checking
+    core.jobs.push(.Check { manual })
+}
+
+fn Core.install_update(mut core: Core, mut s: State) {
+    let release = match s.update { .Available { release } => release.clone(), _ => return }
+    s.update = .Downloading { version: release.version.clone() }
+    core.jobs.push(.Install { release, temp_dir: core.temp_dir.clone() })
+}
+
+fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
+    if !s.prefs.auto_check_updates || core.setup.force_demo { return }
+    let hours = std.num.clamp(s.prefs.update_check_interval_hours.to_u64(), 1, 168)
+    if core.last_check == 0 || now - core.last_check >= hours * HOUR { core.check_updates(mut s, false, now) }
+}
+
+fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
+    match move event {
+        .Checked { release: .None, .. } => s.update = .UpToDate { checked_version: gearapp.updater.CURRENT_VERSION.clone() }
+        .Checked { release: .Some(release), manual } => {
+            let version = release.version.clone()
+            let automatic = s.prefs.auto_check_updates && s.prefs.auto_install_updates && release.asset_download_url is .Some(_) && core.attempted_version != version
+            s.update = .Available { release }
+            let kind = if automatic { "installing" } else { "available" }
+            if automatic || manual || core.notified_version != version {
+                core.notices.push(Notice { tag: "gearapp-update", title: tf(s, "notify.update_${kind}_title", [("version", version.clone())]), body: t(s, "notify.update_${kind}_body") })
+            }
+            core.notified_version = version.clone()
+            if automatic {
+                core.attempted_version = version.clone()
+                core.install_update(mut s)
+            }
+        }
+        .CheckFailed { message, manual } => s.update = if manual { .Error { message } } else { .Idle }
+        .Installed { version } => {
+            announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false)
+            s.update = .InstalledRestarting { version }
+            core.relaunch = true
+        }
+        .InstallFailed { message } => {
+            announce(mut s, message, true)
+            s.update = .Error { message }
+        }
+    }
+}
+
+fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys } {
+    for effect in std.mem.take(mut s.effects) {
+        match effect {
+            .SavePrefs => save_prefs(mut s)
+            .Autostart => {
+                if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(_) {
+                    s.prefs.launch_at_login = gearapp.autostart.is_enabled()
+                    announce(mut s, tr(s, "Không thể đổi chế độ tự khởi động", "Cannot change launch at login"), true)
+                }
+                save_prefs(mut s)
+            }
+            .CheckUpdate => core.check_updates(mut s, true, now)
+            .InstallUpdate => core.install_update(mut s)
+            .ReloadLocales => s.i18n = gearapp.i18n.I18n.load()
+            .OpenLocales => if gearapp.i18n.locales_dir() is .Some(dir) {
+                std.sys.Fs.make_dir_all(dir) ?? ()
+                let _ = gearapp.process.open(dir)
+            }
+            .TestNotification => core.notices.push(test_notice(s))
+        }
+    }
+    for notice in std.mem.take(mut core.notices) { let _ = notify(notice.tag, notice.title, notice.body) }
+}
+
+fn test_notice(s: State) -> Notice {
+    for d in s.snapshot.devices {
+        if d.id == s.selected && d.kind == "mouse" {
+            let stage = num(d, "active_dpi_index")
+            return dpi_notice(s, device_title(d), stage, num(d, "dpi_$stage"))
+        }
+    }
+    dpi_notice(s, "ATK X1 Ultra Max 2.0", 1, 800)
+}
+
+fn save_prefs(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if (try s.prefs.save()) is .Err(_) { announce(mut s, tr(s, "Không thể lưu cài đặt", "Cannot save the settings"), true) }
+}

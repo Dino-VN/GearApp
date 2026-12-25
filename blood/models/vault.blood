@@ -1,0 +1,121 @@
+namespace gearapp
+
+// The GM3D v1 publisher's public key. Only authenticated ciphertext is decrypted.
+const GM3D_PUBLISHER: str = "7b4baed1fa38fb9b5d584413c4946c6a96fdb97d401509bd02841cd3b8ed7aae"
+
+extern service Crypto {
+    fn init() -> i32 = "sodium_init"
+    fn wipe(mut bytes: [u8]) = "sodium_memzero"
+    fn verify(@ptr signature: [u8], message: [u8], @ptr key: [u8]) -> i32 = "crypto_sign_verify_detached"
+    fn decrypt(@ptr mut dst: [u8], length: Option<std.ffi.MutPtr<u64>>, secret: Option<std.ffi.MutPtr<u8>>,
+        sealed: [u8], aad: [u8], @ptr nonce: [u8], @ptr subkey: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
+}
+
+fn model_slug(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    let words = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(lower) {
+        words.push_byte(if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { b } else { 32 })
+    }
+    let tokens = (words.to_str() ?? "").split(" ")
+    if lower.contains("g502") {
+        if lower.contains("hero") || (tokens.contains("g502") && !lower.contains("g502 x") && !lower.contains("g502x")) {
+            return "g502-hero"
+        }
+        return "g502-x"
+    }
+    if tokens.contains("a9") { return "a9" }
+    if tokens.contains("f1") || tokens.contains("f1s") {
+        return if tokens.contains("v3") || lower.contains("3.0") { "f1-v3" } else { "f1" }
+    }
+    if tokens.contains("r1") || tokens.contains("r1s") || tokens.contains("r1se") { return "r1" }
+    if tokens.contains("x1") || tokens.contains("x1e") {
+        if lower.contains("ultra max") || tokens.contains("ultramax") { return "x1-v2" }
+        if lower.contains("2.0") || tokens.contains("v2") || tokens.contains("v3") || tokens.contains("gt") || tokens.contains("air") {
+            return "x1-v2-standard"
+        }
+        return "x1"
+    }
+    ""
+}
+
+fn signed_model(envelope: [u8], slug: str) -> bool needs { Crypto } {
+    if envelope.len() < 110 || envelope.len() > 2097152 || slug.is_empty() { return false }
+    if envelope[0] != 71 || envelope[1] != 77 || envelope[2] != 51 || envelope[3] != 68 || envelope[4] != 1 { return false }
+    let public_key = std.enc.hex_decode_vec(GM3D_PUBLISHER) ?? []
+    if public_key.len() != 32 || Crypto.init() < 0 { return false }
+    let msg = std.bytes.Bytes.with_capacity(envelope.len() + slug.len())
+    msg.push_bytes(envelope[0..30])
+    msg.push_str(slug)
+    msg.push_bytes(envelope[94..envelope.len()])
+    Crypto.verify(envelope[30..94], msg.view_of(), public_key) == 0
+}
+
+// Folders that may hold `assets/models` and `.env`: the working directory first, then the program's
+// folder, each with a few parents, so the app also works when started from somewhere else.
+fn model_roots() -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let roots: Vec<str> = [".", "..", "../.."]
+    let dir = std.sys.Process.self_path() ?? ""
+    for _i in 0..4u64 {
+        dir = std.path.parent(dir) ?? ""
+        if dir.is_empty() { break }
+        roots.push(dir.clone())
+    }
+    roots
+}
+
+fn valid_key(raw: str) -> Option<str> {
+    let key = raw.trim().trim_matches("\"").trim_matches("'")
+    if key.len() == 64 { .Some(move key) } else { .None }
+}
+
+// The hex key from the environment, else from the nearest `.env`. Never log it.
+fn model_key(roots: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    if valid_key(std.sys.Env.var("GEARAPP_MODEL_KEY") ?? "") is .Some(key) { return key.clone() }
+    for root in roots {
+        let text = std.sys.Fs.read_text("$root/.env") ?? ""
+        for line in text.lines() {
+            if !line.starts_with("GEARAPP_MODEL_KEY=") { continue }
+            if valid_key(line[18..]) is .Some(key) { return key.clone() }
+        }
+    }
+    ""
+}
+
+fn read_model(roots: Vec<str>, slug: str) -> Vec<u8> needs { std.sys.Fs } {
+    for root in roots {
+        for path in ["$root/assets/models/$slug.gm3d.enc", "$root/Resources/models/$slug.gm3d.enc"] {
+            let raw = std.sys.Fs.read(path) ?? []
+            if !raw.is_empty() { return raw }
+        }
+    }
+    []
+}
+
+// Verified, decrypted and inflated mesh bytes; empty when the key or the model is missing.
+fn load_model(slug: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Crypto } {
+    if slug.is_empty() { return [] }
+    let roots = model_roots()
+    let envelope = read_model(roots, slug)
+    if !signed_model(envelope, slug) { return [] }
+    let master = Vec.filled<u8>(32, 0)
+    defer Crypto.wipe(mut master)
+    let key = model_key(roots)
+    if key.len() != 64 || (std.enc.hex_decode(key, mut master) ?? 0) != 32 { return [] }
+    let h = std.hash.Blake3.derive_key("GearApp GM3D v1")
+    defer h.volatile_zero()
+    h.update(master)
+    h.update(envelope[5..6])
+    h.update(slug)
+    let subkey = h.finish()
+    defer Crypto.wipe(mut subkey)
+    let aad = std.bytes.Bytes.new()
+    aad.push_str("GM3D:v1:")
+    aad.push_byte(envelope[5])
+    aad.push_str(":$slug")
+    let compressed = Vec.filled<u8>(envelope.len() - 110, 0)
+    defer Crypto.wipe(mut compressed)
+    if Crypto.decrypt(mut compressed, .None, .None,
+        envelope[94..envelope.len()], aad.view_of(), envelope[6..30], subkey) != 0 { return [] }
+    std.compress.deflate.inflate(compressed, std.compress.deflate.Options { max_out: 4194304 }) ?? []
+}

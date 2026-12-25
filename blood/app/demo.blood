@@ -1,0 +1,10 @@
+/// The devices of the demo mode, embedded in the program. The keyboard drivers also take the
+/// key layout and limits of a known model from here.
+namespace gearapp
+
+fn demo_devices() -> Snapshot {
+    let packed = std.enc.base64_decode_vec(std.bytes.of_str(gearapp.demo_data.DEVICES), .Standard) ?? return Snapshot {}
+    let raw = std.compress.gzip.decompress(packed, 4_194_304) ?? return Snapshot {}
+    let text = std.text.from_utf8(raw) ?? return Snapshot {}
+    std.json.decode<Snapshot>(text) ?? Snapshot {}
+}

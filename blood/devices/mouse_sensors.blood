@@ -1,0 +1,71 @@
+namespace gearapp
+
+fn sensor_label(sensor: str) -> str {
+    match sensor {
+        "Paw3955Master" => "PAW3955 Master"
+        "Paw3950Ultra" => "PAW3950 Ultra"
+        "Paw3950" => "PAW3950"
+        "Paw3950Dm" => "PAW3950 DM"
+        "Paw3395Ultra" => "PAW3395 Ultra"
+        "Paw3395" => "PAW3395"
+        "Paw3395Se" => "PAW3395 SE"
+        "Paw3315" => "PAW3315"
+        "Paw3311" => "PAW3311"
+        "Paw3320" => "PAW3320"
+        "Core26K" => "Core 26K"
+        "Hero25K" => "HERO 25K"
+        "Pmw3366" => "PMW3366"
+        _ => ""
+    }
+}
+
+fn sensor_max_dpi(sensor: str) -> u64 {
+    match sensor {
+        "Paw3955Master" => 45000
+        "Paw3950Ultra" => 42000
+        "Paw3950" => 30000
+        "Paw3950Dm" => 30000
+        "Hero25K" => 25600
+        "Paw3395Se" => 18000
+        "Paw3311" => 18000
+        "Paw3315" => 16000
+        "Pmw3366" => 12000
+        "Paw3320" => 10000
+        _ => 26000
+    }
+}
+
+fn sensor_min_dpi(sensor: str) -> u64 {
+    match sensor {
+        "Hero25K" => 100
+        "Pmw3366" => 200
+        _ => 50
+    }
+}
+
+// Lift-off steps in ascending height, each packed as protocol level * 100 + tenths of a millimetre.
+fn sensor_lod_steps(sensor: str) -> Vec<u64> {
+    match sensor {
+        "Paw3950Ultra" => [107, 208, 309, 410, 511, 612, 713, 814, 915, 1016, 1117]
+        "Paw3955Master" => [107, 208, 309, 410, 511, 612, 713, 814, 915, 1016, 1117]
+        "Paw3950" => [307, 110, 220]
+        "Paw3950Dm" => [307, 110, 220]
+        "Paw3395Ultra" => [110, 220]
+        "Paw3395" => [110, 220]
+        "Paw3395Se" => [110, 220]
+        "Core26K" => [110, 220]
+        _ => []
+    }
+}
+
+fn sensor_supports_max_fps(sensor: str) -> bool {
+    !(sensor is "Paw3315" | "Paw3311" | "Paw3395Se" | "Paw3320")
+}
+
+// Every driver rounds a requested DPI to the nearest multiple of 50 before encoding it.
+fn sensor_snap_dpi(sensor: str, dpi: u64) -> u64 {
+    let low = sensor_min_dpi(sensor)
+    let high = sensor_max_dpi(sensor)
+    let snapped = (std.num.clamp(dpi, low, high) + 25) / 50 * 50
+    std.num.clamp(snapped, low, high)
+}

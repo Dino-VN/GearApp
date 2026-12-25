@@ -1,0 +1,152 @@
+// The interactive 3D mouse: camera, part picking and the rendered frame.
+namespace gearapp
+
+const VIEW_THREE_QUARTER: (f32, f32) = (-2.4815927, 0.81)
+const VIEW_TOP: (f32, f32) = (3.1415927, 1.5707963)
+const VIEW_SIDE: (f32, f32) = (-1.5707963, 0.08)
+
+enum OrbitEvent {
+    Down { x: f32, y: f32, twice: bool }
+    Move { x: f32, y: f32, size: f32 }
+    Up { x: f32, y: f32, size: f32 }
+    Leave
+    View { yaw: f32, pitch: f32 }
+}
+
+// Everything that changes the rendered pixels.
+@derive(Copy, Eq)
+struct Frame { pose: Pose, rgb: u32, hover: u8, pressed: u32 }
+
+struct ModelStage {
+    slug: str = ""
+    mesh: MouseMesh = MouseMesh {}
+    raster: Raster = Raster {}
+    frame: Option<Frame> = .None
+    parts: Vec<u8> = []
+    image: ui.ImageId = ui.ImageId.none()
+    yaw: f32 = -2.4815927
+    pitch: f32 = 0.81
+    hover: u8 = 255
+    // A press turns into a drag after 3.5 points; `from_*` is the pointer and `start_*` the camera at the press.
+    held: bool = false
+    dragging: bool = false
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    start_yaw: f32 = 0.0
+    start_pitch: f32 = 0.0
+}
+
+// The part under a point of the `size` wide view, when it is a button.
+fn part_at(m: ModelStage, x: f32, y: f32, size: f32) -> u8 {
+    let .Some(frame) = m.frame else { return PART_NONE }
+    if x < 0.0 || y < 0.0 || x >= size || y >= size { return PART_NONE }
+    let n = frame.pose.size
+    let scale = n.to_f32() / size
+    let row = std.num.min((y * scale).to_u64(), n - 1)
+    let at = row * n + std.num.min((x * scale).to_u64(), n - 1)
+    if at >= m.parts.len() || m.parts[at] >= PART_SHELL { PART_NONE } else { m.parts[at] }
+}
+
+fn orbit(mut s: State, event: OrbitEvent) {
+    match event {
+        .Down { x, y, twice } => {
+            if twice { set_view(mut s.model, VIEW_THREE_QUARTER) }
+            s.model.held = !twice
+            s.model.from_x = x
+            s.model.from_y = y
+            s.model.start_yaw = s.model.yaw
+            s.model.start_pitch = s.model.pitch
+        }
+        .Move { x, y, size } => {
+            let dx = x - s.model.from_x
+            let dy = y - s.model.from_y
+            if !s.model.held {
+                s.model.hover = part_at(s.model, x, y, size)
+            } else if s.model.dragging || std.f32.abs(dx) > 3.5 || std.f32.abs(dy) > 3.5 {
+                s.model.dragging = true
+                s.model.yaw = s.model.start_yaw + dx * 0.013
+                s.model.pitch = std.f32.clamp(s.model.start_pitch + dy * 0.012, -1.35, std.f32.HALF_PI)
+            }
+        }
+        .Up { x, y, size } => {
+            let part = if s.model.held && !s.model.dragging { part_at(s.model, x, y, size) } else { PART_NONE }
+            s.model.held = false
+            s.model.dragging = false
+            if part != PART_NONE {
+                s.picks.insert("slot", part.to_u64())
+                s.picks.insert("mouse", 2)
+            }
+        }
+        .Leave => {
+            s.model.held = false
+            s.model.dragging = false
+            s.model.hover = PART_NONE
+        }
+        .View { yaw, pitch } => set_view(mut s.model, (yaw, pitch))
+    }
+}
+
+fn set_view(mut m: ModelStage, view: (f32, f32)) {
+    m.yaw = view.0
+    m.pitch = view.1
+    m.held = false
+    m.dragging = false
+}
+
+fn view_active(m: ModelStage, view: (f32, f32)) -> bool {
+    let turn = std.f32.rem_euclid(m.yaw - view.0 + std.f32.PI, std.f32.TAU) - std.f32.PI
+    std.f32.abs(turn) < 0.22 && std.f32.abs(m.pitch - view.1) < 0.22
+}
+
+fn selected_mouse(s: State) -> Option<u64> {
+    for i in 0..s.snapshot.devices.len() {
+        if s.snapshot.devices[i].id == s.selected && s.snapshot.devices[i].kind == "mouse" { return .Some(i) }
+    }
+    .None
+}
+
+// The hovered part, else the button being remapped.
+fn lit_part(s: State) -> u8 {
+    if s.model.hover != PART_NONE { return s.model.hover }
+    if pick(s, "mouse") != 2 { return PART_NONE }
+    let slot = pick(s, "slot")
+    // Tilting the wheel left or right lights the wheel.
+    if slot < 9 { slot.to_u8() } else { PART_WHEEL }
+}
+
+// Loads the selected mouse's model once and renders a new frame when something visible changed:
+// 320 px while dragging, 480 px with two samples per pixel at rest.
+fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
+    needs { Crypto, std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost } {
+    if s.hidden || s.settings || !s.prefs.show_3d_models { return }
+    let .Some(index) = selected_mouse(s) else { return }
+    let slug = model_slug(s.snapshot.devices[index].name)
+    if slug != s.model.slug {
+        let raw = load_model(slug)
+        defer Crypto.wipe(mut raw)
+        s.model.mesh = gm_mesh(raw, slug)
+        s.model.raster = Raster {}
+        s.model.frame = .None
+        s.model.slug = slug.clone()
+        r.invalidate_all()
+    }
+    if s.model.mesh.vertices.is_empty() { return }
+    let held = pick(s, "mt-pressed")
+    let frame = Frame {
+        pose: Pose { yaw: s.model.yaw, pitch: s.model.pitch, size: if s.model.dragging { 320 } else { 480 }, fine: !s.model.dragging }
+        rgb: shell_color(s, s.snapshot.devices[index])
+        hover: lit_part(s)
+        pressed: if held > 0 { 1u32 << (held - 1).to_u32() } else { 0 }
+    }
+    if s.model.frame == .Some(frame) { return }
+    let looks = finishes(s.model.mesh.shape, frame.rgb, frame.hover, frame.pressed)
+    let pixels = Vec.new<u8>()
+    render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, mut pixels, mut s.model.parts)
+    let .Some(ix) = r.find_slot(0) else { return }
+    if r.take_slot(ix) is .Some(window) {
+        defer r.restore_slot(ix, move window)
+        s.model.image = window.sh.replace_image(s.model.image, pixels, frame.pose.size, frame.pose.size)
+        s.model.frame = .Some(frame)
+    }
+    r.invalidate_all()
+}

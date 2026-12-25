@@ -1,0 +1,35 @@
+/// HTTPS GET with the system `curl`, which has the certificates and proxy settings of the machine.
+namespace gearapp.net
+
+pub struct Reply { pub status: u16, pub body: Vec<u8> }
+
+@derive(Show)
+pub enum NetError { TooLarge { max: u64 }, Failed { detail: str } }
+
+pub struct Get {
+    pub url: str
+    pub user_agent: str = "GearApp"
+    pub accept: str = ""
+    pub max_bytes: u64 = 16_777_216
+    pub timeout_ms: u64 = 15_000
+}
+
+/// Follows redirects. A 4xx/5xx is a `Reply`, not an error, so callers can tell 404 apart.
+/// `curl` writes the body, then the status as the last three bytes.
+pub fn get(req: Get) -> Reply needs { std.sys.Process } fails { NetError } {
+    let cmd = std.sys.command(if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" })
+    if std.os.target() is .Windows { std.sys.arg(mut cmd, "--ssl-no-revoke") }
+    for a in ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "${(req.timeout_ms + 999) / 1000}", "-A", req.user_agent.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    if !req.accept.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Accept: ${req.accept}") }
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, req.url)
+    std.sys.timeout(mut cmd, (req.timeout_ms + 2_000) * 1_000_000)
+    let out = std.sys.run_bytes(cmd, req.max_bytes + 3) ?? fail NetError.Failed { detail: "curl did not start" }
+    if out.truncated { fail .TooLarge { max: req.max_bytes } }
+    if !(out.status is .Code(0)) || out.stdout.len() < 3 { fail .Failed { detail: std.text.from_utf8_lossy(out.stderr).trim() } }
+    let body = out.stdout
+    let cut = body.len() - 3
+    let code = std.num.parse_u64(std.text.from_utf8_lossy(body[cut..])) ?? 0
+    body.truncate(cut)
+    Reply { status: code.to_u16(), body }
+}

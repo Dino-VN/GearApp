@@ -1,0 +1,62 @@
+// Overlay hooks called by the shell (`draw`), bottom to top: modals, tour, toast. The banner sits below the header.
+namespace gearapp
+
+const DIALOG_NONE: u64 = 0
+const DIALOG_INFO: u64 = 1
+const DIALOG_HELP: u64 = 2
+
+const BANNER_H: f32 = 41.0
+
+fn open_dialog(which: u64) -> Msg { .Pick { key: "dialog", value: which } }
+
+fn modal_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if !s.pending.is_empty() {
+        confirm_modal(mut v, tr(s, "Xác nhận", "Confirm"), label_for(s, s.confirm), tr(s, "Hủy", "Cancel"), tr(s, "Xác nhận", "Confirm"), true, p, .Cancel, .Accept)
+        return
+    }
+    if pick(s, "dialog") == DIALOG_INFO {
+        for d in s.snapshot.devices {
+            if d.id == s.selected { info_modal(s, d, p, mut v) }
+        }
+    }
+}
+
+fn info_modal(s: State, d: Device, p: Palette, mut v: ui.View<Msg>) {
+    modal(mut v, "info", device_title(d), 460.0, p, open_dialog(DIALOG_NONE)) { mut v =>
+        let rows = [("Model", txt(d, "product_name")), ("Protocol", txt(d, "protocol")), ("Firmware", txt(d, "firmware")), ("Receiver", txt(d, "dongle_firmware")), ("Serial", txt(d, "serial"))]
+        for (name, value) in rows {
+            if !value.is_empty() {
+                v.row(name, ui.Box { gap: 12.0 }) { mut v =>
+                    say_fill(mut v, "k", name, 12.5, F_REG, p.mut_text)
+                    say(mut v, "v", value, 12.5, F_MED, p.ink)
+                }
+            }
+        }
+    }
+}
+
+fn tour_layer(_s: State, _p: Palette, mut _v: ui.View<Msg>) {}
+
+fn toast_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.toast.is_empty() { return }
+    let st = v.style(card_shadow(p, ui.Style { overlay: true, blocks_input: false, radius: 10.0, bg: .Some(p.toast), fade_enter: true, fade_exit: true }))
+    v.col("toast", pos_bc(20.0)) { mut v =>
+        v.row("card", ui.Box { style: st, w: px(280.0), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            say(mut v, "t", label_for(s, s.toast), 12.5, F_MED, p.toast_ink)
+        }
+    }
+}
+
+fn banner_shown(s: State) -> bool { !s.message.is_empty() }
+
+fn banner(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.pale) })
+    v.stack("banner", ui.Box { h: px(BANNER_H), style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, BANNER_H - 1.0, 8000.0, 1.0), fill: p.active_edge })
+        v.row("in", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            icon(mut v, "i", .Alert, 15.0, p.deep)
+            say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep)
+            btn_icon(mut v, "close", .Close, "OK", 26.0, 15.0, p.sub, p.pale, p, .Dismiss)
+        }
+    }
+}

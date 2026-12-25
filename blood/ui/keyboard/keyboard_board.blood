@@ -1,0 +1,99 @@
+namespace gearapp
+
+// The HID layout stores widths and gaps as hundredths of one key unit.
+// Scale all rows together so columns stay aligned across short and long rows.
+fn kb_pitch(d: Device, available: f32 = 790.0) -> f32 {
+    let widest = 1u64
+    for row in d.rows {
+        let units = 0u64
+        for cap in row { units += cap.width + cap.gap }
+        widest = std.num.max(widest,units)
+    }
+    std.num.min(52.0f32,std.num.max(1.0f32,available - 20.0) * 100.0 / widest.to_f32())
+}
+
+fn kb_legend(label: str) -> str {
+    match label {
+        "←" => "Left"
+        "→" => "Right"
+        "↑" => "Up"
+        "↓" => "Down"
+        "↵" => "Ent"
+        "Vol−" => "Vol-"
+        "PrtSc" => "Prt"
+        "ScrLk" => "Scr"
+        "Pause" => "Pau"
+        _ => label.clone()
+    }
+}
+
+fn kb_preview_rgb(d: Device, slot: u64, column: u64, row: u64) -> u32 {
+    let mode = num(d,"rgb.mode")
+    if mode == 0 || num(d,"rgb.brightness") == 0 { return 0 }
+    let custom = flag(d, "supports_per_key_rgb") && mode == num(d,"per_key_rgb_mode",256)
+    if !custom && flag(d,"rgb.dazzle") && flag(d,"supports_rgb_color") {
+        let spectrum: [u32; 8] = [0xff628d,0xff9866,0xfad975,0x74e8a2,0x50dce2,0x67aaff,0x9487ff,0xdf7aff]
+        return spectrum[(column + row) % 8]
+    }
+    let source = if custom { "per_key_rgb.$slot" } else { "rgb.color" }
+    let rgb = num(d,"$source.0") * 65536 + num(d,"$source.1") * 256 + num(d,"$source.2")
+    if !flag(d,"supports_rgb_color") && (!custom || rgb != 0) { return 0xc8ddff }
+    rgb.to_u32()
+}
+
+fn kb_key_style(d: Device, c: Cap, rgb: u32, active: bool, small: bool) -> ui.Style {
+    let alpha = c.code >= 4 && c.code <= 39
+    let base = if alpha { ink(0x283c45) } else { ink(0x1b2d36) }
+    let strength = num(d,"rgb.brightness").to_f32() / std.num.max(1u64,num(d,"max_brightness")).to_f32()
+    let tint = if rgb == 0 { base } else { ui.Color.over_srgb(base,ink(rgb),0.12 + strength * 0.24) }
+    let rim = if rgb == 0 { ink(0x3a4b54) } else { ui.Color.over_srgb(base,ink(rgb),0.30 + strength * 0.46) }
+    ui.Style {
+        pad: ui.Insets.all(0.0), radius: 5.0, clip_children: true
+        font: ui.Font.sized(if small { 10.0 } else { 12.0 },0), text_align: .Some(.Center)
+        bg: .Some(if active { ink(0xff886c) } else { tint })
+        color: .Some(if active { ink(0x0f2923) } else { ink(0xf2f7f8) })
+        hover_bg: .Some(if active { ink(0xffac96) } else { ui.Color.over_srgb(tint,ink(0xffffff),0.13) })
+        border_w: 1.0, border: .Some(if active { ink(0xffac96) } else { rim })
+        hover_border: .Some(ink(0xffac96))
+    }
+}
+
+fn kb_board(mut v: ui.View<Msg>, d: Device, key: str, selected: u64, available: f32) {
+    let frame = v.style(ui.Style {
+        bg: .Some(ink(0x0b141a)), radius: 12.0, border_w: 1.0
+        border: .Some(ink(0x293f48)), pad: ui.Insets.all(9.0)
+    })
+    let pitch = kb_pitch(d,available)
+    let height = std.num.clamp(pitch - 4.0,24.0f32,40.0f32)
+    v.col(key, ui.Box { w: .Hug, gap: 4.0, style: frame }) { mut v =>
+        for i in 0..d.rows.len() {
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                for j in 0..d.rows[i].len() {
+                    let c = d.rows[i][j]
+                    let width = c.width.to_f32() * pitch / 100.0 - 4.0
+                    let gap = c.gap.to_f32() * pitch / 100.0 + (if j > 0 { 4.0 } else { 0.0 })
+                    if gap > 0.0 { v.spacer("gap$j",.Fixed(gap),.Fixed(1.0)) }
+                    let full = kb_legend(c.legend)
+                    let label = if width < 29.0 && full.len() > 3 {
+                        match full {
+                            "Right" => "Rt"
+                            "Left" => "Lt"
+                            "Down" => "Dn"
+                            "PgDn" => "PD"
+                            "PgUp" => "PU"
+                            "Home" => "Hm"
+                            "Menu" => "Mn"
+                            "Ctrl" => "Ct"
+                            "Mute" => "Mt"
+                            "Calc" => "Ca"
+                            _ => full.clone()
+                        }
+                    } else { full.clone() }
+                    let color = if key == "kb.key" { kb_preview_rgb(d,c.slot,j,i) } else { 0u32 }
+                    let style = v.style(kb_key_style(d,c,color,c.slot == selected,label.len() >= 4 && width < 45.0))
+                    v.button_box("slot${c.slot}",label,.Fixed(width),.Fixed(height),style,kb_pick(key,c.slot))
+                }
+            }
+        }
+    }
+}

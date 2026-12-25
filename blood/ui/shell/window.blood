@@ -1,0 +1,95 @@
+// Minimise, maximise and move for the title bar buttons. Blood's ui has no API for these. On X11 the
+// window manager is asked through a short connection of its own; the active window is the one just clicked.
+// Wayland offers no way in from outside: there "maximise" toggles full screen and "minimise" is hidden.
+namespace gearapp
+
+const WIN_MIN: u64 = 0
+const WIN_MAX: u64 = 1
+const WIN_CLOSE: u64 = 2
+const WIN_MOVE: u64 = 3
+
+@target(os: "linux")
+extern service WindowSys {
+    fn connect(display: u64, screen: u64) -> u64 = "xcb_connect";
+    fn has_error(xcb: u64) -> i32 = "xcb_connection_has_error";
+    fn disconnect(xcb: u64) = "xcb_disconnect";
+    fn setup(xcb: u64) -> u64 = "xcb_get_setup";
+    fn intern_atom(xcb: u64, only_if_exists: u8, len: u16, @ptr name: [u8]) -> u32 = "xcb_intern_atom";
+    fn intern_atom_reply(xcb: u64, cookie: u32, err: u64) -> u64 = "xcb_intern_atom_reply";
+    fn get_property(xcb: u64, remove: u8, window: u32, name: u32, kind: u32, offset: u32, len: u32) -> u32 = "xcb_get_property";
+    fn get_property_reply(xcb: u64, cookie: u32, err: u64) -> u64 = "xcb_get_property_reply";
+    fn query_pointer(xcb: u64, window: u32) -> u32 = "xcb_query_pointer";
+    fn query_pointer_reply(xcb: u64, cookie: u32, err: u64) -> u64 = "xcb_query_pointer_reply";
+    fn send_event(xcb: u64, propagate: u8, window: u32, mask: u32, @ptr event: [u32]) -> u32 = "xcb_send_event";
+    fn flush(xcb: u64) -> i32 = "xcb_flush";
+    fn free(reply: u64) = "free";
+}
+
+fn on_x11() -> bool needs { std.sys.Env } {
+    on_linux() && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+}
+
+fn run_window_ops(mut s: State) needs { WindowSys, std.Unsafe, std.sys.Env } {
+    s.window_manager = on_x11()
+    if s.window_ops.is_empty() { return }
+    let ops = std.mem.take(mut s.window_ops)
+    if !s.window_manager { return }
+    let xcb = WindowSys.connect(0, 0)
+    if WindowSys.has_error(xcb) == 0 {
+        for op in ops { x11_op(xcb, op) }
+        let _ = WindowSys.flush(xcb)
+    }
+    WindowSys.disconnect(xcb)
+}
+
+fn word_at(address: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(address).read() }
+
+// The first screen follows the 40 byte setup header, the vendor name and the pixmap formats.
+fn x11_root(xcb: u64) -> u32 needs { WindowSys, std.Unsafe } {
+    let setup = WindowSys.setup(xcb)
+    let vendor = (word_at(setup + 24) & 0xffff).to_u64()
+    let formats = ((word_at(setup + 28) >> 8) & 0xff).to_u64()
+    word_at(setup + 40 + (vendor + 3) / 4 * 4 + formats * 8)
+}
+
+fn x11_atom(xcb: u64, name: str) -> u32 needs { WindowSys, std.Unsafe } {
+    let reply = WindowSys.intern_atom_reply(xcb, WindowSys.intern_atom(xcb, 0, name.len().to_u16(), name), 0)
+    if reply == 0 { return 0 }
+    let atom = word_at(reply + 8)
+    WindowSys.free(reply)
+    atom
+}
+
+fn x11_active_window(xcb: u64, root: u32) -> u32 needs { WindowSys, std.Unsafe } {
+    // The reply keeps its value count at 16 and the values at 32.
+    let reply = WindowSys.get_property_reply(xcb, WindowSys.get_property(xcb, 0, root, x11_atom(xcb, "_NET_ACTIVE_WINDOW"), 0, 0, 1), 0)
+    if reply == 0 { return 0 }
+    let window = if word_at(reply + 16) == 1 { word_at(reply + 32) } else { 0 }
+    WindowSys.free(reply)
+    window
+}
+
+// Asks the window manager with an EWMH client message.
+fn x11_op(xcb: u64, op: u64) needs { WindowSys, std.Unsafe } {
+    let root = x11_root(xcb)
+    let window = x11_active_window(xcb, root)
+    if window == 0 { return }
+    let (kind, data) = if op == WIN_MIN {
+        ("WM_CHANGE_STATE", [3u32, 0, 0, 0, 0])
+    } else if op == WIN_MAX {
+        // 2 = toggle, 1 = sent by an application.
+        ("_NET_WM_STATE", [2u32, x11_atom(xcb, "_NET_WM_STATE_MAXIMIZED_VERT"), x11_atom(xcb, "_NET_WM_STATE_MAXIMIZED_HORZ"), 1, 0])
+    } else {
+        let at: u32 = 0
+        let reply = WindowSys.query_pointer_reply(xcb, WindowSys.query_pointer(xcb, root), 0)
+        if reply != 0 {
+            at = word_at(reply + 16)
+            WindowSys.free(reply)
+        }
+        // 8 = move with the pointer, button 1.
+        ("_NET_WM_MOVERESIZE", [at & 0xffff, at >> 16, 8, 1, 1])
+    }
+    // Client message (33) with 32-bit data, to the root's SubstructureRedirect | SubstructureNotify listeners.
+    let event = [33u32 | (32 << 8), window, x11_atom(xcb, kind), data[0], data[1], data[2], data[3], data[4]]
+    let _ = WindowSys.send_event(xcb, 0, root, 0x180000, event)
+}

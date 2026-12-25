@@ -1,0 +1,66 @@
+// Official shell colors per mouse series, port of src/mouse_visuals/images.rs without the product photos.
+namespace gearapp
+
+fn g502_x_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9)] }
+fn g502_hero_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
+fn a9_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("rose-red", 0xdb205f), ("scarlet", 0xd51a31), ("pink", 0xf6c3d9), ("green", 0xc5f0d7), ("orange", 0xff872d)] }
+fn a9_white_first_paints() -> Vec<(str, u32)> { [("white", 0xe8e8e8), ("black", 0x141414), ("rose-red", 0xdb205f)] }
+fn a9_mag_paints() -> Vec<(str, u32)> { [("rose-red", 0xff4f88), ("night-white", 0xd9dde6)] }
+fn a9_gold_paints() -> Vec<(str, u32)> { [("black-gold", 0x2a2620), ("white-gold", 0xebe6da)] }
+fn a9_sprigatito_paints() -> Vec<(str, u32)> { [("sprigatito", 0xb2c8b5)] }
+fn x1_v2_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("metal-red", 0xb21e1e), ("metal-silver", 0xbfc1c1), ("metal-purple", 0x702f89), ("orange", 0xff6b26)] }
+fn x1_v1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("metal-red", 0xa32222), ("metal-purple", 0x7142a3)] }
+fn f1_v2_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("blue", 0xb8c2d5), ("pink", 0xeabcb7), ("green", 0xbfe8d1), ("lev", 0x38a6f6)] }
+fn f1_v1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("lev", 0x38a6f6)] }
+fn z1_v2_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("orange", 0xe66b2d)] }
+fn z1_v1_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("orange", 0xe66b2d)] }
+fn u2_v2_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("rose-red", 0xc50d75), ("green", 0x2d7a50)] }
+fn u2_v1_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2)] }
+fn y9_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("rose-red", 0xc50d75)] }
+fn zero_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("blue", 0x4f83d1), ("pink", 0xf0b2c4)] }
+fn duckbill_paints() -> Vec<(str, u32)> { [("white", 0xeceef2), ("black", 0x1e222b), ("silver", 0xa0a5ae), ("purple", 0x7a5ea8)] }
+fn ghost_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("red", 0xc93b3b), ("silver", 0xa0a5ae), ("purple", 0x7a5ea8)] }
+fn phantom_paints() -> Vec<(str, u32)> { [("border", 0x2a2f3a), ("dune", 0xc9b498), ("primordial", 0x5c6372), ("solar-eclipse", 0xd96b38)] }
+fn fierce_x_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("gray", 0x80848e)] }
+fn arc01_paints() -> Vec<(str, u32)> { [("red", 0xa36079), ("blue", 0xb9c6e8), ("purple", 0x453561), ("silver", 0x929292), ("pink", 0xecbbce)] }
+fn madr_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2)] }
+fn r1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("orange", 0xee6a28), ("purple", 0xc1b5e0), ("pink", 0xecd2c9), ("yellow", 0xe6e63b)] }
+fn v3_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("blue", 0x4f83d1), ("purple", 0x7a5ea8), ("pink", 0xf0b2c4)] }
+
+// `(id, shell rgb)`, the default color first; empty for unknown series.
+fn color_variants(name: str) -> Vec<(str, u32)> {
+    let m = std.text.ascii_lower_str(name)
+    let v2 = m.contains("2.0") || m.contains("v2") || m.contains("v3")
+    if m.contains("g502") {
+        let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))
+        return if hero { g502_hero_paints() } else { g502_x_paints() }
+    }
+    if m.contains("a9") {
+        if m.contains("mag") { return a9_mag_paints() }
+        if m.contains("sprigatito") { return a9_sprigatito_paints() }
+        if m.contains("wireless charging") { return a9_gold_paints() }
+        if m.contains("a9 se 3.0") || m.contains("a9 2.0 nk") { return a9_white_first_paints() }
+        return a9_paints()
+    }
+    if m.contains("x1") {
+        let new = v2 || m.contains("extreme") || m.contains("gt") || m.contains("air")
+        return if new { x1_v2_paints() } else { x1_v1_paints() }
+    }
+    if m.contains("f1") {
+        let new = v2 || m.contains("extreme") || m.contains("ultimate") || m.contains("leviatan")
+        return if new { f1_v2_paints() } else { f1_v1_paints() }
+    }
+    if m.contains("z1") { return if v2 { z1_v2_paints() } else { z1_v1_paints() } }
+    if m.contains("u2") { return if v2 { u2_v2_paints() } else { u2_v1_paints() } }
+    if m.contains("y9") { return y9_paints() }
+    if m.contains("zero") { return zero_paints() }
+    if m.contains("duckbill") { return duckbill_paints() }
+    if m.contains("ghost") { return ghost_paints() }
+    if m.contains("phantom") { return phantom_paints() }
+    if m.contains("fierce") { return fierce_x_paints() }
+    if m.contains("arc 01") || m.contains("arc01") { return arc01_paints() }
+    if m.contains("mad r") || m.contains("madr") { return madr_paints() }
+    if m.contains("r1") { return r1_paints() }
+    if m.contains("v3") { return v3_paints() }
+    []
+}

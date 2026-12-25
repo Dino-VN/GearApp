@@ -1,0 +1,71 @@
+namespace gearapp
+
+// The RK84 sends 62 bytes per numbered feature report. There is no readback.
+fn rk_report(payload:Vec<u8>,idx:u64)->Vec<u8> {
+    let count = (payload.len() + 61) / 62
+    if idx >= count || count > 255 { return [] }
+    let b = Vec.filled<u8>(65,0)
+    b[0] = 0x0a
+    b[1] = count.to_u8()
+    b[2] = (idx + 1).to_u8()
+    for j in 0..std.num.min(62u64,payload.len() - idx * 62) { b[j + 3] = payload[idx * 62 + j] }
+    move b
+}
+
+fn rk_data(d:Device, op:str)->Vec<u8> {
+    let color = flag(d,"supports_rgb_color")
+    if op == "KbSetRgb" || op == "KbSetRkSleep" {
+        let b = Vec.filled<u8>(60,0)
+        let off = num(d,"rgb.mode") == 0 || num(d,"rgb.brightness") == 0
+        b[0] = 2
+        b[1] = 0x29
+        b[2] = if off { 17 } else { std.num.min(21u8,kb_byte(d,"rgb.mode")) }
+        b[3] = 1
+        b[4] = std.num.clamp(kb_byte(d,"rgb.speed"),1u8,5u8)
+        b[5] = if off { 0 } else { std.num.min(5u8,kb_byte(d,"rgb.brightness")) }
+        for j in 0..3u64 { b[6 + j] = if color { kb_byte(d,"rgb.color.$j") } else { 255 } }
+        b[9] = if color && flag(d,"rgb.dazzle") { 1 } else { 0 }
+        b[10] = std.num.clamp(kb_byte(d,"rk_sleep_code"),1u8,5u8)
+        return move b
+    }
+    if op == "KbSetPerKeyRgb" {
+        let b = Vec.filled<u8>(381,0)
+        b[0] = 3
+        b[1] = 126
+        b[2] = 1
+        for i in 0..126u64 {
+            let k = "per_key_rgb.$i"
+            let lit = flag(d,"$k.0") || flag(d,"$k.1") || flag(d,"$k.2")
+            for j in 0..3u64 { b[3 + i * 3 + j] = if color { kb_byte(d,"$k.$j") } else if lit { 255 } else { 0 } }
+        }
+        return move b
+    }
+    if !flag(d,"supports_keymap") || !(op is "KbSetKeyBinding" | "KbSetFnKeyBinding") { return [] }
+    let layer = op == "KbSetFnKeyBinding"
+    let b = Vec.filled<u8>(505,0)
+    b[0] = if layer { 16 } else { 1 }
+    b[1] = 248
+    for i in 0..126u64 {
+        let e = kb_binding(d,i,layer)
+        if e.is_empty() { return [] }
+        let wire: Vec<u8> = match e[0] {
+            0 => [0,e[1],e[2],0]
+            10 => [0,0,176,0]
+            3 => [1,0,e[3],e[2]]
+            2 => [2,0,0,e[2]]
+            _ => return []
+        }
+        for j in 0..4u64 { if 2 + i * 4 + j < 505 { b[2 + i * 4 + j] = wire[j] } }
+    }
+    move b
+}
+
+fn rk_send(h:u64,d:Device,op:str)->bool needs {Usb,std.sys.Clock} {
+    let data = rk_data(d,op)
+    if data.is_empty() { return false }
+    for i in 0..((data.len()+61)/62) {
+        if Usb.feature(h,rk_report(data,i)) != 65 { return false }
+        kb_wait(10)
+    }
+    true
+}

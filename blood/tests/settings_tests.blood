@@ -1,0 +1,38 @@
+namespace gearapp.settings
+
+test "defaults and partial files" {
+    let s = AppSettings.parse(r#"{"language":"en","dark_mode":true,"unknown_key":[1,2],"mouse_colors":{"m1":"rose-red"}}"#)
+    assert s.language == "en"
+    assert s.dark_mode
+    assert s.run_in_background
+    assert s.low_battery_threshold == 15
+    assert s.mouse_colors.lookup("m1") == .Some("rose-red")
+    assert AppSettings.parse("") == AppSettings {}
+    assert AppSettings.parse(r#"{"language":5}"#) == AppSettings {}
+    assert AppSettings.parse(r#"{"low_battery_threshold":999}"#) == AppSettings {}
+}
+
+test "pretty text is what serde_json writes" {
+    let s = AppSettings {}
+    s.mouse_colors.insert("a:1", "đỏ")
+    let t = s.to_pretty()?
+    assert t.contains("{\n  \"language\": \"vi\",\n  \"launch_at_login\": false,")
+    assert t.ends_with("\"mouse_colors\": {\n    \"a:1\": \"đỏ\"\n  }\n}")
+    assert (AppSettings {}).to_pretty()?.ends_with("\"mouse_colors\": {}\n}")
+}
+
+test "save then load in a fake home" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-settings")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path().clone()
+        let map = std.sys.EnvMap.from([("HOME", home.clone())])?
+        provide { std.sys.Env.Fixed(move map) } {
+            assert AppSettings.load() == AppSettings {}
+            let s = AppSettings { language: "en", ..AppSettings {} }
+            s.save()?
+            assert std.sys.Fs.exists("$home/.config/gearapp/settings.json")?
+            assert AppSettings.load().language == "en"
+        }
+    }
+}

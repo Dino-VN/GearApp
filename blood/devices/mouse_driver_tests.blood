@@ -1,0 +1,494 @@
+namespace gearapp
+
+// Whole-driver tests against simulated mice: no HID library and no hardware involved.
+
+@derive(Copy, Eq)
+enum FakeKind { Compx, BitMouse, Logitech }
+
+struct FakeMouse {
+    kind: FakeKind
+    memory: Vec<u8> = Vec.filled<u8>(8192, 0)
+    replies: Vec<Vec<u8>> = []
+    // Every frame that changes the mouse, in order.
+    writes: Vec<Vec<u8>> = []
+    awake: bool = true
+    write_at: u64 = 0
+    profile: u8 = 0
+    stage: u8 = 1
+}
+
+priv fn fake_compx(mut m: FakeMouse, q: [u8]) {
+    let r = Vec.filled<u8>(17, 0)
+    for i in 0..6u64 { r[i] = q[i] }
+    let addr = mbe(q, 3)
+    let len = mval(q, 5)
+    let payload: Vec<u8> = match q[1] {
+        1 => [0, 0, 0, 0, 1, 8, 5]
+        3 => [if m.awake { 1 } else { 0 }]
+        4 => [86, 1, 0x0f, 0xf0]
+        8 => m.memory.slice(addr, addr + 10)
+        14 => [m.profile]
+        16 => [1, 8, 0, 0, 0, 0, 1, 2, 3, 0xab]
+        0x12 => [1, 0x27]
+        0x1d => [1, 8]
+        0x17 => [1]
+        _ => []
+    }
+    for i in 0..payload.len() { r[6 + i] = payload[i] }
+    if q[1] is 7 | 15 | 22 {
+        let copy: Vec<u8> = []
+        for b in q { copy.push(b) }
+        m.writes.push(move copy)
+    }
+    if q[1] == 7 {
+        for i in 0..len { m.memory[addr + i] = q[6 + i] }
+    }
+    if q[1] == 15 { m.profile = q[6] }
+    // An unsolicited status report arrives before the reply.
+    m.replies.push([8u8, 10, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    m.replies.push(move r)
+}
+
+priv fn fake_bitmouse(mut m: FakeMouse, q: [u8]) {
+    let r = Vec.filled<u8>(64, 0)
+    r[0] = 8
+    r[1] = 0x72
+    r[4] = q[5]
+    r[5] = q[6]
+    r[6] = q[7]
+    let addr = mle(q, 8)
+    let payload: Vec<u8> = match q[6] {
+        7 => [55]
+        9 => [2, 0, 5, 0, 0, 3, 1, 0, 1, 0x2c, 1, 8]
+        15 => [0]
+        23 => {
+            let data: Vec<u8> = [q[8], q[9], q[10]]
+            for b in m.memory.slice(addr, addr + mval(q, 10)) { data.push(b) }
+            move data
+        }
+        26 => [5]
+        28 => [1, 0, 4]
+        35 => [if m.awake { 0 } else { 1 }]
+        74 => [0, 1, 9, 0, 0, 0]
+        129 => [1]
+        136 => [2, 1, 0]
+        137 => [0, 1, 9, 0, 0, 0]
+        177 => [8]
+        37 => [0, 2]
+        _ => []
+    }
+    for i in 0..payload.len() { r[7 + i] = payload[i] }
+    let read_only = (q[6] is 7 | 9 | 15 | 23 | 26 | 28 | 35 | 74 | 129 | 136 | 137 | 177) || (q[6] == 37 && q[8] == 0)
+    if !read_only { m.writes.push([q[5], q[6], q[3], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15], q[16], q[17]]) }
+    // Status 2 only acknowledges the request.
+    let ack = r.clone()
+    ack[2] = 2
+    m.replies.push(move ack)
+    m.replies.push(move r)
+}
+
+// Feature indices: 1 = 0x0003, 2 = 0x1004, 3 = 0x8060, 4 = 0x8100. Flash sector n is at n * 256.
+priv fn fake_logitech(mut m: FakeMouse, q: [u8]) {
+    let r = Vec.filled<u8>(20, 0)
+    for i in 0..4u64 { r[i] = q[i] }
+    r[0] = 17
+    let call = mval(q, 2) * 256 + mval(q, 3) / 16
+    let sector = if q[4] == 1 { 16 + mval(q, 5) } else { mval(q, 5) }
+    let payload: Vec<u8> = match call {
+        0x000 => match mbe(q, 4) { 3 => [1], 0x1004 => [2], 0x8060 => [3], 0x8100 => [4], _ => [0] }
+        0x001 => [4, 2, 0xaa]
+        0x100 => [1, 0xde, 0xad, 0xbe, 0xef, 0, 8, 0xc0, 0x8b]
+        0x101 => [0, 0x4d, 0x50, 0x4d, 0x7f, 3, 0, 0x10]
+        0x201 => [84, 8, 0]
+        0x400 => [1, 2, 1, 5, 1, 11, 16, 1, 0]
+        0x402 => [1]
+        0x404 => [0, m.profile + 1]
+        0x405 => m.memory.slice(sector * 256 + mval(q, 7), sector * 256 + mval(q, 7) + 16)
+        0x40b => [m.stage]
+        _ => []
+    }
+    for i in 0..payload.len() { r[4 + i] = payload[i] }
+    if call == 0x406 { m.write_at = sector * 256 }
+    if call == 0x407 {
+        for i in 0..16u64 { m.memory[m.write_at + i] = q[4 + i] }
+        m.write_at += 16
+    }
+    if call == 0x403 { m.profile = q[5] - 1 }
+    if call == 0x40c { m.stage = q[4] }
+    if call is 0x302 | 0x401 | 0x403 | 0x406 | 0x408 | 0x40c { m.writes.push([q[2], q[3] / 16, q[4], q[5], q[6], q[7], q[8], q[9]]) }
+    m.replies.push(move r)
+}
+
+priv layer FakePort(state: u64): MousePort {
+    fn write(h: u64, b: [u8]) -> i32 {
+        let m = std.hot.box_take<FakeMouse>(state)
+        match m.kind {
+            .Compx => fake_compx(mut m, b)
+            .BitMouse => fake_bitmouse(mut m, b)
+            .Logitech => fake_logitech(mut m, b)
+        }
+        std.hot.box_put<FakeMouse>(state, move m)
+        b.len().to_i32()
+    }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let m = std.hot.box_take<FakeMouse>(state)
+        // The HID++ driver drains with a zero timeout before each request.
+        let count = 0i32
+        if ms > 0 && !m.replies.is_empty() {
+            let reply = m.replies.remove(0) ?? []
+            for i in 0..reply.len() { b[i] = reply[i] }
+            count = reply.len().to_i32()
+        }
+        std.hot.box_put<FakeMouse>(state, move m)
+        count
+    }
+}
+
+priv fn take_writes(state: u64) -> Vec<Vec<u8>> {
+    let m = std.hot.box_take<FakeMouse>(state)
+    let writes = std.mem.take(mut m.writes)
+    std.hot.box_put<FakeMouse>(state, move m)
+    move writes
+}
+
+priv fn fake_device(kind: str, vid: u64, pid: u64) -> Device {
+    let d = Device { id: "test" }
+    d.t.insert("usb_kind", kind.clone())
+    d.t.insert("product_name", "USB Mouse")
+    d.n.insert("vendor_id", vid)
+    d.n.insert("product_id", pid)
+    d.n.insert("usage", 2)
+    move d
+}
+
+// An EEPROM byte is followed by its checksum.
+priv fn put_pairs(mut m: FakeMouse, addr: u64, values: [u8]) {
+    for i in 0..values.len() {
+        m.memory[addr + i * 2] = values[i]
+        m.memory[addr + i * 2 + 1] = compx_crc([values[i]])
+    }
+}
+
+priv fn put_bytes(mut m: FakeMouse, addr: u64, values: [u8]) {
+    for i in 0..values.len() { m.memory[addr + i] = values[i] }
+}
+
+priv fn compx_mouse() -> FakeMouse {
+    let m = FakeMouse { kind: .Compx }
+    put_pairs(mut m, 0, [16, 4, 1, 0, 0])
+    put_pairs(mut m, 10, [4])
+    put_pairs(mut m, 169, [3, 1, 18, 0, 1])
+    put_pairs(mut m, 181, [1, 12, 1])
+    let stages = [400u64, 800, 1600, 42000]
+    for k in 0..4u64 {
+        put_bytes(mut m, 12 + k * 4, compx_encode_stage("Paw3950Ultra", stages[k], stages[k]))
+        put_bytes(mut m, 44 + k * 4, [mbyte(k), 2, 3, mbyte(0x50 - k)])
+        put_bytes(mut m, 96 + k * 4, [1, [1u8, 2, 4, 8][k], 0, 0])
+    }
+    put_bytes(mut m, 112, [1, 16, 0, 0, 5, 0, 0, 0x50])
+    put_bytes(mut m, 256 + 5 * 32, [4, 0x80, 1, 0, 0x81, 6, 0, 0x40, 1, 0, 0x41, 6, 0])
+    move m
+}
+
+priv fn payload(frame: Vec<u8>) -> Vec<u8> { frame.slice(6, 6 + mval(frame, 5)) }
+
+test "COMPX mouse reads fully and writes the expected EEPROM bytes" {
+    let state = std.hot.box_new<FakeMouse>(compx_mouse())
+    provide { FakePort(state) } {
+        let d = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut d)
+        assert take_writes(state).is_empty()
+        assert d.online
+        assert d.name == "ATK F1 Ultimate 2.0"
+        assert d.connection == "2.4G 8K"
+        assert d.rates.len() == 7
+        assert txt(d, "sensor") == "PAW3950 Ultra"
+        assert txt(d, "firmware") == "1.27"
+        assert txt(d, "dongle_firmware") == "1.08"
+        assert txt(d, "serial") == "01.02.03.AB"
+        assert d.status == "86% · Đang sạc"
+        assert num(d, "voltage_mv") == 4080
+        assert num(d, "polling_rate_hz") == 2000
+        assert num(d, "dpi_count") == 4
+        assert num(d, "active_dpi_index") == 1
+        assert num(d, "dpi_3") == 42000
+        assert num(d, "color_2") == 0x020203
+        assert num(d, "lod_level") == 4
+        assert num(d, "debounce_ms") == 3
+        assert num(d, "sleep_secs") == 120
+        assert flag(d, "ripple_control")
+        assert num(d, "sensor_mode") == 1
+        assert flag(d, "long_range_mode")
+        assert txt(d, "binding_4") == "SideForward"
+        assert txt(d, "binding_5") == "KeyCombo { modifiers: 1, keycode: 6 }"
+
+        assert mouse_usb_send(1, mut d, "SetPollingRate", r#"{"hz":8000}"#)
+        assert mouse_usb_send(1, mut d, "SetActiveDpiStage", r#"{"stage_index":2}"#)
+        assert mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":1210}"#)
+        assert mouse_usb_send(1, mut d, "SetStageColor", r#"{"stage_index":1,"color":[255,72,72]}"#)
+        assert mouse_usb_send(1, mut d, "SetLod", r#"{"level":11}"#)
+        assert mouse_usb_send(1, mut d, "SetDebounceMs", r#"{"ms":25}"#)
+        assert mouse_usb_send(1, mut d, "SetMotionSync", r#"{"enabled":false}"#)
+        assert mouse_usb_send(1, mut d, "SetSleep", r#"{"enabled":false,"secs":300}"#)
+        assert mouse_usb_send(1, mut d, "SetSensorMode", r#"{"mode":2}"#)
+        assert mouse_usb_send(1, mut d, "SetLongRange", r#"{"enabled":false}"#)
+        let w = take_writes(state)
+        assert w.len() == 11
+        assert w[0] == compx_packet(7, 0, 10, [64, 0x15, 4, 0x51, 1, 0x54, 0, 0x55, 0, 0x55])
+        assert payload(w[1])[4] == 2
+        assert payload(w[1])[0] == 64
+        assert payload(w[2]) == [119u8, 119, 0, 0x67, 79, 79, 0, 183]
+        assert mbe(w[3], 3) == 44
+        assert payload(w[3]) == [0u8, 2, 3, 0x50, 255, 72, 72, 0xc6]
+        assert payload(w[4]) == [11u8, 0x4a]
+        assert payload(w[5]).slice(0, 4) == [20u8, 0x41, 1, 0x54]
+        assert payload(w[6]).slice(0, 6) == [20u8, 0x41, 0, 0x55, 18, 0x43]
+        assert payload(w[7]).slice(4, 6) == [30u8, 0x37]
+        assert payload(w[8]) == [0u8, 0x55, 30, 0x37, 1, 0x54]
+        assert payload(w[9]) == [0u8, 0x55, 30, 0x37, 2, 0x53]
+        assert w[10] == compx_packet(22, 0, 10, [0])
+        assert num(d, "dpi_0") == 1200
+        assert num(d, "debounce_ms") == 20
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "COMPX buttons, profile and refused commands" {
+    let state = std.hot.box_new<FakeMouse>(compx_mouse())
+    provide { FakePort(state) } {
+        let d = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut d)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Back","binding":"DoubleClick"}"#)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Dpi","binding":"Mute"}"#)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Forward","binding":{"KeyCombo":{"modifiers":3,"keycode":4}}}"#)
+        let w = take_writes(state)
+        assert w.len() == 6
+        assert w[0] == compx_packet(7, 108, 4, [4, 30, 2, 0x31])
+        assert w[1] == compx_packet(7, 416, 10, [2, 0x82, 0xe2, 0, 0x42, 0xe2, 0, 0xcb, 0, 0])
+        assert w[2] == compx_packet(7, 116, 4, [5, 0, 0, 0x50])
+        assert w[3] == compx_packet(7, 384, 10, [6, 0x80, 1, 0, 0x80, 2, 0, 0x81, 4, 0])
+        assert w[4] == compx_packet(7, 394, 10, [0x40, 1, 0, 0x40, 2, 0, 0x41, 4, 0, 0xff])
+        assert w[5] == compx_packet(7, 112, 4, [5, 0, 0, 0x50])
+        assert txt(d, "binding_5") == "Mute"
+
+        for refused in [
+            ("SetPollingRate", r#"{"hz":3000}"#), ("SetStageDpi", r#"{"stage_index":0,"dpi":43000}"#),
+            ("SetStageDpi", r#"{"stage_index":4,"dpi":800}"#), ("SetLod", r#"{"level":12}"#), ("SetProfile", r#"{"profile":4}"#),
+            ("SetDpiLed", r#"{"enabled":true,"mode":1,"brightness":1,"speed":1}"#), ("KbFactoryReset", "{}"),
+            ("SetButtonBinding", r#"{"slot":"Dpi","binding":"GShift"}"#), ("SetButtonBinding", r#"{"slot":"Profile","binding":"Mute"}"#),
+            ("SetLod", "broken"),
+        ] {
+            assert !mouse_usb_send(1, mut d, refused.0, refused.1)
+        }
+        assert take_writes(state).is_empty()
+
+        assert mouse_usb_send(1, mut d, "SetProfile", r#"{"profile":2}"#)
+        assert take_writes(state)[0] == compx_packet(15, 0, 1, [2])
+        assert num(d, "profile_index") == 2
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "sleeping mice stay listed, refuse writes and wake up on poll" {
+    let mouse = compx_mouse()
+    mouse.awake = false
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        let d = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut d)
+        assert !d.online
+        assert d.name == "ATK F1 Ultimate 2.0"
+        assert d.connection == "Sleeping"
+        assert !mouse_usb_send(1, mut d, "SetMotionSync", r#"{"enabled":true}"#)
+        assert take_writes(state).is_empty()
+        let m = std.hot.box_take<FakeMouse>(state)
+        m.awake = true
+        std.hot.box_put<FakeMouse>(state, move m)
+        assert mouse_usb_send(1, mut d, "PollStatus", "{}")
+        assert d.online
+        assert num(d, "battery") == 86
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "BitMouse receiver reads fully and writes the expected commands" {
+    let mouse = FakeMouse { kind: .BitMouse }
+    put_bytes(mut mouse, 1, [1, 3, 0x90, 1, 0x90, 1, 0, 0, 255, 0, 0x20, 3, 0x20, 3, 240, 128, 16, 0, 0x40, 6, 0x40, 6, 1, 2, 3, 0])
+    put_bytes(mut mouse, 74, [5, 1])
+    put_bytes(mut mouse, 82, [0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 255, 0, 0, 0, 0, 3, 1, 0, 6, 0, 2, 0, 0, 0xe9, 0, 10, 0, 0, 0, 0])
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        let d = fake_device("BitMouse", 0x373b, 0x11dc)
+        assert mouse_usb_probe(1, mut d)
+        assert take_writes(state).is_empty()
+        assert d.name == "ATK A9 Ultimate +"
+        assert txt(d, "firmware") == "1.0.4"
+        assert txt(d, "dongle_firmware") == "2.1.0"
+        assert num(d, "battery") == 55
+        assert num(d, "polling_rate_hz") == 4000
+        assert num(d, "profile_index") == 2
+        assert num(d, "sleep_secs") == 300
+        assert num(d, "lod_level") == 4
+        assert num(d, "dpi_1") == 800
+        assert num(d, "color_1") == 0x1080f0
+        assert num(d, "sensor_mode") == 2
+        assert flag(d, "long_range_mode")
+        assert txt(d, "binding_0") == "LeftClick"
+        assert txt(d, "binding_2") == "Disabled"
+        assert txt(d, "binding_3") == "KeyCombo { modifiers: 1, keycode: 6 }"
+        assert txt(d, "binding_4") == "VolumeUp"
+
+        assert mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":1,"dpi":1620}"#)
+        assert mouse_usb_send(1, mut d, "SetStageColor", r#"{"stage_index":0,"color":[1,2,3]}"#)
+        assert mouse_usb_send(1, mut d, "SetActiveDpiStage", r#"{"stage_index":2}"#)
+        assert mouse_usb_send(1, mut d, "SetSensorMode", r#"{"mode":2}"#)
+        assert mouse_usb_send(1, mut d, "SetSleep", r#"{"enabled":true,"secs":600}"#)
+        assert mouse_usb_send(1, mut d, "SetLod", r#"{"level":3}"#)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Middle","binding":"NextTrack"}"#)
+        assert mouse_usb_send(1, mut d, "SetPollingRate", r#"{"hz":2000}"#)
+        assert !mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Middle","binding":"PollingRateCycle"}"#)
+        // Recorded as target, command, parameter length, command length, payload.
+        let w = take_writes(state)
+        assert w.len() == 8
+        assert w[0] == [1u8, 2, 12, 10, 1, 0x40, 6, 0x40, 6, 240, 128, 16, 0, 1]
+        assert w[1] == [1u8, 2, 12, 10, 0, 0x90, 1, 0x90, 1, 3, 2, 1, 0, 0]
+        assert w[2] == [1u8, 2, 12, 10, 2, 0x40, 6, 0x40, 6, 1, 2, 3, 0, 1]
+        assert w[3].slice(0, 7) == [1u8, 37, 5, 3, 1, 2, 1]
+        assert w[4].slice(0, 6) == [1u8, 21, 5, 2, 0x58, 2]
+        assert w[5].slice(0, 6) == [1u8, 3, 4, 2, 0, 2]
+        assert w[6].slice(0, 9) == [1u8, 5, 8, 5, 2, 2, 0, 0xb5, 0]
+        assert w[7].slice(0, 5) == [1u8, 1, 3, 1, 6]
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+priv fn logi_sector() -> Vec<u8> {
+    let raw = Vec.filled<u8>(256, 0)
+    raw[0] = 1
+    raw[1] = 1
+    for k in 0..4u64 { logi_put16(mut raw, 3 + k * 2, 400 + k * 400) }
+    for k in 0..11u64 {
+        let entry = logi_key_entry(mouse_default_bind(k, true))
+        for i in 0..4u64 { raw[32 + k * 4 + i] = entry[i] }
+    }
+    raw[200] = 0x77
+    logi_seal(mut raw)
+    move raw
+}
+
+priv fn logi_mouse(fresh: bool) -> FakeMouse {
+    let m = FakeMouse { kind: .Logitech }
+    // The factory copy lives in sector 0x101, simulated as sector 17.
+    put_bytes(mut m, 17 * 256, logi_sector())
+    if !fresh {
+        put_bytes(mut m, 0, logi_directory([LogiProfile { enabled: i < 2 } for i in 0..5u64]))
+        put_bytes(mut m, 256, logi_sector())
+        put_bytes(mut m, 512, logi_sector())
+    }
+    move m
+}
+
+test "Logitech G502 edits only the active flash sector" {
+    let state = std.hot.box_new<FakeMouse>(logi_mouse(false))
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc08b)
+        d.n.insert("hidpp_id", 0xc08b)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d)
+        assert take_writes(state).is_empty()
+        assert d.name == "Logitech G502 HERO"
+        assert txt(d, "firmware") == "7F.03.B0010"
+        assert txt(d, "serial") == "DEADBEEF"
+        assert num(d, "battery") == 84
+        assert num(d, "profile_count") == 5
+        assert num(d, "dpi_count") == 4
+        assert num(d, "dpi_3") == 1600
+        assert num(d, "active_dpi_index") == 1
+        assert txt(d, "binding_5") == "DpiShift"
+        assert !flag(d, "supports_mouse_sleep")
+
+        assert mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":1,"dpi":3200}"#)
+        assert mouse_usb_send(1, mut d, "SetPollingRate", r#"{"hz":500}"#)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Profile","binding":"Mute"}"#)
+        let w = take_writes(state)
+        assert w == [
+            [4u8, 6, 0, 1, 0, 0, 1, 0], [4u8, 8, 0, 0, 0, 0, 0, 0], [4u8, 12, 1, 0, 0, 0, 0, 0],
+            [4u8, 6, 0, 1, 0, 0, 1, 0], [4u8, 8, 0, 0, 0, 0, 0, 0], [3u8, 2, 2, 0, 0, 0, 0, 0],
+            [4u8, 6, 0, 1, 0, 0, 1, 0], [4u8, 8, 0, 0, 0, 0, 0, 0],
+        ]
+        let m = std.hot.box_take<FakeMouse>(state)
+        let sector = m.memory.slice(256, 512)
+        let expected = logi_sector()
+        std.hot.box_put<FakeMouse>(state, move m)
+        expected[0] = 2
+        logi_put16(mut expected, 5, 3200)
+        for i in 0..4u64 { expected[64 + i] = [0x80u8, 3, 0, 0xe2][i] }
+        logi_seal(mut expected)
+        assert sector == expected
+
+        for op in ["SetLod", "SetDebounceMs", "SetMotionSync", "SetStageColor", "SetDpiLed", "SetSleep", "SetSensorMode", "SetLongRange"] {
+            assert !mouse_usb_send(1, mut d, op, r#"{"level":1,"ms":4,"enabled":true,"stage_index":0,"color":[1,2,3],"mode":1,"brightness":1,"speed":1,"secs":60}"#)
+        }
+        assert take_writes(state).is_empty()
+
+        // Profile 2 is ready; profile 3 has to be created and enabled in the directory first.
+        assert mouse_usb_send(1, mut d, "SetProfile", r#"{"profile":1}"#)
+        assert take_writes(state) == [[4u8, 3, 0, 2, 0, 0, 0, 0]]
+        assert mouse_usb_send(1, mut d, "SetProfile", r#"{"profile":2}"#)
+        let created = take_writes(state)
+        assert created.len() == 5
+        assert created[0] == [4u8, 6, 0, 3, 0, 0, 1, 0]
+        assert created[2] == [4u8, 6, 0, 0, 0, 0, 1, 0]
+        assert created[4] == [4u8, 3, 0, 3, 0, 0, 0, 0]
+        assert num(d, "profile_index") == 2
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "Logitech factory-fresh memory gets its profiles and directory on first edit" {
+    let state = std.hot.box_new<FakeMouse>(logi_mouse(true))
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc08b)
+        d.n.insert("hidpp_id", 0xc08b)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d)
+        assert mouse_usb_send(1, mut d, "SetAngleSnapping", r#"{"enabled":true}"#)
+        let w = take_writes(state)
+        assert w.len() == 4
+        assert w[0] == [4u8, 6, 0, 1, 0, 0, 1, 0]
+        assert w[2] == [4u8, 6, 0, 0, 0, 0, 1, 0]
+        let m = std.hot.box_take<FakeMouse>(state)
+        assert m.memory[256 + 17] == 1
+        assert logi_parse_directory(m.memory.slice(0, 256), 5) == [3u64, 4, 6, 8, 10]
+        std.hot.box_put<FakeMouse>(state, move m)
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "one mouse on cable and dongle keeps its best link" {
+    let make = fake_device("COMPX", 0x373b, 1)
+    let devices: Vec<Device> = []
+    for spec in [(264u64, 0u64, true), (264u64, 1u64, true), (552u64, 0u64, true)] {
+        let d = Device { id: "${spec.0}-${spec.1}", kind: "mouse", online: spec.2 }
+        d.n.insert("mouse_id", spec.0)
+        d.n.insert("is_wired", spec.1)
+        devices.push(move d)
+    }
+    assert make.kind.is_empty()
+    let left = mouse_merge_links(move devices)
+    assert left.len() == 2
+    assert left[0].id == "264-1"
+    assert left[1].id == "552-0"
+}
+
+test "demo mice follow the same rules without touching USB" {
+    let d = fake_device("", 0x373b, 0x11e4)
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, compx_model(1, 8))
+    mouse_set_link(mut d, 5)
+    assert mouse_demo_send(mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":1620}"#)
+    assert num(d, "dpi_0") == 1600
+    assert mouse_demo_send(mut d, "SetButtonBinding", r#"{"slot":"Dpi","binding":"Mute"}"#)
+    assert txt(d, "binding_5") == "Mute"
+    assert !mouse_demo_send(mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":99999}"#)
+}

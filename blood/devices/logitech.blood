@@ -1,0 +1,357 @@
+namespace gearapp
+
+fn logi_model(pid: u64) -> str {
+    match pid {
+        0xc099 => "Logitech G502 X"
+        0xc098 => "Logitech G502 X Lightspeed"
+        0x409f => "Logitech G502 X Lightspeed"
+        0xc095 => "Logitech G502 X Plus"
+        0x4099 => "Logitech G502 X Plus"
+        0xc08b => "Logitech G502 HERO"
+        0xc08d => "Logitech G502 Lightspeed"
+        0x407f => "Logitech G502 Lightspeed"
+        0xc332 => "Logitech G502 Proteus Spectrum"
+        0xc07d => "Logitech G502 Proteus Core"
+        _ => ""
+    }
+}
+
+fn logi_receiver(pid: u64) -> bool {
+    pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d
+}
+
+fn logi_wired(pid: u64) -> bool { pid >= 0xc000 && !logi_model(pid).is_empty() }
+
+fn logi_known(pid: u64) -> bool { logi_wired(pid) || logi_receiver(pid) }
+
+// Wired PID for a name reported by the mouse itself, 0 when it is not a G502.
+fn logi_pid_by_name(raw: str) -> u64 {
+    let lower: Vec<u8> = []
+    for b in std.bytes.of_str(raw) { lower.push(if b >= 65 && b <= 90 { b + 32 } else { b }) }
+    let name = std.text.from_utf8(lower) ?? ""
+    if !name.contains("g502") { return 0 }
+    if name.contains("g502 x plus") || name.contains("g502x plus") || name.contains("g502 x+") { return 0xc095 }
+    if name.contains("g502 x lightspeed") || name.contains("g502x lightspeed") { return 0xc098 }
+    if name.contains("g502 x") || name.contains("g502x") { return 0xc099 }
+    if name.contains("lightspeed") { return 0xc08d }
+    if name.contains("proteus spectrum") { return 0xc332 }
+    if name.contains("proteus core") { return 0xc07d }
+    if name.contains("hero") { return 0xc08b }
+    0
+}
+
+// One HID++ 2.0 peer. `long` says the opened collection takes 20-byte reports.
+@derive(Copy)
+struct LogiLink {
+    h: u64
+    slot: u8
+    long: bool
+}
+
+fn hidpp_packet(slot: u8, feature: u8, action: u8, data: [u8], long: bool) -> Vec<u8> {
+    let q = Vec.filled<u8>(if long { 20 } else { 7 }, 0)
+    q[0] = if long { 17 } else { 16 }
+    q[1] = slot
+    q[2] = feature
+    q[3] = action * 16 + 8
+    for i in 0..data.len() { q[4 + i] = data[i] }
+    move q
+}
+
+fn hidpp_write(link: LogiLink, feature: u8, action: u8, data: [u8]) -> bool needs { MousePort } {
+    let long = link.long || data.len() > 3
+    if MousePort.write(link.h, hidpp_packet(link.slot, feature, action, data, long)) > 0 { return true }
+    if long && data.len() > 3 { return false }
+    MousePort.write(link.h, hidpp_packet(link.slot, feature, action, data, !long)) > 0
+}
+
+// 1 = our reply, 2 = an error for our request, 0 = anything else.
+fn hidpp_match(r: [u8], len: u64, slot: u8, feature: u8, action: u8) -> u64 {
+    if len < 7 || (r[0] != 16 && r[0] != 17) { return 0 }
+    let mine = r[1] == slot || (slot == 255 && r[1] < 2)
+    if !mine { return 0 }
+    let tag = action * 16 + 8
+    if r[2] == 0xff || r[2] == 0x8f { return if r[3] == feature && r[4] == tag { 2 } else { 0 } }
+    if r[2] == feature && r[3] == tag { 1 } else { 0 }
+}
+
+// Sixteen parameter bytes, or nothing on an error or timeout.
+fn hidpp(link: LogiLink, feature: u8, action: u8, data: [u8], timeout: u64) -> Vec<u8> needs { MousePort } {
+    let r = Vec.filled<u8>(64, 0)
+    for _i in 0..8u64 {
+        if MousePort.read(link.h, mut r, 0) <= 0 { break }
+    }
+    if !hidpp_write(link, feature, action, data) { return [] }
+    let left = timeout
+    for _i in 0..64u64 {
+        let wait = std.num.min(left, 200)
+        let count = MousePort.read(link.h, mut r, wait.to_i32())
+        if count < 0 { break }
+        if count == 0 {
+            left -= wait
+            if left == 0 { break }
+            continue
+        }
+        let len = count.to_u64()
+        let kind = hidpp_match(r, len, link.slot, feature, action)
+        if kind == 2 { return [] }
+        if kind == 1 {
+            let params = r.slice(4, std.num.min(len, 20))
+            while params.len() < 16 { params.push(0) }
+            return move params
+        }
+    }
+    []
+}
+
+fn logi_feature(link: LogiLink, id: u64) -> u8 needs { MousePort } {
+    let r = hidpp(link, 0, 0, [mbyte(id / 256), mbyte(id)], 350)
+    if r.is_empty() { 0 } else { r[0] }
+}
+
+fn logi_ping(link: LogiLink, timeout: u64) -> bool needs { MousePort } {
+    let r = hidpp(link, 0, 1, [0, 0, 0xaa], timeout)
+    !r.is_empty() && r[0] >= 2
+}
+
+// Feature 0x0003 lists the IDs for the transports flagged in byte 6: BT, BLE, wireless, USB.
+fn logi_id_from(params: [u8]) -> u64 {
+    let at = 7u64
+    let found = 0u64
+    for bit in [1u8, 2, 4, 8] {
+        if (params[6] & bit) == 0 || at + 2 > 13 { continue }
+        let id = mbe(params, at)
+        at += 2
+        if found == 0 && bit == 4 && id < 0xc000 && !logi_model(id).is_empty() { found = id }
+        if found == 0 && bit == 8 && logi_wired(id) { found = id }
+    }
+    found
+}
+
+fn logi_name(link: LogiLink) -> str needs { MousePort } {
+    let f = logi_feature(link, 5)
+    if f == 0 { return "" }
+    let head = hidpp(link, f, 0, [], 300)
+    if head.is_empty() { return "" }
+    let total = std.num.min(mval(head, 0), 64)
+    let raw: Vec<u8> = []
+    while raw.len() < total {
+        let part = hidpp(link, f, 1, [mbyte(raw.len())], 300)
+        if part.is_empty() { return "" }
+        for b in part {
+            if raw.len() < total && b != 0 { raw.push(b) } else { total = std.num.min(total, raw.len()) }
+        }
+    }
+    std.text.from_utf8(raw) ?? ""
+}
+
+// Model behind a receiver slot, 0 for an empty slot or any other Logitech device.
+fn logi_identify(link: LogiLink) -> u64 needs { MousePort } {
+    if !logi_ping(link, 140) { return 0 }
+    let f = logi_feature(link, 3)
+    if f != 0 {
+        let ids = hidpp(link, f, 0, [], 350)
+        let id = if ids.is_empty() { 0u64 } else { logi_id_from(ids) }
+        if id != 0 { return id }
+    }
+    logi_pid_by_name(logi_name(link))
+}
+
+// Receiver slots with a supported mouse, packed as model * 256 + slot.
+fn logi_slots(h: u64, pid: u64, long: bool) -> Vec<u64> needs { MousePort } {
+    if logi_wired(pid) { return [pid * 256 + 255] }
+    let found: Vec<u64> = []
+    for slot in 1..=6u64 {
+        let id = logi_identify(LogiLink { h, slot: mbyte(slot), long })
+        if id != 0 { found.push(id * 256 + slot) }
+    }
+    move found
+}
+
+fn logi_link(h: u64, d: Device) -> LogiLink {
+    LogiLink { h, slot: mbyte(num(d, "hidpp_slot", 255)), long: num(d, "usage") == 2 }
+}
+
+fn logi_rate_hz(ms: u64) -> u64 { if ms == 0 { 1000 } else { std.num.clamp(1000 / ms, 125, 1000) } }
+
+fn logi_rate_ms(hz: u64) -> u64 {
+    if hz <= 187 { return 8 }
+    if hz <= 375 { return 4 }
+    if hz <= 750 { 2 } else { 1 }
+}
+
+fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let link = logi_link(h, d)
+    let id = num(d, "hidpp_id")
+    let old = id == 0xc07d || id == 0xc332
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: if old { "Pmw3366" } else { "Hero25K" } })
+    mouse_set_link(mut d, if link.slot == 255 { 2 } else { 0 })
+    d.n.insert("profile_count", if old { 3 } else { 5 })
+    d.n.insert("sleep_enabled", mflag(!flag(d, "is_wired")))
+    d.n.insert("sleep_secs", 300)
+    d.n.insert("dpi_count", 5)
+    for k in 0..5u64 {
+        d.n.insert("dpi_$k", logi_default_dpi(k))
+        d.n.insert("color_$k", [0x4481e8u64, 0x34b36c, 0xe8a92c, 0xe05a3a, 0xa85ce8][k])
+    }
+    if !logi_ping(link, 350) {
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    d.online = true
+    logi_read_firmware(link, mut d)
+    logi_read_battery(link, mut d)
+    match logi_sync_memory(link, mut d) {
+        .Synced => { d.n.insert("onboard", 1); true }
+        .Unsupported => { d.n.insert("onboard", 0); logi_read_direct(link, mut d); true }
+        .Failed => false
+    }
+}
+
+fn logi_read_firmware(link: LogiLink, mut d: Device) needs { MousePort } {
+    let f = logi_feature(link, 3)
+    if f == 0 { return }
+    let ids = hidpp(link, f, 0, [], 350)
+    if ids.is_empty() { return }
+    let serial = [hex_text(mval(ids, i), 2) for i in 1..5u64]
+    let unit = std.text.join(serial, "")
+    if unit != "00000000" { d.t.insert("serial", move unit) }
+    for entity in 0..std.num.min(mval(ids, 0), 8) {
+        let r = hidpp(link, f, 1, [mbyte(entity)], 300)
+        if r.is_empty() || r[0] % 16 != 0 { continue }
+        let version = "${hex_text(mval(r, 4), 2)}.${hex_text(mval(r, 5), 2)}"
+        if mbe(r, 6) != 0 { version.push(".B${hex_text(mbe(r, 6), 4)}") }
+        d.t.insert("firmware", move version)
+        return
+    }
+}
+
+fn logi_read_battery(link: LogiLink, mut d: Device) needs { MousePort } {
+    for id in [0x1004u64, 0x1000, 0x1001] {
+        let f = logi_feature(link, id)
+        if f == 0 { continue }
+        let r = hidpp(link, f, if id == 0x1004 { 1 } else { 0 }, [], 300)
+        if !r.is_empty() { logi_apply_battery(mut d, id, r) }
+        return
+    }
+}
+
+fn logi_apply_battery(mut d: Device, feature: u64, r: [u8]) {
+    let percent = if r[0] > 0 && r[0] <= 100 { mval(r, 0) } else { 0u64 }
+    let charging = r[2] >= 1 && r[2] <= 4
+    if feature == 0x1004 && percent == 0 {
+        let level = r[1]
+        percent = if (level & 8) != 0 { 90 } else if (level & 4) != 0 { 50 } else if (level & 2) != 0 { 20 } else if (level & 1) != 0 { 5 } else { 0 }
+    }
+    if feature == 0x1001 {
+        let mv = mbe(r, 0)
+        let full = (r[2] & 0x80) != 0 && (r[2] & 3) == 2
+        charging = (r[2] & 0x90) != 0
+        percent = if full { 100 } else if mv >= 3000 { liion_percent(mv) } else { 0 }
+        if mv > 0 { d.n.insert("voltage_mv", mv) }
+    }
+    d.n.insert("charging", mflag(charging))
+    if percent > 0 { d.n.insert("battery", percent) } else { let _none = d.n.remove("battery") }
+}
+
+// Piecewise Li-ion discharge curve in mV * 1000 + percent.
+fn liion_percent(mv: u64) -> u64 {
+    let curve: Vec<u64> = [
+        4186100, 4067090, 3989080, 3922070, 3859060, 3811050, 3778040, 3751030, 3717020, 3671010, 3560005, 3400001,
+    ]
+    if mv >= 4186 { return 100 }
+    for i in 1..curve.len() {
+        let low = curve[i] / 1000
+        if mv < low { continue }
+        let span = curve[i - 1] / 1000 - low
+        let base = curve[i] % 1000
+        return base + (mv - low) * (curve[i - 1] % 1000 - base) / span
+    }
+    1
+}
+
+// Live DPI and report rate for mice without onboard profiles.
+fn logi_read_direct(link: LogiLink, mut d: Device) needs { MousePort } {
+    let dpi = logi_feature(link, 0x2201)
+    if dpi != 0 {
+        let r = hidpp(link, dpi, 2, [0], 300)
+        let live = if r.is_empty() { 0u64 } else { mbe(r, 1) }
+        if live >= num(d, "min_dpi") && live <= num(d, "max_dpi") { d.n.insert("dpi_${num(d, "active_dpi_index")}", live) }
+    }
+    let rate = logi_feature(link, 0x8060)
+    if rate != 0 {
+        let r = hidpp(link, rate, 1, [], 300)
+        if !r.is_empty() { d.n.insert("polling_rate_hz", logi_rate_hz(mval(r, 0))) }
+    }
+}
+
+fn logi_set_direct_dpi(link: LogiLink, dpi: u64) -> bool needs { MousePort } {
+    let f = logi_feature(link, 0x2201)
+    f != 0 && !hidpp(link, f, 3, [0, mbyte(dpi / 256), mbyte(dpi)], 400).is_empty()
+}
+
+fn logi_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    let link = logi_link(h, d)
+    let id = num(d, "hidpp_id")
+    if link.slot != 255 && logi_identify(link) != id { return false }
+    if link.slot == 255 && !logi_ping(link, 350) { return false }
+    if !flag(d, "onboard") { return logi_send_direct(link, d, op, a) }
+    let f = logi_feature(link, 0x8100)
+    if f == 0 { return false }
+    match op {
+        "SetActiveDpiStage" => !hidpp(link, f, 0x0c, [mbyte(a.stage_index)], 400).is_empty()
+        "SetProfile" => logi_select_profile(link, f, d, a.profile)
+        "SetPollingRate" => {
+            if !logi_edit_profile(link, f, d, op, a) { return false }
+            let rate = logi_feature(link, 0x8060)
+            if rate != 0 { let _live = hidpp(link, rate, 2, [mbyte(logi_rate_ms(a.hz))], 350) }
+            true
+        }
+        "SetStageDpi" => {
+            if !logi_edit_profile(link, f, d, op, a) { return false }
+            // Selecting the stage again makes the mouse use its new value at once.
+            if a.stage_index == num(d, "active_dpi_index") {
+                let _live = hidpp(link, f, 0x0c, [mbyte(a.stage_index)], 350)
+            }
+            true
+        }
+        "SetAngleSnapping" => logi_edit_profile(link, f, d, op, a)
+        "SetSleep" => logi_edit_profile(link, f, d, op, a)
+        "SetButtonBinding" => logi_edit_profile(link, f, d, op, a)
+        _ => false
+    }
+}
+
+fn logi_send_direct(link: LogiLink, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    match op {
+        "SetActiveDpiStage" => logi_set_direct_dpi(link, num(d, "dpi_${a.stage_index}"))
+        "SetStageDpi" => logi_set_direct_dpi(link, a.dpi)
+        "SetPollingRate" => {
+            let f = logi_feature(link, 0x8060)
+            f != 0 && !hidpp(link, f, 2, [mbyte(logi_rate_ms(a.hz))], 350).is_empty()
+        }
+        _ => false
+    }
+}
+
+fn logi_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let link = logi_link(h, d)
+    if !logi_ping(link, 180) {
+        if link.slot != 255 { mouse_set_sleeping(mut d) }
+        return true
+    }
+    if !d.online { return logi_probe(h, mut d) }
+    logi_read_battery(link, mut d)
+    if !flag(d, "onboard") { return true }
+    let f = logi_feature(link, 0x8100)
+    if f == 0 { return true }
+    let profile = logi_current_profile(link, f, num(d, "hidpp_id"), num(d, "profile_count"))
+    if profile != num(d, "profile_index") {
+        let _synced = logi_sync_memory(link, mut d)
+        return true
+    }
+    let stage = hidpp(link, f, 0x0b, [], 350)
+    if !stage.is_empty() { d.n.insert("active_dpi_index", std.num.min(mval(stage, 0), num(d, "dpi_count", 1) - 1)) }
+    true
+}

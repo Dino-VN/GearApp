@@ -1,0 +1,110 @@
+// Miniature mice and keyboards of the device rail, port of `device_rail_thumb` in src/ui/shell/rail.rs.
+// Both draw into a 60 x 50 box shown at 53 x 46 points.
+namespace gearapp
+
+const THUMB: ui.Size = ui.Size { w: 53.0, h: 46.0 }
+const MOUSE_TURN: f32 = 0.41887903
+const BOARD_TURN: f32 = -0.15707963
+
+// Box coordinates around the middle of the thumbnail, turned by `rad`.
+fn thumb_at(x: f32, y: f32, rad: f32) -> ui.canvas.Pt {
+    let s = std.f32.sin(rad)
+    let c = std.f32.cos(rad)
+    ui.canvas.Pt.new((30.0 + x * c - y * s) * THUMB.w / 60.0, (25.0 + x * s + y * c) * THUMB.h / 50.0)
+}
+
+fn thumb_line(mut c: ui.canvas.Ctx, from: (f32, f32), to: (f32, f32), width: f32, color: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: width * 0.9, ink: color, caps: ui.CAP_ROUND }
+    c.line(thumb_at(from.0, from.1, MOUSE_TURN), thumb_at(to.0, to.1, MOUSE_TURN), st)
+}
+
+
+fn mouse_thumb(s: State, d: Device, mut v: ui.View<Msg>) {
+    let shell = ink(shell_color(s, d, 0x252b31))
+    v.canvas_static("thumb", THUMB) { mut c =>
+        // Body with its rim, click seams, wheel and logo mark.
+        thumb_line(mut c, (0.0, -9.0), (0.0, 9.0), 25.2, ink(0x788584))
+        thumb_line(mut c, (0.0, -9.0), (0.0, 9.0), 22.9, shell)
+        let seam = ink(0x87938f)
+        thumb_line(mut c, (0.0, -20.5), (0.0, -4.0), 1.0, seam)
+        c.quad_bezier(thumb_at(-11.5, -3.0, MOUSE_TURN), thumb_at(0.0, -5.0, MOUSE_TURN), thumb_at(11.5, -3.0, MOUSE_TURN),
+            ui.canvas.StrokeStyle { width: 0.95, ink: seam })
+        thumb_line(mut c, (0.0, -13.7), (0.0, -9.1), 3.8, ink(0x6e7c77))
+        // The slanted mark is stacked from strokes, as a canvas paints its triangles below all strokes.
+        for i in 0..4u64 {
+            let y = 9.75 + 1.5 * i.to_f32()
+            let left = -3.25 - 0.5 * i.to_f32()
+            c.line(thumb_at(left, y, MOUSE_TURN), thumb_at(left + 5.5, y, MOUSE_TURN), ui.canvas.StrokeStyle { width: 1.7, ink: ink(0x93a39d) })
+        }
+    }
+}
+
+fn keyboard_thumb(d: Device, mut v: ui.View<Msg>) {
+    let look = board_look(d)
+    v.canvas_static("thumb", THUMB) { mut c =>
+        let case = ink(look.0)
+        let corners = [thumb_at(-27.0, -12.0, BOARD_TURN), thumb_at(27.0, -12.0, BOARD_TURN), thumb_at(27.0, 12.0, BOARD_TURN), thumb_at(-27.0, 12.0, BOARD_TURN)]
+        fill_poly(mut c, corners.to_vec(), case)
+        for k in 0..60u64 {
+            let x = -25.4 + 4.2 * (k % 12).to_f32()
+            let y = -8.5 + 4.1 * (k / 12).to_f32()
+            let st = ui.canvas.StrokeStyle { width: 2.8, ink: cap_color(look.1, look.2, k / 12, k % 12) }
+            c.line(thumb_at(x, y, BOARD_TURN), thumb_at(x + 4.2, y, BOARD_TURN), st)
+        }
+        // The gaps between the caps are drawn last: long strokes have smooth sides, short cap ends do not.
+        for i in 0..13u64 {
+            let x = -25.45 + 4.2 * i.to_f32()
+            c.line(thumb_at(x, -11.0, BOARD_TURN), thumb_at(x, 11.0, BOARD_TURN), ui.canvas.StrokeStyle { width: 0.9, ink: case })
+        }
+    }
+}
+
+enum Caps { Plain, Akko, Fun60, Rainbow, Aula, AulaWide, Mchose, Zuoya }
+
+// Case color, cap theme and whether the top right corner is a knob.
+fn board_look(d: Device) -> (u32, Caps, bool) {
+    let proto = txt(d, "proto")
+    let layout = txt(d, "layout")
+    if layout.starts_with("60%") { return (0x393f45, .Fun60, false) }
+    if proto.starts_with("Aula") {
+        let wide = proto == "AulaF99" || proto == "AulaF99Pro"
+        let knob = layout.contains("Knob") || proto.contains("S75")
+        return if wide { (0x3a495c, .AulaWide, knob) } else { (0x4b5c6e, .Aula, knob) }
+    }
+    if proto.starts_with("Mchose") { return (0x2f343c, .Mchose, false) }
+    if proto.starts_with("Zuoya") { return (0x333840, .Zuoya, false) }
+    if proto == "RoyalKludge" {
+        return if flag(d, "supports_rgb_color") { (0x4d505b, .Rainbow, false) } else { (0x595e60, .Plain, false) }
+    }
+    (0x8e9f9b, .Akko, false)
+}
+
+fn cap_color(caps: Caps, knob: bool, row: u64, col: u64) -> ui.Color {
+    if knob && row == 0 && col == 11 { return ink(0x52a8e8) }
+    let first = row == 0 && col == 0
+    let arrows = row == 4 && col >= 9
+    let enter = row == 2 && col == 10
+    let border = col == 0 || col == 11 || row == 0 || row == 4
+    ink(match caps {
+        .Plain => 0xeef1f0
+        .Akko => if col == 0 { 0xf49a79 } else { 0xeef1f0 }
+        .Fun60 => if (row * 12 + col) % 11 == 0 { 0xef8157 } else { 0xa5b5b2 }
+        .Rainbow => rainbow((row * 12 + col) / 5)
+        .Aula => if first { 0xf08c69 } else if enter || arrows { 0x52a8e8 } else if border { 0xa8c7df } else { 0xf2f5f8 }
+        .AulaWide => if first { 0xf08c69 } else if col == 11 || arrows { 0x52a8e8 } else if border || col >= 9 { 0x9cb9d3 } else { 0xf2f5f8 }
+        .Mchose => if first || enter || arrows { 0x38c8ff } else if border { 0x637081 } else { 0xebeef2 }
+        .Zuoya => if row == 0 && col == 11 { 0xd9e4ee } else if enter { 0x3898ff } else if first || arrows { 0x4db6ac } else if border { 0x5d6774 } else { 0xe8edf2 }
+    })
+}
+
+// Hue step/14.4 turns, saturation 0.354, value 0.936.
+fn rainbow(step: u64) -> u32 {
+    let hue = step.to_f32() / 14.4 * 6.0
+    let out = 0u32
+    for shift in [5.0f32, 3.0, 1.0] {
+        let k = std.f32.rem_euclid(shift + hue, 6.0)
+        let fall = std.f32.clamp(std.f32.min(k, 4.0 - k), 0.0, 1.0)
+        out = out * 256 + (0.936 * (1.0 - 0.354 * fall) * 255.0 + 0.5).to_u32()
+    }
+    out
+}

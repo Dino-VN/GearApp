@@ -1,0 +1,49 @@
+// Right inspector frame: tool title, profile switcher and the scrolling tool panel.
+namespace gearapp
+
+fn has_profiles(d: Device) -> bool { d.kind == "mouse" || (txt(d, "proto") is "Ry5088" | "Yc3121") }
+
+fn inspector(s: State, d: Device, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.paper) })
+    let head_h = if wide { 83.0f32 } else { 64.0f32 }
+    let side = if wide { 32.0f32 } else { 22.0f32 }
+    let tool = active_tool(s, d)
+    v.col("inspector", ui.Box { style: st, w: px(w), h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, 8000.0), fill: p.edge })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, head_h - 1.0, w, 1.0), fill: p.edge })
+        v.row("head", ui.Box { h: px(head_h), align: .Center, gap: 6.0, pad: ui.Insets { left: side + 1.0, top: 0.0, right: side, bottom: 1.0 } }) { mut v =>
+            let title = if tool == .Dpi { tr(s, "Độ nhạy DPI", "DPI sensitivity") } else { tool_label(s, tool) }
+            say_fill(mut v, "title", title, if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
+            if has_profiles(d) {
+                profile_switch(d, p, mut v)
+            } else {
+                btn(mut v, "info", tr(s, "Thông tin", "Details"), p, .Hug, 30.0, open_dialog(DIALOG_INFO))
+            }
+        }
+        v.scroll("${d.id}-${tool_label(s, tool)}", ui.Box { h: .Fill, pad: ui.Insets { left: side + 1.0, top: 0.0, right: side, bottom: 20.0 } }) { mut v =>
+            if d.kind == "mouse" { mouse_panel(s, d, mut v) } else { keyboard_panel(s, d, mut v) }
+        }
+    }
+}
+
+fn profile_switch(d: Device, p: Palette, mut v: ui.View<Msg>) {
+    let count = if d.kind == "mouse" { std.num.max(num(d, "profile_count", 1), 1) } else { 4 }
+    let labels: Vec<str> = []
+    for i in 0..count { labels.push("P${i + 1}") }
+    let w = if count < 4 { 104.0f32 } else if count == 4 { 130.0 } else { 158.0 }
+    let current = num(d, "profile_index")
+    segments_fill(mut v, "profiles", w, labels, current, p) {
+        i => if i == current { .Dismiss } else { write(d, "SetProfile", "{\"profile\":$i}") }
+    }
+}
+
+// Polling-rate segments for the performance panels.
+fn polling_segments(d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let labels: Vec<str> = []
+    let at: u64 = 255
+    for i in 0..d.rates.len() {
+        labels.push(rate_label(d.rates[i]))
+        if d.rates[i] == num(d, "polling_rate_hz") { at = i }
+    }
+    segments_fill(mut v, "polling", w, labels, at, p) { i => write(d, "SetPollingRate", "{\"hz\":${d.rates[i]}}") }
+}

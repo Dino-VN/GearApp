@@ -1,0 +1,175 @@
+// Two-pass software rasterizer, port of src/mouse_visuals/render_3d.rs: a depth/hit buffer that is reused
+// while only colors change, then deferred shading of the visible samples.
+namespace gearapp
+
+@derive(Copy)
+struct Camera { cy: f32, sy: f32, cp: f32, sp: f32 }
+
+// Yaw around Y, then pitch around X.
+fn rotate(p: M3, c: Camera) -> M3 {
+    let x = p.x * c.cy + p.z * c.sy
+    let z = p.z * c.cy - p.x * c.sy
+    M3 { x, y: p.y * c.cp - z * c.sp, z: p.y * c.sp + z * c.cp }
+}
+
+fn mix3(a: M3, b: M3, c: M3, u: f32, v: f32, w: f32) -> M3 {
+    M3 { x: a.x * u + b.x * v + c.x * w, y: a.y * u + b.y * v + c.y * w, z: a.z * u + b.z * v + c.z * w }
+}
+
+// `fine` samples every pixel twice, staggered, for crisp edges; otherwise once, for dragging.
+@derive(Copy, Eq)
+struct Pose { yaw: f32, pitch: f32, size: u64, fine: bool }
+
+// The nearest triangle of a sample and its perspective weights.
+@derive(Copy)
+struct Hit { tri: u32 = 0, wa: f32 = 0.0, wb: f32 = 0.0 }
+
+struct Raster {
+    pose: Option<Pose> = .None
+    screen: Vec<M3> = []
+    depth: Vec<f32> = []
+    hits: Vec<Hit> = []
+    left: u64 = 0
+    right: u64 = 0
+    top: u64 = 0
+    bottom: u64 = 0
+}
+
+const FOCAL: f32 = 1.79
+const DISTANCE: f32 = 3.95
+
+fn to_cell(x: f32, limit: u64) -> u64 { std.f32.clamp(x, 0.0, limit.to_f32()).to_u64() }
+
+fn raster_geometry(mut r: Raster, mesh: MouseMesh, pose: Pose) {
+    let camera = camera_of(pose)
+    let size = pose.size.to_f32()
+    let center = size * 0.5
+    let w = pose.size
+    let per_px = if pose.fine { 2u64 } else { 1u64 }
+    let rows = w * per_px
+    r.screen.clear()
+    for vertex in mesh.vertices {
+        let p = rotate(vertex.pos, camera)
+        let q = size * FOCAL / (mesh.radius * DISTANCE - p.z)
+        r.screen.push(M3 { x: center + p.x * q, y: center - p.y * q, z: q })
+    }
+    r.depth = Vec.filled<f32>(rows * w, 0.0)
+    if r.hits.len() < rows * w { r.hits = Vec.filled<Hit>(rows * w, Hit {}) }
+    r.left = w
+    r.right = 0
+    r.top = rows
+    r.bottom = 0
+    for t in 0..(mesh.indices.len() / 3) {
+        let a = r.screen[mesh.indices[t * 3].to_u64()]
+        let b = r.screen[mesh.indices[t * 3 + 1].to_u64()]
+        let c = r.screen[mesh.indices[t * 3 + 2].to_u64()]
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        if area >= -0.000001 { continue }
+        let inv = 1.0 / area
+        let scale = per_px.to_f32()
+        let x0 = to_cell(std.f32.min(a.x, std.f32.min(b.x, c.x)), w)
+        let x1 = to_cell(std.f32.ceil(std.f32.max(a.x, std.f32.max(b.x, c.x))), w)
+        let y0 = to_cell(scale * std.f32.min(a.y, std.f32.min(b.y, c.y)), rows)
+        let y1 = to_cell(std.f32.ceil(scale * std.f32.max(a.y, std.f32.max(b.y, c.y))), rows)
+        if x0 >= x1 || y0 >= y1 { continue }
+        r.left = std.num.min(r.left, x0)
+        r.right = std.num.max(r.right, x1)
+        r.top = std.num.min(r.top, y0)
+        r.bottom = std.num.max(r.bottom, y1)
+        let du = (b.y - c.y) * inv
+        let dv = (c.y - a.y) * inv
+        for row in y0..y1 {
+            let y = (row.to_f32() + 0.5) / scale
+            let x = x0.to_f32() + sample_offset(pose.fine, row)
+            let u = ((b.x - x) * (c.y - y) - (b.y - y) * (c.x - x)) * inv
+            let v = ((c.x - x) * (a.y - y) - (c.y - y) * (a.x - x)) * inv
+            for at in (row * w + x0)..(row * w + x1) {
+                let k = 1.0 - u - v
+                if u >= -0.00001 && v >= -0.00001 && k >= -0.00001 {
+                    let wa = u * a.z
+                    let wb = v * b.z
+                    let q = wa + wb + k * c.z
+                    if q > r.depth[at] {
+                        r.depth[at] = q
+                        r.hits[at] = Hit { tri: t.to_u32(), wa, wb }
+                    }
+                }
+                u += du
+                v += dv
+            }
+        }
+    }
+    r.top = r.top / per_px
+    r.bottom = std.num.min((r.bottom + per_px - 1) / per_px, w)
+    r.pose = .Some(pose)
+}
+
+fn camera_of(pose: Pose) -> Camera {
+    Camera { cy: std.f32.cos(pose.yaw), sy: std.f32.sin(pose.yaw), cp: std.f32.cos(pose.pitch), sp: std.f32.sin(pose.pitch) }
+}
+
+fn sample_offset(fine: bool, row: u64) -> f32 {
+    if !fine { 0.5 } else if row % 2 == 0 { 0.75 } else { 0.25 }
+}
+
+fn shade_sample(r: Raster, mesh: MouseMesh, looks: [Finish; 11], camera: Camera, at: u64, view: M3) -> (u8, M3) {
+    let hit = r.hits[at]
+    let depth = r.depth[at]
+    let u = hit.wa / depth
+    let v = hit.wb / depth
+    let k = 1.0 - u - v
+    let base = hit.tri.to_u64() * 3
+    let a = mesh.vertices[mesh.indices[base].to_u64()]
+    let b = mesh.vertices[mesh.indices[base + 1].to_u64()]
+    let c = mesh.vertices[mesh.indices[base + 2].to_u64()]
+    let p = mix3(a.pos, b.pos, c.pos, u, v, k)
+    let n = unit3(mix3(a.normal, b.normal, c.normal, u, v, k))
+    let hit_at = surface(mesh.shape, M3 { x: p.x * mesh.scale.x, y: p.y * mesh.scale.y, z: p.z * mesh.scale.z }, n)
+    (hit_at.part, shade(looks[hit_at.part.to_u64()], rotate(n, camera), unit3(view), hit_at.ao))
+}
+
+fn put_pixel(mut pixels: [u8], at: u64, c: M3, alpha: u8) {
+    pixels[at * 4] = (std.f32.sqrt(std.f32.clamp(c.x, 0.0, 1.0)) * 255.0 + 0.5).to_u8()
+    pixels[at * 4 + 1] = (std.f32.sqrt(std.f32.clamp(c.y, 0.0, 1.0)) * 255.0 + 0.5).to_u8()
+    pixels[at * 4 + 2] = (std.f32.sqrt(std.f32.clamp(c.z, 0.0, 1.0)) * 255.0 + 0.5).to_u8()
+    pixels[at * 4 + 3] = alpha
+}
+
+// Straight-alpha RGBA of `pose.size` squared, plus the part under every pixel for picking.
+fn render_mesh(mut r: Raster, mesh: MouseMesh, pose: Pose, looks: [Finish; 11], mut pixels: Vec<u8>, mut parts: Vec<u8>) {
+    if r.pose != .Some(pose) { raster_geometry(mut r, mesh, pose) }
+    let w = pose.size
+    let camera = camera_of(pose)
+    let center = w.to_f32() * 0.5
+    let focal = w.to_f32() * FOCAL
+    pixels = Vec.filled<u8>(w * w * 4, 0)
+    parts = Vec.filled<u8>(w * w, PART_NONE)
+    let samples = if pose.fine { 2u64 } else { 1u64 }
+    for y in r.top..r.bottom {
+        for x in r.left..r.right {
+            let part = PART_NONE
+            let near = 0.0f32
+            let sum = M3 {}
+            let count = 0u64
+            for i in 0..samples {
+                let row = y * samples + i
+                let at = row * w + x
+                let depth = r.depth[at]
+                if depth == 0.0 { continue }
+                let px = x.to_f32() + sample_offset(pose.fine, row)
+                let py = (row.to_f32() + 0.5) / samples.to_f32()
+                let (hit, c) = shade_sample(r, mesh, looks, camera, at, M3 { x: center - px, y: py - center, z: focal })
+                if depth > near {
+                    near = depth
+                    part = hit
+                }
+                sum = M3 { x: sum.x + c.x, y: sum.y + c.y, z: sum.z + c.z }
+                count += 1
+            }
+            if count == 0 { continue }
+            let k = 1.0 / count.to_f32()
+            parts[y * w + x] = part
+            put_pixel(mut pixels, y * w + x, M3 { x: sum.x * k, y: sum.y * k, z: sum.z * k }, if count == samples { 255 } else { 128 })
+        }
+    }
+}

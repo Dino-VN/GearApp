@@ -1,0 +1,75 @@
+// Center stage: backdrop, device heading, content and tool dock. Also the empty state.
+namespace gearapp
+
+@inline
+fn backdrop(s: State, p: Palette, x: f32, w: f32, h: f32, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(p.stage_bg), clip_children: true })
+    v.stack("stage", ui.Box { style: st, w: px(w), h: px(h) }) { mut v =>
+        if s.backdrop_ready { v.image("glow", ui.Size { w, h }, if is_dark(s) { s.glow_dark } else { s.glow_light }) }
+        v.stack("dots", ui.Box { h: .Fill }) { mut v => dot_grid(mut v, x, HEADER_H, w, h, p) }
+        body(mut v)
+    }
+}
+
+fn stage(s: State, d: Device, wide: bool, p: Palette, x: f32, w: f32, h: f32, mut v: ui.View<Msg>) {
+    backdrop(s, p, x, w, h, mut v) { mut v =>
+        v.col("column", ui.Box { h: .Fill }) { mut v =>
+            stage_heading(s, d, wide, p, mut v)
+            v.col("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if d.kind == "mouse" { mouse_stage(s, d, mut v) } else { keyboard_stage(s, d, mut v, w - 38.0) }
+            }
+            v.row("tools", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if wide { 28.0 } else { 17.0 } } }) { mut v =>
+                tool_dock(s, d, wide && w >= 710.0, p, mut v)
+            }
+        }
+    }
+}
+
+fn stage_heading(s: State, d: Device, wide: bool, p: Palette, mut v: ui.View<Msg>) {
+    let side = if wide { 42.0f32 } else { 26.0f32 }
+    let size = if wide { 15.0f32 } else { 13.0f32 }
+    v.col("heading", ui.Box { gap: 7.0, pad: ui.Insets { left: side, top: if wide { 42.0 } else { 23.0 }, right: side, bottom: 0.0 } }) { mut v =>
+        v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { font: font(if wide { 34.0 } else { 25.0 }, F_BOLD), color: .Some(p.ink) })
+            v.text_box("name", device_title(d), .Fill, px(if wide { 41.0 } else { 30.0 }), st)
+            v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                btn_icon(mut v, "info", .Info, tr(s, "Thông tin", "Details"), 32.0, 19.0, p.sub, p.stage_bg, p, open_dialog(DIALOG_INFO))
+                btn_icon(mut v, "sync", .Refresh, tr(s, "Làm mới", "Refresh"), 32.0, 19.0, p.sub, p.stage_bg, p, write(d, "RefreshDevice", "{}"))
+            }
+        }
+        v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.row("link", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                icon(mut v, "i", if is_wired(d) { .StudioUsb } else { .Radio }, 16.0, p.sub)
+                say(mut v, "t", link_text(s, d), size, F_REG, p.sub)
+            }
+            if d.online && (d.kind == "mouse" || d.n.contains("battery")) {
+                let charging = flag(d, "charging")
+                v.row("battery", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    icon(mut v, "i", if charging { .Bolt } else { .Battery }, 19.0, p.charge)
+                    say(mut v, "t", battery_line(s, d), size, F_MED, if charging { p.charge } else { p.sub })
+                    let left = battery_left(s, d)
+                    if !left.is_empty() { say(mut v, "left", left, size, F_REG, p.mut_text) }
+                }
+            }
+            vline(mut v, "line", 17.0, p.tick)
+            say_fill(mut v, "summary", live_summary(s, d), size, F_SEMI, p.ink)
+        }
+    }
+}
+
+fn empty_stage(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
+    let title = if s.snapshot.scanning { tr(s, "Đang tìm thiết bị…", "Searching for devices…") } else { tr(s, "Chưa có thiết bị", "No connected devices") }
+    let hint = tr(s, "Kết nối chuột hoặc bàn phím qua USB-C hoặc đầu thu không dây.", "Connect a mouse or keyboard via USB-C or wireless receiver.")
+    let w = v.width()
+    backdrop(s, p, 0.0, w, h, mut v) { mut v =>
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+            icon(mut v, "usb", .Usb, 44.0, p.sub)
+            say(mut v, "title", title, 20.0, F_SEMI, p.ink)
+            say(mut v, "hint", hint, 13.0, F_REG, p.mut_text)
+            v.row("actions", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                btn(mut v, "scan", tr(s, "Quét lại", "Rescan"), p, .Hug, 32.0, .Scan)
+                btn(mut v, "demo", tr(s, "Xem thử Demo", "Try Demo"), p, .Hug, 32.0, .Demo)
+            }
+        }
+    }
+}

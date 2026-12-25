@@ -1,0 +1,336 @@
+namespace gearapp
+
+// HID++ feature 0x8100: onboard profiles live in 256-byte flash sectors whose last two bytes
+// are a CRC. Sector 0 is the directory, 1..5 hold user profiles, 0x101.. the factory copies.
+
+struct LogiProfile {
+    raw: Vec<u8> = []
+    enabled: bool = false
+    from_rom: bool = false
+}
+
+struct LogiMemory {
+    profiles: Vec<LogiProfile> = []
+    fresh_directory: bool = false
+}
+
+// CRC-CCITT, seed 0xffff, polynomial 0x1021.
+fn crc_ccitt(data: [u8]) -> u64 {
+    let crc = 0xffffu64
+    for byte in data {
+        crc = crc ^ (byte.to_u64() * 256)
+        for _bit in 0..8u64 {
+            let carry = crc >= 0x8000
+            crc = crc * 2 % 65536
+            if carry { crc = crc ^ 0x1021 }
+        }
+    }
+    crc
+}
+
+fn logi_crc_valid(sector: [u8]) -> bool {
+    sector.len() == 256 && crc_ccitt(sector[0..254]) == mbe(sector, 254)
+}
+
+fn logi_seal(mut sector: Vec<u8>) {
+    let crc = crc_ccitt(sector[0..254])
+    sector[254] = mbyte(crc / 256)
+    sector[255] = mbyte(crc)
+}
+
+// Sector address * 2 + enabled per profile; nothing for a factory-fresh directory.
+fn logi_parse_directory(sector: [u8], count: u64) -> Vec<u64> {
+    if !logi_crc_valid(sector) { return [] }
+    let entries: Vec<u64> = []
+    for i in 0..count {
+        let addr = mbe(sector, i * 4)
+        if addr == 0xffff { break }
+        entries.push(addr * 2 + mflag(sector[i * 4 + 2] != 0))
+    }
+    if entries.is_empty() { return [] }
+    while entries.len() < count { entries.push((entries.len() + 1) * 2) }
+    move entries
+}
+
+fn logi_directory(profiles: [LogiProfile]) -> Vec<u8> {
+    let sector = Vec.filled<u8>(256, 0xff)
+    for i in 0..profiles.len() {
+        sector[i * 4] = 0
+        sector[i * 4 + 1] = mbyte(i + 1)
+        sector[i * 4 + 2] = mbyte(mflag(profiles[i].enabled))
+        sector[i * 4 + 3] = 0
+    }
+    sector[profiles.len() * 4 + 2] = 0
+    sector[profiles.len() * 4 + 3] = 0
+    logi_seal(mut sector)
+    move sector
+}
+
+fn logi_read_sector(link: LogiLink, f: u8, sector: u64) -> Vec<u8> needs { MousePort } {
+    let data: Vec<u8> = []
+    for i in 0..16u64 {
+        let part = hidpp(link, f, 5, [mbyte(sector / 256), mbyte(sector), 0, mbyte(i * 16)], 450)
+        if part.is_empty() { return [] }
+        for b in part { data.push(b) }
+    }
+    move data
+}
+
+fn logi_write_sector(link: LogiLink, f: u8, sector: u64, data: [u8]) -> bool needs { MousePort } {
+    if data.len() != 256 { return false }
+    if hidpp(link, f, 6, [mbyte(sector / 256), mbyte(sector), 0, 0, 1, 0], 500).is_empty() { return false }
+    for i in 0..16u64 {
+        if hidpp(link, f, 7, data[i * 16..i * 16 + 16], 500).is_empty() { return false }
+    }
+    !hidpp(link, f, 8, [], 800).is_empty()
+}
+
+fn logi_current_profile(link: LogiLink, f: u8, id: u64, count: u64) -> u64 needs { MousePort } {
+    let r = hidpp(link, f, 4, [], 350)
+    if r.is_empty() { return 0 }
+    let index = mval(r, 1)
+    // Every G502 but the Proteus Core counts profiles from 1.
+    if id != 0xc07d && index > 0 { index -= 1 }
+    std.num.min(index, std.num.max(count, 1) - 1)
+}
+
+fn logi_load_profile(link: LogiLink, f: u8, entry: u64, index: u64, active: u64, roms: u64) -> LogiProfile needs { MousePort } {
+    let addr = entry / 2
+    if addr != 0 && addr != 0xffff {
+        let raw = logi_read_sector(link, f, addr)
+        if logi_crc_valid(raw) { return LogiProfile { raw, enabled: entry % 2 == 1 } }
+    }
+    let rom = if index + 1 > std.num.max(roms, 1) { 1u64 } else { index + 1 }
+    LogiProfile { raw: logi_read_sector(link, f, 0x100 + rom), enabled: index == active || index == 0, from_rom: true }
+}
+
+struct LogiShape { count: u64 = 0, roms: u64 = 0 }
+
+fn logi_parse_shape(r: [u8]) -> LogiShape {
+    let supported = r[0] == 1 && r[1] >= 1 && r[1] <= 5 && r[2] == 1 && r[3] > 0 && mbe(r, 7) == 256
+    if !supported { return LogiShape {} }
+    LogiShape { count: std.num.min(mval(r, 3), 5), roms: mval(r, 4) }
+}
+
+fn logi_shape(link: LogiLink, f: u8) -> LogiShape needs { MousePort } {
+    let r = hidpp(link, f, 0, [], 400)
+    if r.is_empty() { LogiShape {} } else { logi_parse_shape(r) }
+}
+
+// Empty when any sector cannot be read: a partial view must never be written back.
+fn logi_load_memory(link: LogiLink, f: u8, shape: LogiShape, active: u64) -> LogiMemory needs { MousePort } {
+    let sector = logi_read_sector(link, f, 0)
+    if sector.is_empty() { return LogiMemory {} }
+    let entries = logi_parse_directory(sector, shape.count)
+    let memory = LogiMemory { fresh_directory: entries.is_empty() }
+    for i in 0..shape.count {
+        let entry = if entries.is_empty() { 0u64 } else { entries[i] }
+        let profile = logi_load_profile(link, f, entry, i, active, shape.roms)
+        if profile.raw.len() != 256 { return LogiMemory {} }
+        memory.profiles.push(move profile)
+    }
+    move memory
+}
+
+// Raw bytes of a profile that is enabled and intact in flash; anything else needs a directory write.
+fn logi_load_ready(link: LogiLink, f: u8, shape: LogiShape, index: u64) -> Vec<u8> needs { MousePort } {
+    let entries = logi_parse_directory(logi_read_sector(link, f, 0), shape.count)
+    if index >= entries.len() || entries[index] % 2 == 0 { return [] }
+    let raw = logi_read_sector(link, f, entries[index] / 2)
+    if logi_crc_valid(raw) { raw } else { [] }
+}
+
+enum LogiSync { Synced, Unsupported, Failed }
+
+// Switches the mouse to onboard mode if needed, then mirrors the active profile into the snapshot.
+fn logi_sync_memory(link: LogiLink, mut d: Device) -> LogiSync needs { MousePort } {
+    let f = logi_feature(link, 0x8100)
+    if f == 0 { return .Unsupported }
+    let shape = logi_shape(link, f)
+    if shape.count == 0 { return .Unsupported }
+    let mode = hidpp(link, f, 2, [], 350)
+    if mode.is_empty() { return .Failed }
+    if mode[0] != 1 && hidpp(link, f, 1, [1], 450).is_empty() { return .Failed }
+    let active = logi_current_profile(link, f, num(d, "hidpp_id"), shape.count)
+    let sector = logi_read_sector(link, f, 0)
+    if sector.is_empty() { return .Failed }
+    let entries = logi_parse_directory(sector, shape.count)
+    let entry = if entries.is_empty() { 0u64 } else { entries[active] }
+    let profile = logi_load_profile(link, f, entry, active, active, shape.roms)
+    if profile.raw.len() != 256 { return .Failed }
+    d.n.insert("profile_count", shape.count)
+    d.n.insert("profile_index", active)
+    let stage = hidpp(link, f, 0x0b, [], 350)
+    let live = if stage.is_empty() { std.num.min(mval(profile.raw, 1), 4) } else { mval(stage, 0) }
+    logi_apply_profile(mut d, profile.raw, live)
+    .Synced
+}
+
+fn logi_default_dpi(stage: u64) -> u64 { [400u64, 800, 1600, 3200, 6400][stage] }
+
+fn logi_apply_profile(mut d: Device, raw: [u8], live_stage: u64) {
+    let count = 1u64
+    for k in 0..5u64 {
+        let dpi = mle(raw, 3 + k * 2)
+        if dpi > 0 { count = k + 1 } else { dpi = logi_default_dpi(k) }
+        d.n.insert("dpi_$k", std.num.clamp(dpi, num(d, "min_dpi"), num(d, "max_dpi")))
+    }
+    d.n.insert("dpi_count", count)
+    d.n.insert("active_dpi_index", std.num.min(live_stage, count - 1))
+    d.n.insert("polling_rate_hz", logi_rate_hz(mval(raw, 0)))
+    d.n.insert("angle_snapping", mflag(raw[17] != 0))
+    if !flag(d, "is_wired") {
+        let secs = logi_sleep_secs(raw)
+        d.n.insert("sleep_enabled", mflag(secs > 0))
+        d.n.insert("sleep_secs", if secs > 0 { secs } else { 300 })
+    }
+    for k in 0..11u64 {
+        let bind = logi_decode_button(raw[32 + k * 4..36 + k * 4])
+        if bind.name.is_empty() { bind = mouse_default_bind(k, true) }
+        d.t.insert("binding_$k", mouse_bind_text(bind))
+    }
+}
+
+// Power-save timeout, else power-off timeout, snapped to a choice of the UI. 0 = never.
+fn logi_sleep_secs(raw: [u8]) -> u64 {
+    let wanted = mle(raw, 28)
+    if wanted == 0 || wanted == 0xffff { wanted = mle(raw, 30) }
+    if wanted == 0 || wanted == 0xffff { return 0 }
+    let best = 30u64
+    for choice in [60u64, 120, 180, 300, 1200] {
+        let distance = std.num.max(choice, wanted) - std.num.min(choice, wanted)
+        if distance < std.num.max(best, wanted) - std.num.min(best, wanted) { best = choice }
+    }
+    best
+}
+
+fn logi_put16(mut raw: Vec<u8>, at: u64, value: u64) {
+    raw[at] = mbyte(value)
+    raw[at + 1] = mbyte(value / 256)
+}
+
+// Applies one setting to a sector; false when the profile format cannot express it.
+fn logi_edit_sector(mut raw: Vec<u8>, op: str, a: MouseArgs) -> bool {
+    match op {
+        "SetPollingRate" => raw[0] = mbyte(logi_rate_ms(a.hz))
+        "SetStageDpi" => logi_put16(mut raw, 3 + a.stage_index * 2, a.dpi)
+        "SetAngleSnapping" => raw[17] = mbyte(mflag(a.enabled))
+        "SetSleep" => {
+            let save = if a.enabled { std.num.clamp(a.secs, 30, 3600) } else { 0u64 }
+            logi_put16(mut raw, 28, save)
+            logi_put16(mut raw, 30, std.num.min(save * 2, 3600))
+        }
+        "SetButtonBinding" => {
+            let entry = logi_key_entry(a.bind)
+            if entry.is_empty() || a.slot > 10 { return false }
+            for i in 0..4u64 { raw[32 + a.slot * 4 + i] = entry[i] }
+        }
+        _ => return false
+    }
+    true
+}
+
+// Writes profile `index`, plus the directory (and every enabled profile of a factory-fresh one).
+fn logi_commit(link: LogiLink, f: u8, mut memory: LogiMemory, index: u64) -> bool needs { MousePort } {
+    let directory = memory.fresh_directory || !memory.profiles[index].enabled || memory.profiles[index].from_rom
+    memory.profiles[index].enabled = true
+    for i in 0..memory.profiles.len() {
+        if i != index && !(memory.fresh_directory && memory.profiles[i].enabled) { continue }
+        logi_seal(mut memory.profiles[i].raw)
+        if !logi_write_sector(link, f, i + 1, memory.profiles[i].raw) { return false }
+    }
+    !directory || logi_write_sector(link, f, 0, logi_directory(memory.profiles))
+}
+
+fn logi_edit_profile(link: LogiLink, f: u8, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    let shape = logi_shape(link, f)
+    let index = num(d, "profile_index")
+    let raw = logi_load_ready(link, f, shape, index)
+    if !raw.is_empty() {
+        if !logi_edit_sector(mut raw, op, a) { return false }
+        logi_seal(mut raw)
+        return logi_write_sector(link, f, index + 1, raw)
+    }
+    let memory = logi_load_memory(link, f, shape, index)
+    if index >= memory.profiles.len() { return false }
+    if !logi_edit_sector(mut memory.profiles[index].raw, op, a) { return false }
+    logi_commit(link, f, mut memory, index)
+}
+
+fn logi_select_profile(link: LogiLink, f: u8, d: Device, target: u64) -> bool needs { MousePort } {
+    let shape = logi_shape(link, f)
+    if target >= shape.count { return false }
+    if logi_load_ready(link, f, shape, target).is_empty() {
+        let memory = logi_load_memory(link, f, shape, num(d, "profile_index"))
+        if target >= memory.profiles.len() || !logi_commit(link, f, mut memory, target) { return false }
+    }
+    // The command counts profiles from 1.
+    !hidpp(link, f, 3, [0, mbyte(target + 1)], 450).is_empty()
+}
+
+fn logi_decode_button(b: [u8]) -> MouseBind {
+    if b[0] == 0xff { return MouseBind { name: "Disabled" } }
+    let name = ""
+    if b[0] == 0x80 {
+        name = match b[1] {
+            0 => "Disabled"
+            1 => match mbe(b, 2) {
+                1 => "LeftClick"
+                2 => "RightClick"
+                4 => "MiddleClick"
+                8 => "SideBack"
+                16 => "SideForward"
+                _ => ""
+            }
+            2 => return MouseBind { name: "KeyCombo", mods: mval(b, 2), key: mval(b, 3) }
+            3 => media_name(mbe(b, 2))
+            _ => ""
+        }
+    }
+    if b[0] == 0x90 {
+        name = match b[1] {
+            1 => "ScrollLeft"
+            2 => "ScrollRight"
+            3 => "DpiUp"
+            4 => "DpiDown"
+            5 => "DpiCycle"
+            6 => "DpiShift"
+            7 => "DpiCycle"
+            8 => "ProfileCycle"
+            9 => "ProfileCycle"
+            10 => "ProfileCycle"
+            11 => "GShift"
+            16 => "ScrollDown"
+            17 => "ScrollUp"
+            _ => ""
+        }
+    }
+    MouseBind { name }
+}
+
+// Four-byte action, or nothing for the double click and polling cycle the format lacks.
+fn logi_key_entry(bind: MouseBind) -> Vec<u8> {
+    match bind.name {
+        "LeftClick" => [0x80, 1, 0, 1]
+        "RightClick" => [0x80, 1, 0, 2]
+        "MiddleClick" => [0x80, 1, 0, 4]
+        "SideBack" => [0x80, 1, 0, 8]
+        "SideForward" => [0x80, 1, 0, 16]
+        "ScrollLeft" => [0x90, 1, 0, 0]
+        "ScrollRight" => [0x90, 2, 0, 0]
+        "DpiUp" => [0x90, 3, 0, 0]
+        "DpiDown" => [0x90, 4, 0, 0]
+        "DpiCycle" => [0x90, 5, 0, 0]
+        "DpiShift" => [0x90, 6, 0, 0]
+        "ProfileCycle" => [0x90, 10, 0, 0]
+        "GShift" => [0x90, 11, 0, 0]
+        "ScrollDown" => [0x90, 16, 0, 0]
+        "ScrollUp" => [0x90, 17, 0, 0]
+        "KeyCombo" => [0x80, 2, mbyte(bind.mods), mbyte(bind.key)]
+        "Disabled" => [0xff, 0, 0, 0]
+        _ => {
+            let usage = media_usage(bind.name)
+            if usage > 0 { [0x80, 3, 0, mbyte(usage)] } else { [] }
+        }
+    }
+}

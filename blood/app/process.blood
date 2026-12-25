@@ -1,0 +1,34 @@
+/// Detached child processes: open a URL, open a folder, restart the app.
+/// Ports `Command::new(..).spawn()` in app/snapshot.rs, updater.rs and providers/hid.rs.
+namespace gearapp.process
+
+/// Starts `program` in its own session with no stdio and forgets it.
+pub fn spawn_detached(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options) ?? return false
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child: c, .. } = move e
+            std.sys.IoChild.abort(move c)
+            false
+        }
+    }
+}
+
+/// A URL, file or folder, with the desktop's own opener.
+pub fn open(target: str) -> bool needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => spawn_detached("/usr/bin/open", [target.clone()])
+        .Windows => spawn_detached("explorer.exe", [target.clone()])
+        .Linux | .Wasm => spawn_detached("xdg-open", [target.clone()])
+    }
+}
+
+/// `updater::relaunch_installed`. Release the single-instance guard first.
+pub fn relaunch(background: bool) -> bool needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? return false
+    if background { spawn_detached(exe, ["--relaunch", "--background"]) } else { spawn_detached(exe, ["--relaunch"]) }
+}

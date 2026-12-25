@@ -1,0 +1,149 @@
+/// JSON-file localisation. Port of src/i18n.rs.
+/// There are no globals in Blood: the app model owns one `I18n` and passes it by read borrow.
+namespace gearapp.i18n
+
+pub const FALLBACK_LANG: str = "en"
+
+@derive(Eq, Show)
+pub struct LocaleMeta { pub code: str, pub name: str }
+
+struct LocaleEntry {
+    code: str
+    name: str
+    has_explicit_name: bool
+    strings: Map<str, str>
+}
+
+pub struct I18n { priv locales: Map<str, LocaleEntry> }
+
+pub enum LocaleError { BadJson, NotAnObject, MissingCode }
+
+/// `locales/` next to `settings.json`.
+pub fn locales_dir() -> Option<str> needs { std.sys.Env } {
+    let dir = gearapp.settings.config_dir()?
+    .Some(std.path.join(dir, "locales"))
+}
+
+pub fn I18n.builtin() -> I18n {
+    let s = I18n { locales: Map.new() }
+    s.merge_text(gearapp.locales.VI_JSON, "vi")
+    s.merge_text(gearapp.locales.EN_JSON, "en")
+    s
+}
+
+/// Built-ins plus every `*.json` in `locales_dir()`. Call again to reload.
+pub fn I18n.load() -> I18n needs { std.sys.Env, std.sys.Fs } {
+    let s = I18n.builtin()
+    if locales_dir() is .Some(dir) { s.merge_dir(dir) }
+    s
+}
+
+pub fn I18n.merge_dir(mut s: I18n, dir: str) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let lower = e.name.ascii_lower_str()
+        if e.kind != .Dir && lower.ends_with(".json") && lower.len() > 5 { names.push(e.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        let raw = std.sys.Fs.read_text(std.path.join(dir, name)) ?? continue
+        s.merge_text(raw, name[..name.len() - 5])
+    }
+}
+
+/// Unreadable JSON is skipped, as in the Rust loader.
+fn I18n.merge_text(mut s: I18n, raw: str, fallback_code: str) {
+    let incoming = parse_locale(raw, fallback_code) ?? return
+    let code = incoming.code.clone()
+    if !s.locales.contains(code) { s.locales.insert(move code, move incoming); return }
+    let .Some(have) = s.locales.remove(code) else { return }
+    if incoming.has_explicit_name {
+        have.name = incoming.name.clone()
+        have.has_explicit_name = true
+    }
+    incoming.strings.for_each { k, v => have.strings.insert(k.clone(), v.clone()) }
+    s.locales.insert(move code, move have)
+}
+
+fn parse_locale(raw: str, fallback_code: str) -> LocaleEntry fails { LocaleError } {
+    let value = std.json.Value.parse(raw) ?? fail LocaleError.BadJson
+    let .Object { keys, values } = value else { fail .NotAnObject }
+    let code = ""
+    let name = ""
+    let strings: Map<str, str> = Map.new()
+    for i in 0..keys.len() {
+        let .Some(text) = values[i].as_str() else { continue }
+        let key = keys[i]
+        if key == "_code" { code = normalize_code(text) }
+        if key == "_name" { name = text.trim() }
+        if !key.starts_with("_") { strings.insert(key.clone(), move text) }
+    }
+    if code.is_empty() { code = normalize_code(fallback_code) }
+    if code.is_empty() { fail .MissingCode }
+    let has_explicit_name = !name.is_empty()
+    if !has_explicit_name { name = code.clone() }
+    LocaleEntry { code, name, has_explicit_name, strings }
+}
+
+fn normalize_code(raw: str) -> str { raw.trim().ascii_lower_str() }
+
+/// `vi` first, `en` second, then the custom locales by code.
+pub fn I18n.available(s: I18n) -> Vec<LocaleMeta> {
+    let out: Vec<LocaleMeta> = []
+    s.locales.for_each { _, e => out.push(LocaleMeta { code: e.code.clone(), name: e.name.clone() }) }
+    out.sort_by { a, b =>
+        let ra = rank(a.code)
+        let rb = rank(b.code)
+        if ra != rb { ra.cmp(rb) } else { a.code.cmp(b.code) }
+    }
+    out
+}
+
+fn rank(code: str) -> u8 { if code == "vi" { 0 } else if code == "en" { 1 } else { 2 } }
+
+fn I18n.lookup(s: I18n, code: str, key: str) -> Option<str> {
+    let .Some(entry) = s.locales.get_view(code) else { return .None }
+    entry.strings.lookup(key)
+}
+
+/// Exact code, normalised code, base subtag, English, then the key itself.
+pub fn I18n.tr(s: I18n, lang: str, key: str) -> str {
+    if s.lookup(lang, key) is .Some(v) { return v }
+    let code = normalize_code(lang)
+    if s.lookup(code, key) is .Some(v) { return v }
+    let cut = code.len()
+    for i in 0..code.len() { if code.byte(i) == '-' || code.byte(i) == '_' { cut = i; break } }
+    if cut < code.len() { if s.lookup(code[..cut], key) is .Some(v) { return v } }
+    s.lookup(FALLBACK_LANG, key) ?? key.clone()
+}
+
+pub fn I18n.tr_fmt(s: I18n, lang: str, key: str, args: [(str, str)]) -> str {
+    format_template(s.tr(lang, key), args)
+}
+
+/// Single pass: text substituted for one `{name}` is never expanded again.
+pub fn format_template(template: str, args: [(str, str)]) -> str {
+    if args.len() == 0 || !template.contains("{") { return template.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < template.len() {
+        let open = template.find_from("{", at) ?? break
+        out.push(template[at..open])
+        let close = template.find_from("}", open + 1) ?? { at = open; break }
+        let token = template[open + 1..close]
+        let hit = false
+        for a in args { if a.0 == token { out.push(a.1); hit = true; break } }
+        if !hit { out.push(template[open..close + 1]) }
+        at = close + 1
+    }
+    out.push(template[at..])
+    out
+}
+
+namespace gearapp
+
+/// Interface text in the chosen language, by the keys of `assets/locales/*.json`.
+fn t(s: State, key: str) -> str { s.i18n.tr(s.prefs.language, key) }
+
+/// Like `t`, with `{name}` placeholders: `tf(s, "overview.profile_n", [("n", "3")])`.
+fn tf(s: State, key: str, args: [(str, str)]) -> str { s.i18n.tr_fmt(s.prefs.language, key, args) }

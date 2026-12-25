@@ -1,0 +1,218 @@
+namespace gearapp
+
+// Hardware mode numbers vary even between revisions of the same family.
+// Based on src/ui/keyboard/rgb_preview.rs and assets/locales/vi.json.
+fn kb_modes(proto: str, color: bool, wheel: bool) -> Vec<(u64,str)> {
+    if proto == "Yc3121" || proto == "Ry5088" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (3, "Neon"),
+            (4, "Sóng màu"),
+            (5, "Gợn sóng"),
+            (6, "Giọt mưa"),
+            (8, "Theo phím nhấn"),
+            (11, "Kính vạn hoa"),
+            (16, "Rực rỡ"),
+            (18, "Sao băng"),
+            (24, "Pháo hoa"),
+        ]
+    }
+    if proto == "RoyalKludge" && !color {
+        return [
+            (0, "Tắt đèn"),
+            (17, "Sáng tĩnh"),
+            (18, "Nhịp thở"),
+            (14, "Từng phím"),
+            (4, "Sóng sin"),
+            (2, "Gợn sóng"),
+            (6, "Sao lấp lánh"),
+            (20, "Tắt theo phím"),
+            (21, "Tia sáng"),
+            (3, "Cối xay gió"),
+            (9, "Chạy chữ"),
+            (11, "Rắn uốn"),
+            (12, "Rắn cổ điển"),
+            (13, "Chéo sáng"),
+            (7, "Xếp lớp"),
+            (16, "Dải sáng"),
+        ]
+    }
+    if proto == "RoyalKludge" {
+        return [
+            (0, "Tắt đèn"),
+            (17, "Sáng tĩnh"),
+            (18, "Nhịp thở"),
+            (14, "Từng phím"),
+            (1, "Dòng Neon"),
+            (4, "Sóng sin"),
+            (5, "Vòng quay màu"),
+            (2, "Gợn sóng"),
+            (6, "Sao lấp lánh"),
+            (15, "Ambilight"),
+            (19, "Neon"),
+            (20, "Tắt theo phím"),
+            (21, "Tia sáng"),
+            (3, "Cối xay gió"),
+            (9, "Chạy chữ"),
+            (10, "Xoáy bão"),
+            (11, "Rắn uốn"),
+            (12, "Rắn cổ điển"),
+            (13, "Chéo sáng"),
+            (7, "Xếp lớp"),
+            (8, "Rực sắc"),
+            (16, "Dải sáng"),
+        ]
+    }
+    if proto.starts_with("Aula") && proto != "AulaF68" && proto != "AulaS75Pro" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (21, "Từng phím"),
+            (3, "Neon"),
+            (4, "Tia sáng"),
+            (5, "Giọt mưa"),
+            (7, "Gợn sóng"),
+            (8, "Sao lấp lánh"),
+            (10, "Rắn cổ điển"),
+            (11, "Dòng Neon"),
+            (12, "Theo phím nhấn"),
+            (13, "Sóng sin"),
+            (15, "Cối xay gió"),
+            (16, "Thác màu"),
+            (17, "Hoa nở"),
+        ]
+    }
+    if proto == "AulaF68" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (19, "Từng phím"),
+            (3, "Neon"),
+            (4, "Tia sáng"),
+            (5, "Giọt mưa"),
+            (7, "Gợn sóng"),
+            (8, "Sao lấp lánh"),
+            (10, "Rắn cổ điển"),
+            (11, "Dòng Neon"),
+            (12, "Theo phím nhấn"),
+            (13, "Sóng sin"),
+            (15, "Cối xay gió"),
+            (16, "Thác màu"),
+            (17, "Hoa nở"),
+        ]
+    }
+    if proto == "AulaS75Pro" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (7, "Nhịp thở"),
+            (0x80, "Từng phím"),
+            (2, "Sáng đơn phím"),
+            (3, "Tắt đơn phím"),
+            (4, "Lấp lánh"),
+            (5, "Rung động"),
+            (6, "Đa sắc"),
+            (8, "Quang phổ"),
+            (9, "Lan ra ngoài"),
+            (10, "Cuộn sóng"),
+            (11, "Lăn tròn"),
+            (12, "Xoay vòng"),
+            (13, "Bùng nổ"),
+            (14, "Phóng tia"),
+            (15, "Gợn sóng"),
+            (16, "Dòng chảy"),
+            (17, "Xung nhịp"),
+            (18, "Nghiêng sóng"),
+            (19, "Con thoi"),
+        ]
+    }
+    if proto.starts_with("Mchose") && proto != "MchoseRid9" && !wheel {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (21, "Từng phím"),
+            (3, "Neon"),
+            (4, "Tia sáng"),
+            (5, "Giọt mưa"),
+            (7, "Gợn sóng"),
+            (8, "Sao lấp lánh"),
+            (10, "Nước chảy"),
+            (11, "Nhịp thủy triều"),
+            (12, "Ánh sáng & Bóng đổ"),
+            (13, "Sóng sin"),
+            (15, "Chong chóng"),
+            (16, "Thác màu"),
+            (17, "Vũ điệu hoa"),
+        ]
+    }
+    if proto.starts_with("Mchose") && proto != "MchoseRid9" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (21, "Từng phím"),
+            (3, "Neon"),
+            (4, "Tia sáng"),
+            (5, "Giọt mưa"),
+            (6, "Vòng cầu vồng"),
+            (7, "Gợn sóng"),
+            (8, "Sao lấp lánh"),
+            (10, "Nước chảy"),
+            (11, "Nhịp thủy triều"),
+            (12, "Ánh sáng & Bóng đổ"),
+            (13, "Sóng sin"),
+            (15, "Chong chóng"),
+            (16, "Thác màu"),
+            (17, "Vũ điệu hoa"),
+        ]
+    }
+    if proto == "MchoseRid9" {
+        return [
+            (0, "Tắt đèn"),
+            (1, "Sáng tĩnh"),
+            (2, "Nhịp thở"),
+            (19, "Từng phím"),
+            (3, "Neon"),
+            (4, "Tia sáng"),
+            (5, "Giọt mưa"),
+            (7, "Gợn sóng"),
+            (8, "Sao lấp lánh"),
+            (10, "Nước chảy"),
+            (11, "Nhịp thủy triều"),
+            (12, "Ánh sáng & Bóng đổ"),
+            (14, "Sóng sin"),
+            (15, "Chong chóng"),
+            (16, "Thác màu"),
+            (17, "Vũ điệu hoa"),
+        ]
+    }
+    if proto == "Zuoya" {
+        return [
+            (0, "Tắt đèn"),
+            (6, "Sáng tĩnh"),
+            (5, "Nhịp thở"),
+            (1, "Sóng màu"),
+            (2, "Mây sắc màu"),
+            (3, "Lốc xoáy"),
+            (4, "Hòa sắc"),
+            (7, "Tắt theo phím"),
+            (8, "Gợn sóng"),
+            (9, "Tia laser"),
+            (10, "Sao lấp lánh"),
+            (11, "Hoa nở"),
+            (12, "Xuyên sáng"),
+            (13, "Sóng sin"),
+            (14, "Sao băng"),
+            (15, "Giọt mưa"),
+            (16, "Quét tuần hoàn"),
+            (17, "Theo phím nhấn"),
+            (18, "Lan tỏa tâm"),
+        ]
+    }
+    []
+}

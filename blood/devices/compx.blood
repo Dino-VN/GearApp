@@ -1,0 +1,452 @@
+namespace gearapp
+
+// COMPX frames are 17 bytes: report 0x08, command, status, address (big endian), length,
+// ten payload bytes and a checksum. Single EEPROM bytes are stored next to their own checksum.
+
+fn compx_crc(data: [u8]) -> u8 {
+    let sum = 0u64
+    for x in data { sum += x.to_u64() }
+    mbyte(341 - sum % 256)
+}
+
+fn compx_packet(cmd: u8, addr: u64, len: u8, data: [u8]) -> Vec<u8> {
+    let p = Vec.filled<u8>(17, 0)
+    p[0] = 8
+    p[1] = cmd
+    p[3] = mbyte(addr / 256)
+    p[4] = mbyte(addr)
+    p[5] = len
+    for i in 0..data.len() { p[6 + i] = data[i] }
+    let crc = compx_crc(p)
+    p[16] = crc
+    move p
+}
+
+// Returns the 16-byte reply without its report ID. Unsolicited reports carry another command byte.
+fn compx_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> needs { MousePort } {
+    let reply = Vec.filled<u8>(65, 0)
+    for _attempt in 0..attempts {
+        if MousePort.write(h, packet) != 17 { continue }
+        let left = timeout
+        for _read in 0..32u64 {
+            let wait = std.num.min(left, 120)
+            let count = MousePort.read(h, mut reply, wait.to_i32())
+            if count < 0 { break }
+            if count == 0 {
+                left -= wait
+                if left == 0 { break }
+                continue
+            }
+            let start = if count > 16 && reply[0] == 8 { 1u64 } else { 0u64 }
+            if count < 16 || (count > 16 && start == 0) || (count == 16 && reply[0] == 0x0d) { continue }
+            if reply[start] != packet[1] { continue }
+            if packet[1] == 8 && mbe(reply, start + 2) != mbe(packet, 3) { continue }
+            return reply.slice(start, start + 16)
+        }
+    }
+    []
+}
+
+fn compx_accept(frame: Vec<u8>) -> Vec<u8> {
+    if frame.len() < 16 || frame[1] != 0 { return [] }
+    frame.slice(5, 15)
+}
+
+// Ten payload bytes, or nothing when the mouse does not answer or reports an error status.
+fn compx(h: u64, cmd: u8, addr: u64, len: u8, data: [u8]) -> Vec<u8> needs { MousePort } {
+    if data.len() > 10 { return [] }
+    compx_accept(compx_frame(h, compx_packet(cmd, addr, len, data), 350, 3))
+}
+
+fn compx_query(h: u64, cmd: u8) -> Vec<u8> needs { MousePort } {
+    compx_accept(compx_frame(h, compx_packet(cmd, 0, 0, []), 200, 3))
+}
+
+fn compx_read(h: u64, addr: u64, len: u8) -> Vec<u8> needs { MousePort } { compx(h, 8, addr, len, []) }
+
+fn compx_store(h: u64, addr: u64, data: [u8]) -> bool needs { MousePort } {
+    !compx(h, 7, addr, mbyte(data.len()), data).is_empty()
+}
+
+fn compx_answers(h: u64) -> bool needs { MousePort } {
+    for cmd in [3u8, 0x1d, 0x12, 4] {
+        if !compx_frame(h, compx_packet(cmd, 0, 0, []), 180, 1).is_empty() { return true }
+    }
+    false
+}
+
+fn compx_id(h: u64) -> u64 needs { MousePort } {
+    let r = compx(h, 16, 0, 0, [])
+    if r.is_empty() { 0 } else { mbe(r, 0) }
+}
+
+fn compx_version(h: u64, cmd: u8) -> str needs { MousePort } {
+    let r = compx_query(h, cmd)
+    if r.is_empty() || mbe(r, 0) == 0 { return "" }
+    "${hex_text(mval(r, 0), 1)}.${hex_text(mval(r, 1), 2)}"
+}
+
+fn compx_rate_hz(code: u64) -> u64 {
+    match code { 8 => 125, 4 => 250, 2 => 500, 16 => 2000, 32 => 4000, 64 => 8000, _ => 1000 }
+}
+
+fn compx_rate_code(hz: u64) -> u64 {
+    match hz { 125 => 8, 250 => 4, 500 => 2, 1000 => 1, 2000 => 16, 4000 => 32, 8000 => 64, _ => 0 }
+}
+
+fn compx_identify(mut d: Device, id: u64) {
+    if id == 0 { return }
+    let spec = compx_model(id / 256, id % 256)
+    if spec.name.is_empty() {
+        // Unlisted models keep their USB name; ATK Hub assumes both features for them.
+        spec = UsbModel { name: d.name.clone(), sensor: "Paw3950Ultra", led: true, far: true }
+    }
+    d.n.insert("mouse_id", id)
+    mouse_set_model(mut d, spec)
+}
+
+fn compx_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let online = compx_query(h, 3)
+    let info = compx(h, 1, 0, 8, [0x12, 0x34, 0x56, 0x78])
+    if online.is_empty() && info.is_empty() { return false }
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, UsbModel { name: txt(d, "product_name"), sensor: "Paw3950Ultra", led: true, far: true })
+    if !info.is_empty() {
+        compx_identify(mut d, mbe(info, 4))
+        mouse_set_link(mut d, mval(info, 6))
+    }
+    d.t.insert("firmware", compx_version(h, 0x12))
+    d.t.insert("dongle_firmware", compx_version(h, 0x1d))
+    if !online.is_empty() && online[0] != 1 && !flag(d, "is_wired") {
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    d.online = true
+    let identity = compx(h, 16, 0, 0, [])
+    if !identity.is_empty() {
+        compx_identify(mut d, mbe(identity, 0))
+        let uid = [hex_text(mval(identity, i), 2) for i in 6..10u64]
+        let serial = std.text.join(uid, ".")
+        if serial != "00.00.00.00" { d.t.insert("serial", move serial) }
+    }
+    compx_read_battery(h, mut d)
+    compx_read_profile(h, mut d)
+    true
+}
+
+fn compx_read_battery(h: u64, mut d: Device) needs { MousePort } {
+    let r = compx(h, 4, 0, 0, [])
+    if r.is_empty() { return }
+    d.n.insert("battery", std.num.min(mval(r, 0), 100))
+    d.n.insert("charging", mflag(r[1] == 1))
+    if mbe(r, 2) > 0 { d.n.insert("voltage_mv", mbe(r, 2)) } else { let _none = d.n.remove("voltage_mv") }
+}
+
+// Everything the active onboard profile owns.
+fn compx_read_profile(h: u64, mut d: Device) needs { MousePort } {
+    let profile = compx_query(h, 14)
+    if !profile.is_empty() { d.n.insert("profile_index", std.num.min(mval(profile, 0), 3)) }
+    compx_read_report(h, mut d)
+    compx_read_stages(h, mut d)
+    let motion = compx_read(h, 169, 10)
+    if !motion.is_empty() {
+        d.n.insert("debounce_ms", mval(motion, 0))
+        d.n.insert("motion_sync", mflag(motion[2] != 0))
+        d.n.insert("angle_snapping", mflag(motion[6] != 0))
+        d.n.insert("ripple_control", mflag(motion[8] != 0))
+        if motion[4] > 0 { d.n.insert("sleep_secs", mval(motion, 4) * 10) }
+    }
+    let sensor = compx_read(h, 181, 6)
+    if !sensor.is_empty() {
+        d.n.insert("sleep_enabled", mflag(sensor[0] != 0))
+        if sensor[2] > 0 { d.n.insert("sleep_secs", mval(sensor, 2) * 10) }
+        d.n.insert("sensor_mode", std.num.min(mval(sensor, 4), 2))
+    }
+    let lod = compx_read(h, 10, 2)
+    if !lod.is_empty() { d.n.insert("lod_level", mval(lod, 0)) }
+    if flag(d, "has_dpi_led") {
+        let led = compx_read(h, 76, 8)
+        if !led.is_empty() {
+            d.n.insert("dpi_led_enabled", mflag(led[6] == 1))
+            d.n.insert("dpi_led_mode", if led[0] == 2 { 2 } else { 1 })
+            d.n.insert("dpi_led_brightness", if led[2] > 192 { 2 } else { mflag(led[2] > 64) })
+            d.n.insert("dpi_led_speed", if led[4] > 4 { 2 } else { mflag(led[4] > 2) })
+        }
+    }
+    if flag(d, "has_long_range") {
+        let far = compx_query(h, 23)
+        if !far.is_empty() { d.n.insert("long_range_mode", mflag(far[0] != 0)) }
+    }
+    compx_read_buttons(h, mut d)
+}
+
+fn compx_read_report(h: u64, mut d: Device) needs { MousePort } {
+    let r = compx_read(h, 0, 10)
+    if r.is_empty() { return }
+    let count = std.num.clamp(mval(r, 2), 1, 8)
+    d.n.insert("polling_rate_hz", compx_rate_hz(mval(r, 0)))
+    d.n.insert("dpi_count", count)
+    d.n.insert("active_dpi_index", std.num.min(mval(r, 4), count - 1))
+}
+
+fn compx_read_stages(h: u64, mut d: Device) needs { MousePort } {
+    let sensor = txt(d, "sensor_kind")
+    let count = num(d, "dpi_count")
+    for pair in 0..(count + 1) / 2 {
+        let colors = compx_read(h, 44 + pair * 8, 8)
+        let values: Vec<u8> = if sensor == "Paw3955Master" { [] } else { compx_read(h, 12 + pair * 8, 8) }
+        for side in 0..2u64 {
+            let k = pair * 2 + side
+            let at = side * 4
+            if k >= count { break }
+            if !colors.is_empty() {
+                d.n.insert("color_$k", mbe(colors, at) * 256 + mval(colors, at + 2))
+            }
+            if sensor == "Paw3955Master" {
+                let record = compx_read(h, 6912 + k * 6, 6)
+                if !record.is_empty() { d.n.insert("dpi_$k", compx_decode_3955(record)) }
+            } else if !values.is_empty() {
+                d.n.insert("dpi_$k", compx_decode_axis(sensor, mval(values, at), mval(values, at + 2) % 16, false))
+            }
+        }
+    }
+}
+
+fn compx_read_buttons(h: u64, mut d: Device) needs { MousePort } {
+    for pair in 0..3u64 {
+        let block = compx_read(h, 96 + pair * 8, 8)
+        if block.is_empty() { continue }
+        for side in 0..2u64 {
+            let k = pair * 2 + side
+            let at = side * 4
+            let bind = if block[at] == 5 { compx_read_shortcut(h, k) } else { compx_decode_key(mval(block, at), mval(block, at + 1)) }
+            if bind.name.is_empty() { bind = mouse_default_bind(k, false) }
+            d.t.insert("binding_$k", mouse_bind_text(bind))
+        }
+    }
+}
+
+fn compx_read_shortcut(h: u64, slot: u64) -> MouseBind needs { MousePort } {
+    let base = 256 + slot * 32
+    let first = compx_read(h, base, 10)
+    if first.is_empty() || first[0] == 0 || first[0] > 6 { return MouseBind {} }
+    let count = mval(first, 0)
+    let events = first.slice(1, 10)
+    if count >= 3 {
+        for b in compx_read(h, base + 10, 10) { events.push(b) }
+    }
+    compx_decode_events(count, events)
+}
+
+fn compx_decode_key(kind: u64, value: u64) -> MouseBind {
+    let name = match (kind * 256 + value) {
+        0x0000 => "Disabled"
+        0x0100 => "Disabled"
+        0x0101 => "LeftClick"
+        0x0102 => "RightClick"
+        0x0104 => "MiddleClick"
+        0x0108 => "SideBack"
+        0x0110 => "SideForward"
+        0x0201 => "DpiCycle"
+        0x0202 => "DpiUp"
+        0x0203 => "DpiDown"
+        0x0b01 => "ScrollUp"
+        0x0b02 => "ScrollDown"
+        _ => match kind { 4 => "DoubleClick", 7 => "PollingRateCycle", 9 => "ProfileCycle", _ => "" }
+    }
+    MouseBind { name }
+}
+
+// Events are 3 bytes: key-down 0x80 or key-up 0x40 with type 0 modifier, 1 key, 2 media; then the value.
+fn compx_decode_events(count: u64, events: [u8]) -> MouseBind {
+    let mods = 0u64
+    let key = 0u64
+    for i in 0..std.num.min(count, 6) {
+        let at = i * 3
+        if at + 2 >= events.len() { break }
+        if (events[at] & 0x80) == 0 { continue }
+        match (events[at] & 7) {
+            0 => mods = mods | mval(events, at + 1)
+            1 => key = mval(events, at + 1)
+            2 => return MouseBind { name: media_name(mle(events, at + 1)) }
+            _ => {}
+        }
+    }
+    if mods == 0 && key == 0 { return MouseBind {} }
+    MouseBind { name: "KeyCombo", mods, key }
+}
+
+// Three-byte key entry, or nothing when COMPX has no such action.
+fn compx_key_entry(bind: MouseBind) -> Vec<u8> {
+    match bind.name {
+        "Disabled" => [1, 0, 0]
+        "LeftClick" => [1, 1, 0]
+        "RightClick" => [1, 2, 0]
+        "MiddleClick" => [1, 4, 0]
+        "SideBack" => [1, 8, 0]
+        "SideForward" => [1, 16, 0]
+        "DoubleClick" => [4, 30, 2]
+        "ScrollUp" => [11, 1, 0]
+        "ScrollDown" => [11, 2, 0]
+        "DpiCycle" => [2, 1, 0]
+        "DpiUp" => [2, 2, 0]
+        "DpiDown" => [2, 3, 0]
+        "PollingRateCycle" => [7, 0, 0]
+        "ProfileCycle" => [9, 255, 0]
+        "KeyCombo" => [5, 0, 0]
+        _ => if media_usage(bind.name) > 0 { [5, 0, 0] } else { [] }
+    }
+}
+
+fn compx_shortcut_events(bind: MouseBind) -> Vec<u8> {
+    let usage = media_usage(bind.name)
+    if usage > 0 { return [0x82, mbyte(usage), 0, 0x42, mbyte(usage), 0] }
+    if bind.name != "KeyCombo" { return [] }
+    let mods: Vec<u8> = []
+    let bit = 1u64
+    for _i in 0..8u64 {
+        if (bind.mods & bit) != 0 { mods.push(mbyte(bit)) }
+        bit *= 2
+    }
+    // Six events fit: more modifiers than that are sent as one combined mask.
+    let limit = if bind.key != 0 { 2u64 } else { 3u64 }
+    if mods.len() > limit { mods = [mbyte(bind.mods)] }
+    let events: Vec<u8> = []
+    for head in [0x80u8, 0x40] {
+        for m in mods {
+            events.push(head)
+            events.push(m)
+            events.push(0)
+        }
+        if bind.key != 0 {
+            events.push(head + 1)
+            events.push(mbyte(bind.key))
+            events.push(0)
+        }
+    }
+    move events
+}
+
+fn compx_set_button(h: u64, slot: u64, bind: MouseBind) -> bool needs { MousePort } {
+    let entry = compx_key_entry(bind)
+    if slot > 5 || entry.is_empty() { return false }
+    if entry[0] == 5 {
+        let events = compx_shortcut_events(bind)
+        let record: Vec<u8> = [mbyte(events.len() / 3)]
+        for b in events { record.push(b) }
+        let crc = compx_crc(record)
+        record.push(crc)
+        let long = record.len() > 10
+        while record.len() < 20 { record.push(0) }
+        let base = 256 + slot * 32
+        if !compx_store(h, base, record[0..10]) { return false }
+        if long && !compx_store(h, base + 10, record[10..20]) { return false }
+    }
+    let crc = compx_crc(entry)
+    entry.push(crc)
+    compx_store(h, 96 + slot * 4, entry)
+}
+
+// Every edit starts from a fresh EEPROM read so neighbouring settings survive.
+fn compx_replace(h: u64, addr: u64, len: u8, offset: u64, bytes: [u8]) -> bool needs { MousePort } {
+    let r = compx_read(h, addr, len)
+    if r.len() < len.to_u64() || offset + bytes.len() > len.to_u64() { return false }
+    for i in 0..bytes.len() { r[offset + i] = bytes[i] }
+    compx_store(h, addr, r[0..len.to_u64()])
+}
+
+fn compx_replace_byte(h: u64, addr: u64, len: u8, offset: u64, value: u64) -> bool needs { MousePort } {
+    let v = mbyte(value)
+    compx_replace(h, addr, len, offset, [v, compx_crc([v])])
+}
+
+fn compx_set_stage_dpi(h: u64, sensor: str, k: u64, dpi: u64) -> bool needs { MousePort } {
+    if sensor == "Paw3955Master" { return compx_store(h, 6912 + k * 6, compx_encode_3955(dpi)) }
+    let addr = 12 + k / 2 * 8
+    let old = compx_read(h, addr, 8)
+    if old.is_empty() { return false }
+    let block: Vec<u8> = []
+    for side in 0..2u64 {
+        let at = side * 4
+        let flags = mval(old, at + 2)
+        let x = if side == k % 2 { dpi } else { compx_decode_axis(sensor, mval(old, at), flags % 16, false) }
+        let y = if side == k % 2 { dpi } else { compx_decode_axis(sensor, mval(old, at + 1), flags / 16, true) }
+        for b in compx_encode_stage(sensor, x, y) { block.push(b) }
+    }
+    compx_store(h, addr, block)
+}
+
+fn compx_set_stage_color(h: u64, k: u64, color: Vec<u8>) -> bool needs { MousePort } {
+    let addr = 44 + k / 2 * 8
+    let old = compx_read(h, addr, 8)
+    if old.is_empty() { return false }
+    let block: Vec<u8> = []
+    for side in 0..2u64 {
+        let rgb = if side == k % 2 { color.slice(0, 3) } else { old.slice(side * 4, side * 4 + 3) }
+        let crc = compx_crc(rgb)
+        for b in rgb { block.push(b) }
+        block.push(crc)
+    }
+    compx_store(h, addr, block)
+}
+
+fn compx_led_block(enabled: bool, mode: u64, brightness: u64, speed: u64) -> Vec<u8> {
+    let m = mbyte(mode)
+    let level = [16u8, 128, 255][brightness]
+    let pace = mbyte(1 + speed * 2)
+    let on = mbyte(mflag(enabled))
+    let block: Vec<u8> = [0, 0, level, compx_crc([level]), pace, compx_crc([pace]), on, compx_crc([on])]
+    if enabled {
+        block[0] = m
+        block[1] = compx_crc([m])
+    }
+    move block
+}
+
+fn compx_set_sleep(h: u64, enabled: bool, secs: u64) -> bool needs { MousePort } {
+    let tens = mbyte(std.num.clamp(secs / 10, 1, 255))
+    let on = mbyte(mflag(enabled))
+    let crc = compx_crc([tens])
+    if !compx_replace(h, 169, 10, 4, [tens, crc]) { return false }
+    compx_replace(h, 181, 6, 0, [on, compx_crc([on]), tens, crc])
+}
+
+fn compx_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    if compx_id(h) != num(d, "mouse_id") { return false }
+    let on = mflag(a.enabled)
+    match op {
+        "SetPollingRate" => compx_replace_byte(h, 0, 10, 0, compx_rate_code(a.hz))
+        "SetActiveDpiStage" => compx_replace_byte(h, 0, 10, 4, a.stage_index)
+        "SetStageDpi" => compx_set_stage_dpi(h, txt(d, "sensor_kind"), a.stage_index, a.dpi)
+        "SetStageColor" => compx_set_stage_color(h, a.stage_index, a.color)
+        "SetLod" => compx_store(h, 10, [mbyte(a.level), compx_crc([mbyte(a.level)])])
+        "SetDebounceMs" => compx_replace_byte(h, 169, 10, 0, std.num.min(a.ms, 20))
+        "SetMotionSync" => compx_replace_byte(h, 169, 10, 2, on)
+        "SetAngleSnapping" => compx_replace_byte(h, 169, 10, 6, on)
+        "SetRippleControl" => compx_replace_byte(h, 169, 10, 8, on)
+        "SetSensorMode" => compx_replace_byte(h, 181, 6, 4, a.mode)
+        "SetSleep" => compx_set_sleep(h, a.enabled, a.secs)
+        "SetProfile" => !compx(h, 15, 0, 1, [mbyte(a.profile)]).is_empty()
+        "SetLongRange" => !compx(h, 22, 0, 10, [mbyte(on)]).is_empty()
+        "SetDpiLed" => compx_store(h, 76, compx_led_block(a.enabled, a.mode, a.brightness, a.speed))
+        "SetButtonBinding" => compx_set_button(h, a.slot, a.bind)
+        _ => false
+    }
+}
+
+fn compx_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let online = compx_query(h, 3)
+    if !online.is_empty() && online[0] != 1 && !flag(d, "is_wired") {
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    if !d.online { return compx_probe(h, mut d) }
+    compx_read_battery(h, mut d)
+    let profile = compx_query(h, 14)
+    if !profile.is_empty() && std.num.min(mval(profile, 0), 3) != num(d, "profile_index") {
+        compx_read_profile(h, mut d)
+    } else {
+        compx_read_report(h, mut d)
+    }
+    true
+}

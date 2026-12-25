@@ -1,0 +1,69 @@
+/// Desktop notifications for batteries, DPI changes and updates. Port of the Rust app/core.rs.
+namespace gearapp
+
+/// Shows a system notification; a later one with the same `tag` replaces it where that is possible.
+fn notify(tag: str, title: str, body: str) -> bool needs { std.sys.Process } {
+    match std.os.target() {
+        .Linux => gearapp.process.spawn_detached("notify-send", ["-a", "GearApp", "-i", "gearapp", "-h", "string:x-canonical-private-synchronous:$tag", "--", title.clone(), body.clone()])
+        .MacOs => gearapp.process.spawn_detached("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title.clone(), body.clone()])
+        // Blood has no Windows notifications yet.
+        .Windows | .Wasm => false
+    }
+}
+
+struct Notice { tag: str, title: str, body: str }
+
+struct AlertMemory {
+    low: Map<str, u64> = Map.new()
+    charging: Map<str, u64> = Map.new()
+    level: Map<str, u64> = Map.new()
+}
+
+fn AlertMemory.forget(mut m: AlertMemory, id: str) {
+    let _ = m.low.remove(id)
+    let _ = m.charging.remove(id)
+    let _ = m.level.remove(id)
+}
+
+/// What to tell the user about the batteries since the last call.
+fn AlertMemory.check(mut m: AlertMemory, s: State) -> Vec<Notice> {
+    let out: Vec<Notice> = []
+    for d in s.snapshot.devices {
+        let battery = num(d, "battery", 101)
+        if !d.online || battery > 100 { continue }
+        let name = device_title(d)
+        let charging = num(d, "charging")
+        let tag = "gearapp-charge-${d.id}"
+        if m.charging.lookup(d.id) is .Some(before) && s.prefs.charging_alert {
+            if before == 0 && charging == 1 {
+                out.push(Notice { tag, title: tf(s, "notify.charging_title", [("device", name.clone())]), body: tf(s, "notify.charging_body", [("battery", "$battery")]) })
+            } else if charging == 1 && battery == 100 && (m.level.lookup(d.id) ?? 100) < 100 {
+                out.push(Notice { tag, title: tf(s, "notify.full_title", [("device", name.clone())]), body: t(s, "notify.full_body") })
+            } else if before == 1 && charging == 0 {
+                out.push(Notice { tag, title: tf(s, "notify.unplugged_title", [("device", name.clone())]), body: tf(s, "notify.unplugged_body", [("battery", "$battery")]) })
+            }
+        }
+        m.charging.insert(d.id.clone(), charging)
+        m.level.insert(d.id.clone(), battery)
+
+        let limit = std.num.clamp(s.prefs.low_battery_threshold.to_u64(), 1, 20)
+        if charging == 1 || battery > limit { let _ = m.low.remove(d.id); continue }
+        let step = if battery <= 5 && limit > 5 { 5 } else { limit }
+        if !s.prefs.low_battery_alert || m.low.lookup(d.id) == .Some(step) { continue }
+        m.low.insert(d.id.clone(), step)
+        out.push(Notice {
+            tag: "gearapp-battery-${d.id}"
+            title: tf(s, "notify.low_battery_title", [("device", name.clone()), ("battery", "$battery")])
+            body: t(s, if step == 5 { "notify.low_battery_critical" } else { "notify.low_battery_20" })
+        })
+    }
+    move out
+}
+
+fn dpi_notice(s: State, name: str, stage: u64, dpi: u64) -> Notice {
+    Notice {
+        tag: "gearapp-dpi"
+        title: tf(s, "notify.dpi_title", [("device", name.clone()), ("dpi", "$dpi")])
+        body: tf(s, "notify.dpi_body", [("stage", "${stage + 1}")])
+    }
+}

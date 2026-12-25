@@ -1,0 +1,153 @@
+namespace gearapp
+
+// ATK Hub endurance in hours: min and max at 1 kHz, min and max at 8 kHz for the standard,
+// competitive and max sensor modes, then min and max of the long-life firmware. 0 = not published.
+fn endurance_row(bitmouse: bool, cid: u64, mid: u64) -> Vec<u64> {
+    match endurance_key(bitmouse, cid, mid) {
+        0x102 => [160, 200, 34, 42, 152, 190, 33, 40, 45, 56, 27, 34, 0, 0]
+        0x103 => [480, 600, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 700, 800]
+        0x104 => [130, 150, 23, 30, 100, 120, 23, 30, 32, 36, 20, 25, 700, 800]
+        0x105 => [480, 600, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 700, 800]
+        0x106 => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x107 => [64, 80, 13, 17, 61, 76, 12, 16, 19, 23, 11, 14, 0, 0]
+        0x108 => [200, 250, 24, 30, 190, 238, 23, 29, 30, 38, 19, 23, 260, 300]
+        0x109 => [265, 320, 53, 67, 252, 304, 51, 64, 72, 90, 43, 54, 0, 0]
+        0x10a => [480, 600, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 700, 800]
+        0x10b => [480, 600, 65, 80, 320, 400, 65, 80, 103, 130, 64, 80, 700, 800]
+        0x10c => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x10d => [64, 80, 13, 17, 61, 76, 12, 16, 19, 23, 11, 14, 0, 0]
+        0x10f => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x110 => [300, 375, 41, 50, 285, 356, 39, 48, 50, 63, 31, 39, 475, 500]
+        0x111 => [180, 225, 24, 30, 171, 214, 23, 29, 30, 38, 19, 23, 260, 300]
+        0x113 => [300, 375, 41, 50, 285, 356, 39, 48, 50, 63, 31, 39, 475, 500]
+        0x115 => [180, 225, 24, 30, 171, 214, 23, 29, 30, 38, 19, 23, 260, 300]
+        0x117 => [80, 100, 16, 20, 70, 80, 15, 16, 24, 30, 12, 15, 0, 0]
+        0x118 => [180, 210, 24, 30, 120, 150, 22, 28, 32, 40, 20, 25, 0, 0]
+        0x11b => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x11c => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x11f => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x120 => [480, 600, 65, 80, 320, 400, 65, 80, 103, 130, 64, 80, 700, 800]
+        0x121 => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x123 => [180, 225, 24, 30, 171, 214, 23, 29, 30, 38, 19, 23, 260, 300]
+        0x125 => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x126 => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 700, 800]
+        0x127 => [640, 800, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 0, 0]
+        0x12a => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x12d => [265, 320, 53, 67, 252, 304, 51, 64, 72, 90, 43, 54, 0, 0]
+        0x12e => [480, 600, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 700, 800]
+        0x132 => [300, 375, 41, 50, 285, 356, 39, 48, 50, 63, 31, 39, 475, 500]
+        0x134 => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x135 => [640, 800, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 0, 0]
+        0x136 => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x137 => [180, 200, 25, 30, 100, 120, 25, 30, 35, 40, 21, 25, 0, 0]
+        0x13a => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x13c => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x13d => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x13e => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x13f => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x140 => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x149 => [64, 80, 13, 17, 61, 76, 12, 16, 19, 23, 11, 14, 0, 0]
+        0x150 => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x156 => [160, 200, 34, 42, 152, 190, 33, 40, 45, 56, 27, 34, 0, 0]
+        0x157 => [480, 600, 65, 80, 320, 400, 65, 80, 103, 130, 64, 80, 700, 800]
+        0x158 => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x15a => [240, 300, 24, 30, 170, 214, 23, 29, 30, 38, 19, 23, 0, 0]
+        0x15b => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x22a => [0, 78, 14, 0, 0, 50, 13, 0, 0, 23, 12, 0, 0, 0]
+        0x22b => [0, 150, 28, 0, 0, 96, 26, 0, 0, 43, 24, 0, 0, 0]
+        0x22e => [0, 150, 28, 0, 0, 96, 26, 0, 0, 43, 24, 0, 0, 0]
+        0x232 => [0, 62, 12, 0, 0, 40, 11, 0, 0, 18, 10, 0, 0, 0]
+        0x235 => [0, 150, 28, 0, 0, 96, 26, 0, 0, 43, 24, 0, 0, 0]
+        0x238 => [0, 150, 28, 0, 0, 96, 26, 0, 0, 43, 24, 0, 0, 0]
+        0x241 => [0, 250, 44, 0, 0, 163, 42, 0, 0, 76, 40, 0, 0, 0]
+        0x263 => [0, 250, 44, 0, 0, 163, 42, 0, 0, 76, 40, 0, 0, 0]
+        0x264 => [0, 250, 44, 0, 0, 163, 42, 0, 0, 76, 40, 0, 0, 0]
+        0x26d => [0, 250, 44, 0, 0, 163, 42, 0, 0, 76, 40, 0, 0, 0]
+        0x26e => [0, 250, 44, 0, 0, 163, 42, 0, 0, 76, 40, 0, 0, 0]
+        0x10101 => [180, 200, 30, 35, 160, 180, 30, 35, 33, 37, 24, 30, 0, 0]
+        0x10109 => [640, 800, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 0, 0]
+        0x1010a => [180, 200, 25, 30, 100, 120, 25, 30, 35, 40, 21, 25, 0, 0]
+        0x1010f => [640, 800, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 0, 0]
+        0x10110 => [160, 200, 16, 20, 114, 142, 15, 20, 20, 25, 13, 15, 0, 0]
+        0x10113 => [480, 600, 65, 80, 456, 570, 62, 76, 103, 130, 64, 80, 0, 0]
+        0x10115 => [180, 200, 25, 30, 100, 120, 25, 30, 35, 40, 21, 25, 0, 0]
+        0x10117 => [640, 800, 65, 80, 456, 570, 62, 76, 80, 100, 50, 62, 0, 0]
+        _ => []
+    }
+}
+
+priv fn endurance_key(bitmouse: bool, cid: u64, mid: u64) -> u64 { mflag(bitmouse) * 65536 + cid * 256 + mid }
+
+struct BatteryLife {
+    known: bool = false
+    low_1k: u64 = 0
+    high_1k: u64 = 0
+    low_8k: u64 = 0
+    high_8k: u64 = 0
+    long_life: bool = false
+}
+
+fn atk_battery_life(bitmouse: bool, cid: u64, mid: u64, firmware: str, mode: u64) -> BatteryLife {
+    let row = endurance_row(bitmouse, cid, mid)
+    if row.is_empty() { return BatteryLife {} }
+    if row[13] > 0 && (firmware == "1" || firmware.starts_with("1.")) {
+        return BatteryLife { known: true, high_1k: row[13], low_8k: row[12], long_life: true }
+    }
+    let at = std.num.min(mode, 2) * 4
+    BatteryLife { known: true, low_1k: row[at], high_1k: row[at + 1], low_8k: row[at + 2], high_8k: row[at + 3] }
+}
+
+fn logi_battery_life(pid: u64) -> BatteryLife {
+    match logi_model(pid) {
+        "Logitech G502 X Lightspeed" => BatteryLife { known: true, low_1k: 130, high_1k: 140 }
+        "Logitech G502 X Plus" => BatteryLife { known: true, low_1k: 37, high_1k: 130 }
+        "Logitech G502 Lightspeed" => BatteryLife { known: true, low_1k: 48, high_1k: 60 }
+        _ => BatteryLife {}
+    }
+}
+
+// Runtime at an intermediate rate: power draw grows linearly, so hours interpolate harmonically.
+priv fn interpolate_hours(at_1k: f64, at_8k: f64, t: f64) -> f64 {
+    let a = std.num.max(at_1k, 1.0)
+    let b = std.num.max(at_8k, 1.0)
+    if t <= 0.0 || a == b { return a }
+    std.num.max(1.0 / (1.0 / a + t * (1.0 / b - 1.0 / a)), 0.5)
+}
+
+// Midpoint of the full-charge estimate in hours.
+fn full_charge_hours(life: BatteryLife, hz: u64) -> f64 {
+    if !life.known { return 0.0 }
+    let t = (std.num.clamp(hz, 1000, 8000) - 1000).to_f64() / 7000.0
+    if life.low_1k > 0 && life.high_8k > 0 {
+        let low = interpolate_hours(life.low_1k.to_f64(), life.low_8k.to_f64(), t)
+        let high = interpolate_hours(life.high_1k.to_f64(), life.high_8k.to_f64(), t)
+        return (low + high) / 2.0
+    }
+    let low = (if life.low_8k > 0 { life.low_8k } else { life.low_1k }).to_f64()
+    let high = std.num.max(life.high_1k.to_f64(), low)
+    if t <= 0.0 || low == high { return (low + high) / 2.0 }
+    let mid = interpolate_hours(high, low, t)
+    let half = std.num.min((high - low) * 0.12, mid * 0.15)
+    (std.num.max(mid - half, low) + std.num.min(mid + half, high)) / 2.0
+}
+
+fn mouse_battery_life(d: Device) -> BatteryLife {
+    if flag(d, "is_logitech") { return logi_battery_life(num(d, "product_id")) }
+    let id = num(d, "mouse_id")
+    if id == 0 { return BatteryLife {} }
+    atk_battery_life(txt(d, "protocol").contains("BitMouse"), id / 256, id % 256, txt(d, "firmware"), num(d, "sensor_mode"))
+}
+
+// Fields shown by the UI: `full_hours` for any known mouse, `remaining_hours` only on a wireless link.
+fn mouse_update_endurance(mut d: Device) {
+    let life = mouse_battery_life(d)
+    if !life.known { return }
+    let hours = full_charge_hours(life, num(d, "polling_rate_hz", 1000))
+    d.n.insert("full_hours", (hours + 0.5).to_u64())
+    if !flag(d, "is_wired") && d.n.contains("battery") {
+        let left = hours * num(d, "battery").to_f64() / 100.0
+        d.n.insert("remaining_hours", (left + 0.5).to_u64())
+    } else {
+        let _wired = d.n.remove("remaining_hours")
+    }
+}

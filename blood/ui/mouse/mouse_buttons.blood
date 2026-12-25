@@ -1,0 +1,129 @@
+namespace gearapp
+
+fn mouse_slot_count(d: Device) -> u64 { if flag(d, "is_logitech") { 11 } else { 6 } }
+
+// Keep a reachable primary click even if the device is unplugged after this write.
+fn mouse_last_left(d: Device, index: u64) -> bool {
+    if txt(d, "binding_$index") != "LeftClick" { return false }
+    for i in 0..mouse_slot_count(d) {
+        if i != index && txt(d, "binding_$i") == "LeftClick" { return false }
+    }
+    true
+}
+
+fn mouse_binding_args(slot: str, binding: str) -> str {
+    "{\"slot\":${std.json.encode(slot)},\"binding\":$binding}"
+}
+
+fn mouse_combo(mods: u64, code: u64) -> str {
+    "{\"KeyCombo\":{\"modifiers\":$mods,\"keycode\":$code}}"
+}
+
+fn mouse_bind(s: State, d: Device, slot: str, current: str, name: str, label: str, mut v: ui.View<Msg>) {
+    let arg = mouse_binding_args(slot, std.json.encode(name))
+    chip(s, mut v, name, label, current == name, write(d, "SetButtonBinding", arg))
+}
+
+fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
+    let logitech = flag(d, "is_logitech")
+    let n = mouse_slot_count(d)
+    let keys = ["Left", "Right", "Middle", "Back", "Forward", "Dpi", "DpiDown", "DpiUp", "Profile", "ScrollLeft", "ScrollRight"]
+    let names = ["Trái", "Phải", "Giữa", "Lùi", "Tiến", if logitech { "G6" } else { "DPI" },
+        "G7", "G8", "G9", "Gạt trái", "Gạt phải"]
+    let index = std.num.min(n - 1, pick(s, "slot", 5))
+    let slot = keys[index]
+    let current = txt(d, "binding_$index")
+    let row = ui.Box { gap: 6.0, align: .Center }
+    let half = ui.GridTrack.fr(1.0)
+    v.grid("slots", row, [half, half, half]) { mut v =>
+        for i in 0..n {
+            chip(s, mut v, "slot$i", names[i], i == index, .Pick { key: "slot", value: i })
+        }
+    }
+    heading(s, mut v, "current-name", names[index])
+    if current.starts_with("KeyCombo") {
+        note(s, mut v, "current", current.replace("KeyCombo { ", "").replace(" }", ""))
+    } else { note(s, mut v, "current", current) }
+    if mouse_last_left(d, index) {
+        note(s, mut v, "guard", "Hãy gán nhấp trái cho nút khác trước.")
+        return
+    }
+    heading(s, mut v, "action", "Gán thao tác")
+    let cat = pick(s, "bind-category")
+    v.grid("categories", row, [half, half]) { mut v =>
+        let labels = ["Chuột", "Hệ thống", "Đa phương tiện", "Bàn phím"]
+        for i in 0..4u64 {
+            chip(s, mut v, "cat$i", labels[i], i == cat, .Pick { key: "bind-category", value: i })
+        }
+    }
+    if cat == 0 {
+        v.grid("clicks", row, [half, half]) { mut v =>
+            mouse_bind(s, d, slot, current, "LeftClick", "Nhấp trái", mut v)
+            mouse_bind(s, d, slot, current, "RightClick", "Nhấp phải", mut v)
+            mouse_bind(s, d, slot, current, "MiddleClick", "Nhấp giữa", mut v)
+            if !logitech { mouse_bind(s, d, slot, current, "DoubleClick", "Nhấp đúp", mut v) }
+            mouse_bind(s, d, slot, current, "SideBack", "Lùi", mut v)
+            mouse_bind(s, d, slot, current, "SideForward", "Tiến", mut v)
+            mouse_bind(s, d, slot, current, "Disabled", "Vô hiệu", mut v)
+        }
+        v.grid("wheel", row, [half, half]) { mut v =>
+            mouse_bind(s, d, slot, current, "ScrollUp", "Cuộn lên", mut v)
+            mouse_bind(s, d, slot, current, "ScrollDown", "Cuộn xuống", mut v)
+            if logitech {
+                mouse_bind(s, d, slot, current, "ScrollLeft", "Cuộn trái", mut v)
+                mouse_bind(s, d, slot, current, "ScrollRight", "Cuộn phải", mut v)
+            }
+        }
+        return
+    }
+    if cat == 1 {
+        v.grid("system", row, [half, half]) { mut v =>
+            mouse_bind(s, d, slot, current, "DpiCycle", "Đổi DPI", mut v)
+            mouse_bind(s, d, slot, current, "DpiUp", "Tăng DPI", mut v)
+            mouse_bind(s, d, slot, current, "DpiDown", "Giảm DPI", mut v)
+            mouse_bind(s, d, slot, current, "ProfileCycle", "Đổi hồ sơ", mut v)
+            if flag(d, "supports_polling_rate_bind") {
+                mouse_bind(s, d, slot, current, "PollingRateCycle", "Đổi tần số", mut v)
+            }
+            if logitech {
+                mouse_bind(s, d, slot, current, "DpiShift", "DPI Shift", mut v)
+                mouse_bind(s, d, slot, current, "GShift", "G-Shift", mut v)
+            }
+        }
+        return
+    }
+    if cat == 2 {
+        v.grid("media", row, [half, half]) { mut v =>
+            mouse_bind(s, d, slot, current, "PlayPause", "Phát / Dừng", mut v)
+            mouse_bind(s, d, slot, current, "PrevTrack", "Bài trước", mut v)
+            mouse_bind(s, d, slot, current, "NextTrack", "Bài tiếp", mut v)
+            mouse_bind(s, d, slot, current, "VolumeDown", "Âm lượng −", mut v)
+            mouse_bind(s, d, slot, current, "VolumeUp", "Âm lượng +", mut v)
+            mouse_bind(s, d, slot, current, "Mute", "Tắt tiếng", mut v)
+        }
+        return
+    }
+    heading(s, mut v, "shortcut", "Tổ hợp phím")
+    note(s, mut v, "hint", "Chọn bổ trợ rồi chọn phím muốn gán.")
+    let mods = pick(s, "mods") & 15u64
+    v.row("mods", row) { mut v =>
+        let labels = ["Ctrl", "Shift", "Alt", "Win"]
+        for i in 0..4u64 {
+            let bit = 1u64 << i
+            chip(s, mut v, "m$i", labels[i], (mods & bit) != 0, .Pick { key: "mods", value: mods ^ bit })
+        }
+    }
+    // Index 0 corresponds to the first USB HID keyboard usage (A, 0x04).
+    let codes = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Enter", "Esc", "Bksp", "Tab", "Space",
+        "-", "=", "[", "]", "\\", "#", ";", "'", "`", ",", ".", "/", "Caps",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "PrtSc", "Scroll", "Pause", "Insert", "Home", "PgUp", "Del", "End", "PgDn", "→", "←", "↓", "↑"]
+    v.grid("combo", row, [half, half, half, half]) { mut v =>
+        for i in 0..codes.len() {
+            let args = mouse_binding_args(slot, mouse_combo(mods, 4 + i))
+            chip(s, mut v, "k$i", codes[i], false, write(d, "SetButtonBinding", args))
+        }
+    }
+}

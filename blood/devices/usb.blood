@@ -1,0 +1,241 @@
+namespace gearapp
+
+// 64-bit hid_device_info prefix through next. HIDAPI owns the linked list
+// and every path string until hid_free_enumeration.
+@repr(C) @derive(Copy)
+struct UsbInfo {
+    path: u64
+    vid: u16
+    pid: u16
+    serial: u64
+    release: u16
+    manufacturer: u64
+    product: u64
+    page: u16
+    usage: u16
+    interface_number: i32
+    next: u64
+}
+
+// Only the HID task of app/worker.blood calls these, so hidapi never runs on two threads.
+shareable extern service Usb {
+    fn enumerate(vid: u16, pid: u16) -> u64 = "hid_enumerate"
+    fn free(head: u64) = "hid_free_enumeration"
+    fn open(path: u64) -> u64 = "hid_open_path"
+    fn close(h: u64) = "hid_close"
+    fn info(h: u64) -> u64 = "hid_get_device_info"
+    fn write(h: u64, b: [u8]) -> i32 = "hid_write"
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "hid_read_timeout"
+    fn feature(h: u64, b: [u8]) -> i32 = "hid_send_feature_report"
+    fn get_feature(h: u64, mut b: [u8]) -> i32 = "hid_get_feature_report"
+}
+
+fn usb_path(path: u64) -> str needs { std.Unsafe } {
+    if path == 0 { return "" }
+    let ptr = std.ffi.Ptr.from_raw<u8>(path)
+    let bytes: Vec<u8> = []
+    for i in 0..4096u64 {
+        let c = ptr.add(i).read()
+        if c == 0 { return std.text.from_utf8(bytes) ?? "" }
+        bytes.push(c)
+    }
+    ""
+}
+
+// HIDAPI strings are wchar_t: 2 bytes on Windows, 4 elsewhere.
+fn usb_text(address: u64) -> str needs { std.Unsafe } {
+    if address == 0 { return "" }
+    let ptr = std.ffi.Ptr.from_raw<u8>(address)
+    let size = if std.os.windows() { 2u64 } else { 4u64 }
+    let out: Vec<u8> = []
+    for i in 0..256u64 {
+        let low = ptr.add(i * size).read().to_u32() + ptr.add(i * size + 1).read().to_u32() * 256
+        let high = if size == 4 { ptr.add(i * size + 2).read().to_u32() } else { 0u32 }
+        let c = low + high * 65536
+        if c == 0 { break }
+        let _width = out.push_scalar(c)
+    }
+    let text = std.text.from_utf8(out) ?? ""
+    text.trim().clone()
+}
+
+// One way to talk to an interface; the lowest rank is tried first.
+struct UsbRole {
+    kind: str
+    rank: u64
+}
+
+fn usb_roles(vid: u64, pid: u64, page: u64, usage: u64) -> Vec<UsbRole> {
+    if kb_usb_match(vid, pid, page, usage) { return [UsbRole { kind: "keyboard", rank: 40 }] }
+    if vid == 0x046d {
+        if page != 0xff00 || !logi_known(pid) { return [] }
+        return [UsbRole { kind: "HID++", rank: match usage { 2 => 20, 1 => 21, _ => 22 } }]
+    }
+    if vid != 0x373b && vid != 0x3554 { return [] }
+    // COMPX keyboard receivers share these IDs and must never see a mouse probe.
+    if vid == 0x3554 && pid >= 0xfa07 && pid <= 0xfa09 { return [] }
+    if page == 0xff05 && vid == 0x373b {
+        let role = UsbRole { kind: "BitMouse", rank: if usage == 1 { 10 } else { 11 } }
+        // macOS may report a composite COMPX interface under this page.
+        return if std.os.macos() { [UsbRole { kind: "COMPX", rank: 2 }, role] } else { [role] }
+    }
+    if page < 0xff00 { return [] }
+    let rank = if usage == 2 && page == 0xff04 { 0u64 } else if usage == 2 && page == 0xff02 { 1u64 } else { 2u64 }
+    [UsbRole { kind: "COMPX", rank }]
+}
+
+struct UsbTarget {
+    info: UsbInfo
+    role: UsbRole
+    path: str
+    // Interfaces with the same key belong to one device.
+    key: str
+}
+
+fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
+    let found: Vec<UsbTarget> = []
+    let cursor = head
+    while cursor != 0 {
+        let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
+        cursor = info.next
+        let vid = info.vid.to_u64()
+        let pid = info.pid.to_u64()
+        for role in move usb_roles(vid, pid, info.page.to_u64(), info.usage.to_u64()) {
+            let path = usb_path(info.path)
+            if path.is_empty() { continue }
+            let serial = usb_text(info.serial)
+            let unit = if serial.is_empty() { "if${info.interface_number}" } else { serial.clone() }
+            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", _ => "keyboard" }
+            let key = if role.kind == "keyboard" { path.clone() } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
+            found.push(UsbTarget { info, role: move role, path: move path, key: move key })
+        }
+    }
+    found.sort_by_key { t => t.role.rank }
+    move found
+}
+
+// Changes whenever a supported device is plugged or unplugged. Opens nothing and sends nothing.
+fn usb_topology() -> str needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return "" }
+    defer Usb.free(head)
+    let paths = ["${t.path}#${t.info.page}/${t.info.usage}" for t in usb_targets(head)]
+    paths.sort()
+    std.text.join(paths, "\n")
+}
+
+fn usb_open(info: UsbInfo) -> u64 needs { Usb, std.Unsafe } {
+    let h = Usb.open(info.path)
+    if h == 0 { return 0 }
+    let ptr = Usb.info(h)
+    if ptr != 0 {
+        let actual = std.ffi.Ptr.from_raw<UsbInfo>(ptr).read()
+        if actual.vid == info.vid && actual.pid == info.pid { return h }
+    }
+    Usb.close(h)
+    0
+}
+
+fn usb_device(target: UsbTarget) -> Device needs { std.Unsafe } {
+    let d = Device { id: target.key.clone(), online: true, kind: if target.role.kind == "keyboard" { "keyboard" } else { "mouse" } }
+    let product = usb_text(target.info.product)
+    let serial = usb_text(target.info.serial)
+    d.n.insert("vendor_id", target.info.vid.to_u64())
+    d.n.insert("product_id", target.info.pid.to_u64())
+    d.n.insert("usb_pid", target.info.pid.to_u64())
+    d.n.insert("usage_page", target.info.page.to_u64())
+    d.n.insert("usage", target.info.usage.to_u64())
+    d.t.insert("protocol", target.role.kind.clone())
+    d.t.insert("usb_kind", target.role.kind.clone())
+    d.t.insert("usb_path", target.path.clone())
+    d.t.insert("product_name", if product.is_empty() { "HID device" } else { product })
+    d.t.insert("serial", serial)
+    move d
+}
+
+fn scan_receiver(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort, std.Unsafe } {
+    let pid = target.info.pid.to_u64()
+    for found in logi_slots(h, pid, target.info.usage == 2) {
+        let d = usb_device(target)
+        let id = found / 256
+        let slot = found % 256
+        d.n.insert("hidpp_id", id)
+        d.n.insert("hidpp_slot", slot)
+        d.n.insert("product_id", id)
+        if slot != 255 { d.id.push(":$slot") }
+        if mouse_usb_probe(h, mut d) { out.push(move d) }
+    }
+}
+
+fn scan_mouse(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort, std.Unsafe } {
+    if target.role.kind == "HID++" {
+        scan_receiver(h, target, mut out)
+        return
+    }
+    let present = if target.role.kind == "COMPX" { compx_answers(h) } else { bit_answers(h) }
+    if !present { return }
+    let d = usb_device(target)
+    if mouse_usb_probe(h, mut d) { out.push(move d) }
+}
+
+fn scan_devices(demos: Snapshot) -> Snapshot needs { Usb, std.Unsafe, std.sys.Clock } {
+    let result = Snapshot {}
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return move result }
+    defer Usb.free(head)
+    let devices: Vec<Device> = []
+    let seen = Set.new<str>()
+    let opened = Set.new<u64>()
+    let blocked: Vec<u64> = []
+    for target in usb_targets(head) {
+        if seen.contains(target.key) { continue }
+        let usb_id = target.info.vid.to_u64() * 65536 + target.info.pid.to_u64()
+        let h = usb_open(target.info)
+        if h == 0 {
+            blocked.push(usb_id)
+            continue
+        }
+        defer Usb.close(h)
+        let before = devices.len()
+        if target.role.kind == "keyboard" {
+            let d = usb_device(target)
+            if kb_usb_probe(h, mut d, demos) {
+                d.id = target.key.clone()
+                d.n.insert("is_demo", 0)
+                devices.push(move d)
+            }
+        } else {
+            provide { MousePort.Hid } { scan_mouse(h, target, mut devices) }
+        }
+        if devices.len() > before || target.role.kind == "HID++" { let _new = seen.insert(target.key.clone()) }
+        if devices.len() > before { let _new = opened.insert(usb_id) }
+    }
+    for usb_id in blocked {
+        if opened.contains(usb_id) { continue }
+        result.notice = "HID · ${hex_text(usb_id / 65536, 4)}:${hex_text(usb_id % 65536, 4)} · Không thể mở thiết bị"
+    }
+    result.devices = mouse_merge_links(move devices)
+    move result
+}
+
+// Re-enumerate to avoid keeping stale pointers or handles across hotplug.
+// Besides the `DeviceCommand` names, mice take "PollStatus" for a light battery and state refresh.
+fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsafe, std.sys.Clock } {
+    let path = txt(d, "usb_path")
+    if flag(d, "is_demo") || path.is_empty() { return false }
+    let kind = txt(d, "usb_kind")
+    if !d.online && kind == "keyboard" { return false }
+    let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
+    if head == 0 { return false }
+    defer Usb.free(head)
+    for target in usb_targets(head) {
+        if target.path != path || target.role.kind != kind { continue }
+        if target.info.usage.to_u64() != num(d, "usage") { continue }
+        let h = usb_open(target.info)
+        if h == 0 { return false }
+        defer Usb.close(h)
+        if kind == "keyboard" { return kb_usb_send(h, mut d, op, args) }
+        return provide { MousePort.Hid } { mouse_usb_send(h, mut d, op, args) }
+    }
+    false
+}

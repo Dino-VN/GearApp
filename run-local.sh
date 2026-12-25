@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/gearapp-target}"
-exec cargo run "$@"
+cd "$(dirname "$0")/blood"
+exec blood run gearapp.main "$@"

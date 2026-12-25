@@ -6,3 +6,5 @@ tools/*/target
 /models-raw/
 .gearapp-keys.env
 /dist
+
+.env

@@ -1,0 +1,95 @@
+namespace gearapp
+
+fn via_query(h:u64,body:Vec<u8>)->Vec<u8> needs {Usb} {
+    if body.is_empty() || body.len()>32 { return [] }
+    let pkt = Vec.filled<u8>(33,0)
+    for i in 0..body.len() { pkt[1+i] = body[i] }
+    if Usb.write(h,pkt) != 33 { return [] }
+    let reply = Vec.filled<u8>(33,0)
+    for _i in 0..3u64 {
+        let n = Usb.read(h,mut reply,100)
+        if n < 32 { return [] }
+        let off = if n == 33 && reply[0] == 0 { 1u64 } else { 0u64 }
+        if reply[off] == body[0] { return reply.slice(off,off+32) }
+    }
+    []
+}
+
+fn via_probe(h:u64,mut d:Device,demos:Snapshot)->bool needs {Usb} {
+    let reply = via_query(h,[1])
+    if reply.len()<3 || reply[1]!=0 || !(reply[2] is 9 | 11) { return false }
+    if !kb_template(mut d,demos,"Zuoya","Zuoya GMK87") { return false }
+    d.n.insert("via",reply[2].to_u64())
+    d.rates = []
+    if reply[2]==11 {
+        let names: Vec<str> = ["brightness","mode","speed"]
+        for i in 0..3u64 {
+            let r = via_query(h,[8,3,(i+1).to_u8()])
+            if r.len()>=4 && r[1]==3 && r[2].to_u64()==i+1 { d.n.insert("rgb.${names[i]}",r[3].to_u64()) }
+        }
+    }
+    true
+}
+
+fn via_send(h:u64,d:Device,op:str,slot:u64)->bool needs {Usb} {
+    if op is "KbSetKeyBinding" | "KbSetFnKeyBinding" {
+        let layer = op == "KbSetFnKeyBinding"
+        let e = kb_binding(d,slot,layer)
+        if e.is_empty() || slot>=90 || e[0]!=0 || e[1]>15 || e[3]!=0 { return false }
+        let reply = via_query(h,[5,if layer {1} else {0},(slot/15).to_u8(),(slot%15).to_u8(),e[1],e[2]])
+        return !reply.is_empty()
+    }
+    if op!="KbSetRgb" || num(d,"via")!=11 { return false }
+    let r = num(d,"rgb.color.0")
+    let g = num(d,"rgb.color.1")
+    let b = num(d,"rgb.color.2")
+    let hi = std.num.max(r,std.num.max(g,b))
+    let span = hi - std.num.min(r,std.num.min(g,b))
+    let sat = if hi==0 {0u64} else {255*span/hi}
+    let hue = 0i64
+    if span > 0 {
+        let angle = if hi == r { g.to_i64()-b.to_i64() } else if hi == g {
+            2*span.to_i64()+b.to_i64()-r.to_i64()
+        } else { 4*span.to_i64()+r.to_i64()-g.to_i64() }
+        hue = (angle*255/(6*span.to_i64())+255)%255
+    }
+    let packets:Vec<Vec<u8>> = [[7,3,2,kb_byte(d,"rgb.mode")],[7,3,1,kb_byte(d,"rgb.brightness")],
+        [7,3,3,kb_byte(d,"rgb.speed")],[7,3,4,hue.to_u8(),sat.to_u8()],[9,3]]
+    for p in packets { if via_query(h,p).is_empty() { return false } }
+    true
+}
+
+fn s75_cmd(h:u64,op:u8,count:u8)->bool needs {Usb,std.sys.Clock} {
+    let packet = Vec.filled<u8>(65,0)
+    packet[1] = 4
+    packet[2] = op
+    packet[9] = count
+    kb_wait(35)
+    if Usb.feature(h,packet)!=65 { return false }
+    if op==0xf0 { return true }
+    kb_wait(35)
+    let data = Vec.filled<u8>(65,0)
+    let n = Usb.get_feature(h,mut data)
+    if n<64 { return false }
+    let idx = if n==65 {1u64} else {0u64}
+    op==2 || (data[idx+1]==op && data[idx+3]==1)
+}
+
+fn s75_send(h:u64,d:Device,op:str)->bool needs {Usb,std.sys.Clock} {
+    if op!="KbSetRgb" { return false }
+    let b = Vec.filled<u8>(65,0)
+    b[1] = kb_byte(d,"rgb.mode")
+    for i in 0..3u64 { b[2+i] = kb_byte(d,"rgb.color.$i") }
+    b[9] = if b[1]!=128 && flag(d,"rgb.dazzle") {1} else {0}
+    b[10] = std.num.min(5u8,kb_byte(d,"rgb.brightness"))
+    b[11] = if b[1]==128 {0} else { std.num.min(5u8,kb_byte(d,"rgb.speed")) }
+    b[12] = kb_byte(d,"rgb.option") & 3
+    b[63] = 0xaa
+    b[64] = 0x55
+    if !s75_cmd(h,0x18,0) { return false }
+    let accepted = s75_cmd(h,0x13,1)
+    kb_wait(35)
+    let written = accepted && Usb.feature(h,b)==65
+    let closed = s75_cmd(h,2,0)
+    written && closed && s75_cmd(h,0xf0,0)
+}

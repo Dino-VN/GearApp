@@ -1,0 +1,98 @@
+/// Launch at login. Port of src/autostart.rs (macOS LaunchAgent, Windows Run key) plus an
+/// XDG autostart entry on Linux, which the Rust app refuses to do.
+namespace gearapp.autostart
+
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const RUN_VALUE: str = "GearApp"
+
+pub enum AutostartError { NoExecutable, NoHome, Io { path: str }, Registry }
+
+/// The file that registers GearApp, or `None` on Windows (registry) and without a home.
+pub fn entry_path() -> Option<str> needs { std.sys.Env } {
+    match std.os.target() {
+        .MacOs => {
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/Library/LaunchAgents/com.dino.gearapp.plist")
+        }
+        .Linux => {
+            if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some("$dir/autostart/gearapp.desktop") }
+            let home = std.sys.Env.var("HOME")?
+            .Some("$home/.config/autostart/gearapp.desktop")
+        }
+        .Windows | .Wasm => .None
+    }
+}
+
+pub fn is_enabled() -> bool needs { std.sys.Env, std.sys.Fs, gearapp.winreg.RegSys } {
+    if std.os.target() is .Windows { return gearapp.winreg.has_string(RUN_KEY, RUN_VALUE) }
+    let .Some(path) = entry_path() else { return false }
+    std.sys.Fs.exists(path) ?? false
+}
+
+pub fn apply(enabled: bool, start_minimized: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys } fails { AutostartError } {
+    if !enabled { return disable()? }
+    let exe = std.sys.Process.self_path() ?? fail AutostartError.NoExecutable
+    if std.os.target() is .Windows {
+        let cmd = if start_minimized { "\"$exe\" --background" } else { "\"$exe\"" }
+        if !gearapp.winreg.set_string(RUN_KEY, RUN_VALUE, cmd) { fail .Registry }
+        return
+    }
+    let .Some(path) = entry_path() else { fail .NoHome }
+    let text = if std.os.target() is .MacOs { launch_agent(exe, start_minimized) } else { desktop_entry(exe, start_minimized) }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.write_text(path, text)?
+    } catch { std.sys.IoError { path: p, .. } => fail AutostartError.Io { path: p } }
+}
+
+fn disable() needs { std.sys.Env, std.sys.Fs, gearapp.winreg.RegSys } fails { AutostartError } {
+    if std.os.target() is .Windows { let _ = gearapp.winreg.delete(RUN_KEY, RUN_VALUE); return }
+    let .Some(path) = entry_path() else { return }
+    if !(std.sys.Fs.exists(path) ?? false) { return }
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { path: p, .. } => fail AutostartError.Io { path: p } }
+}
+
+fn xml_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+pub fn launch_agent(exe: str, start_minimized: bool) -> str {
+    let background = if start_minimized { "\n        <string>--background</string>" } else { "" }
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>com.dino.gearapp</string>
+        <key>ProgramArguments</key>
+        <array>
+            <string>${xml_escape(exe)}</string>$background
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>KeepAlive</key>
+        <false/>
+        <key>ProcessType</key>
+        <string>Interactive</string>
+    </dict>
+    </plist>
+
+    """
+}
+
+/// Quoting per the Desktop Entry spec: inside double quotes escape `"`, `` ` ``, `$`, `\`; `%` doubles.
+pub fn desktop_entry(exe: str, start_minimized: bool) -> str {
+    let quoted = exe.replace("\\", "\\\\\\\\").replace("\"", "\\\\\"").replace("`", "\\\\`").replace("$$", "\\\\$$").replace("%", "%%")
+    let background = if start_minimized { " --background" } else { "" }
+    """
+    [Desktop Entry]
+    Type=Application
+    Name=GearApp
+    Exec="$quoted"$background
+    Icon=gearapp
+    Terminal=false
+    X-GNOME-Autostart-enabled=true
+
+    """
+}

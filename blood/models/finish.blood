@@ -1,0 +1,109 @@
+// Studio materials and lighting, port of `Finish` in src/mouse_visuals/render_3d.rs.
+namespace gearapp
+
+const CORAL: u32 = 0xff9478
+
+@derive(Copy)
+struct Finish { diffuse: M3 = M3 {}, reflection: M3 = M3 {}, a2: f32 = 0.0 }
+
+// Approximately linear light (gamma 2).
+fn linear_rgb(rgb: u32) -> M3 {
+    let r = ((rgb >> 16) & 255).to_f32() / 255.0
+    let g = ((rgb >> 8) & 255).to_f32() / 255.0
+    let b = (rgb & 255).to_f32() / 255.0
+    M3 { x: r * r, y: g * g, z: b * b }
+}
+
+fn finish(rgb: u32, roughness: f32, specular: f32, metal: f32) -> Finish {
+    let d = linear_rgb(rgb)
+    let reflection = M3 { x: specular + d.x * metal, y: specular + d.y * metal, z: specular + d.z * metal }
+    Finish { diffuse: d, reflection, a2: sq(sq(roughness)) }
+}
+
+fn shell_finish(rgb: u32) -> Finish {
+    match rgb {
+        0x141414 => finish(rgb, 0.48, 0.024, 0.0)
+        0xe8e8e8 | 0xe5e7e9 => finish(rgb, 0.65, 0.095, 0.0)
+        0xb21e1e | 0x702f89 | 0xa32222 | 0x7142a3 => finish(rgb, 0.52, 0.047, 1.42)
+        0xbfc1c1 => finish(rgb, 0.56, 0.10, 0.81)
+        _ => finish(rgb, 0.64, 0.043, 0.0)
+    }
+}
+
+// Thumb buttons match the shell unless the product has separate trim.
+fn thumb_finish(shape: Shape, rgb: u32) -> Finish {
+    let dark = match shape {
+        .A9 => rgb == 0xe8e8e8 || rgb == 0xff872d
+        .F1 => rgb == 0xe8e8e8 || rgb == 0xb8c2d5 || rgb == 0x38a6f6
+        .R1 => rgb == 0xe8e8e8 || rgb == 0xee6a28 || rgb == 0xc1b5e0 || rgb == 0xecd2c9 || rgb == 0xe6e63b
+        .X1 => rgb == 0xe8e8e8 || rgb == 0xbfc1c1 || rgb == 0xff6b26 || rgb == 0xa32222 || rgb == 0x7142a3
+        _ => false
+    }
+    if dark { return finish(0x202020, 0.52, 0.043, 0.0) }
+    if shape == .A9 && (rgb == 0x2a2620 || rgb == 0xebe6da) { return finish(0xc5ac69, 0.49, 0.10, 0.64) }
+    if shape == .A9 && rgb == 0xb2c8b5 { return finish(0x89bb65, 0.6, 0.04, 0.0) }
+    if shape == .X1 && rgb == 0xb21e1e { return finish(0x371414, 0.52, 0.04, 0.12) }
+    if shape == .X1 && rgb == 0x702f89 { return finish(0x241c32, 0.52, 0.04, 0.12) }
+    shell_finish(rgb)
+}
+
+// One finish per part. `hover` is a part or PART_NONE, `pressed` a bit mask of parts 0..4.
+fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
+    let shell = shell_finish(rgb)
+    let out: [Finish; 11] = [shell; 11]
+    if shape == .G502X || shape == .G502Hero {
+        let white = rgb == 0xe8e8e8 || rgb == 0xe5e7e9
+        let trim = if white { finish(0xc8cdd4, 0.54, 0.06, 0.0) } else { finish(0x23262a, 0.48, 0.036, 0.0) }
+        for part in PART_BACK..=PART_PROFILE { out[part.to_u64()] = trim }
+        out[PART_WHEEL.to_u64()] = if shape == .G502Hero { finish(0x2a2d32, 0.36, 0.09, 0.45) }
+            else if white { finish(0x26292e, 0.46, 0.06, 0.15) }
+            else { finish(0x1b1e22, 0.44, 0.055, 0.18) }
+        out[PART_BASE.to_u64()] = finish(0x101214, 0.7, 0.012, 0.0)
+    } else {
+        let thumb = thumb_finish(shape, rgb)
+        out[PART_BACK.to_u64()] = thumb
+        out[PART_FORWARD.to_u64()] = thumb
+        out[PART_WHEEL.to_u64()] = finish(0x141414, 0.55, 0.032, 0.0)
+        out[PART_BASE.to_u64()] = finish(0x151515, 0.66, 0.016, 0.0)
+    }
+    if hover < PART_SHELL {
+        let h = hover.to_u64()
+        let coral = linear_rgb(CORAL)
+        let d = out[h].diffuse
+        out[h].diffuse = M3 { x: 0.45 * d.x + 0.55 * coral.x, y: 0.45 * d.y + 0.55 * coral.y, z: 0.45 * d.z + 0.55 * coral.z }
+    }
+    for i in 0..5u64 {
+        if (pressed >> i.to_u32()) & 1 != 0 { out[i] = finish(0xfc7c5e, 0.56, 0.14, 0.0) }
+    }
+    out
+}
+
+fn dot3(a: M3, b: M3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+// Peak-normalized GGX lobe; returns the diffuse and the specular share of one light.
+fn light(n: M3, v: M3, l: M3, nv: f32, a2: f32) -> (f32, f32) {
+    let nl = std.f32.max(dot3(n, l), 0.0)
+    let nh2 = std.f32.min(sq(nl + nv) / (2.0 + 2.0 * dot3(l, v)), 1.0)
+    let d = a2 / (1.0 + (a2 - 1.0) * nh2)
+    (nl, nl * d * d)
+}
+
+// A soft shoulder keeps the brightest white and metallic panels sculpted.
+fn tone_map(c: f32) -> f32 { if c > 0.79 { 1.0 - 0.0441 / (c - 0.58) } else { c } }
+
+fn shade(f: Finish, n: M3, v: M3, ao: f32) -> M3 {
+    let nv = std.f32.clamp(dot3(n, v), 0.0, 1.0)
+    let (key, ks) = light(n, v, M3 { x: -0.56, y: 0.76, z: 0.33 }, nv, f.a2)
+    let (fill, fs) = light(n, v, M3 { x: 0.86, y: 0.32, z: 0.395 }, nv, f.a2)
+    let diffuse = 0.33 + 0.12 * n.y + 0.54 * key + 0.25 * fill
+    let rx = 2.0 * nv * n.x - v.x
+    let ry = 2.0 * nv * n.y - v.y
+    let strip = std.f32.max(1.0 - 7.5 * sq(std.f32.abs(rx) - 0.88), 0.0)
+    let spec = ks + 0.94 * fs + 0.32 * strip * strip * strip * (0.6 + 0.4 * ry)
+    let rim = sq(sq(1.0 - nv)) * (1.0 - nv) * (0.045 + 0.19 * (0.5 + 0.5 * n.y))
+    M3 {
+        x: tone_map((f.diffuse.x * diffuse + f.reflection.x * spec + rim) * ao)
+        y: tone_map((f.diffuse.y * diffuse + f.reflection.y * spec + rim) * ao)
+        z: tone_map((f.diffuse.z * diffuse + f.reflection.z * spec + rim) * ao)
+    }
+}

@@ -1,0 +1,293 @@
+namespace gearapp
+
+// What the mouse drivers need from an open HID handle; tests swap in simulated mice.
+service MousePort {
+    fn write(h: u64, b: [u8]) -> i32
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32
+}
+
+layer MousePort.Hid: MousePort needs { Usb } {
+    fn write(h: u64, b: [u8]) -> i32 { Usb.write(h, b) }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 { Usb.read(h, mut b, ms) }
+}
+
+fn mbyte(n: u64) -> u8 { (n % 256).to_u8() }
+fn mval(b: [u8], i: u64) -> u64 { b[i].to_u64() }
+fn mle(b: [u8], i: u64) -> u64 { mval(b, i) + mval(b, i + 1) * 256 }
+fn mbe(b: [u8], i: u64) -> u64 { mval(b, i) * 256 + mval(b, i + 1) }
+fn mflag(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+// Uppercase hexadecimal, at least `width` digits.
+fn hex_text(value: u64, width: u64) -> str {
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    let out: Vec<u8> = []
+    let rest = value
+    while rest > 0 || out.len() < width {
+        out.push(digits[rest % 16])
+        rest = rest / 16
+    }
+    out.reverse()
+    std.text.from_utf8(out) ?? ""
+}
+
+// Factory settings, kept for anything the mouse does not report.
+fn mouse_defaults(mut d: Device) {
+    d.kind = "mouse"
+    let logitech = num(d, "vendor_id") == 0x046d
+    d.n.insert("is_logitech", mflag(logitech))
+    d.n.insert("supports_polling_rate_bind", mflag(txt(d, "usb_kind") == "COMPX"))
+    d.n.insert("polling_rate_hz", 1000)
+    d.n.insert("dpi_count", 4)
+    d.n.insert("active_dpi_index", 1)
+    for k in 0..4u64 {
+        d.n.insert("dpi_$k", [400u64, 800, 1600, 3200][k])
+        d.n.insert("color_$k", [0xff4848u64, 0x52a8ff, 0x8bf22e, 0xffc840][k])
+    }
+    d.n.insert("profile_index", 0)
+    d.n.insert("profile_count", 4)
+    d.n.insert("lod_level", 1)
+    d.n.insert("debounce_ms", 4)
+    d.n.insert("motion_sync", 1)
+    d.n.insert("ripple_control", 0)
+    d.n.insert("angle_snapping", 0)
+    d.n.insert("sleep_enabled", 1)
+    d.n.insert("sleep_secs", 180)
+    d.n.insert("sensor_mode", 0)
+    d.n.insert("long_range_mode", 0)
+    d.n.insert("dpi_led_enabled", 1)
+    d.n.insert("dpi_led_mode", 1)
+    d.n.insert("dpi_led_brightness", 1)
+    d.n.insert("dpi_led_speed", 1)
+    d.n.insert("charging", 0)
+    for k in 0..(if logitech { 11u64 } else { 6u64 }) {
+        d.t.insert("binding_$k", mouse_bind_text(mouse_default_bind(k, logitech)))
+    }
+}
+
+fn mouse_set_model(mut d: Device, spec: UsbModel) {
+    let sensor = spec.sensor.clone()
+    d.name = spec.name.clone()
+    d.t.insert("sensor_kind", sensor.clone())
+    d.t.insert("sensor", sensor_label(sensor))
+    d.n.insert("min_dpi", sensor_min_dpi(sensor))
+    d.n.insert("max_dpi", sensor_max_dpi(sensor))
+    d.n.insert("supports_max_fps", mflag(sensor_supports_max_fps(sensor)))
+    d.n.insert("has_dpi_led", mflag(spec.led))
+    d.n.insert("has_long_range", mflag(spec.far))
+    if !spec.led { d.n.insert("dpi_led_enabled", 0) }
+    if !spec.far { d.n.insert("long_range_mode", 0) }
+    let steps = sensor_lod_steps(sensor)
+    d.n.insert("lod_count", steps.len())
+    for i in 0..steps.len() {
+        d.n.insert("lod_$i", steps[i] / 100)
+        d.n.insert("lod_mm_$i", steps[i] % 100)
+    }
+}
+
+// Device type byte shared by COMPX and BitMouse; Logitech uses 0 (wireless 1K) and 2 (wired 1K).
+fn mouse_set_link(mut d: Device, code: u64) {
+    let wired = code is 2 | 3 | 6 | 7
+    let max_rate: u64 = match code { 3 => 8000, 5 => 8000, 8 => 8000, 1 => 4000, 7 => 4000, 4 => 2000, 6 => 2000, _ => 1000 }
+    d.connection = if wired { "USB-C Wired" } else if code == 8 { "NearLink" } else { "2.4G ${max_rate / 1000}K" }
+    d.rates = [hz for hz in [125u64, 250, 500, 1000, 2000, 4000, 8000] if hz <= max_rate]
+    d.n.insert("is_wired", mflag(wired))
+    d.n.insert("supports_mouse_sleep", mflag(!wired || !flag(d, "is_logitech")))
+}
+
+fn mouse_set_sleeping(mut d: Device) {
+    d.online = false
+    d.connection = "Sleeping"
+}
+
+fn mouse_describe(mut d: Device) {
+    let protocol = match txt(d, "usb_kind") {
+        "COMPX" => "ATK COMPX HID"
+        "BitMouse" => "ATK BitMouse HID"
+        _ => "Logitech HID++ 2.0"
+    }
+    let firmware = txt(d, "firmware")
+    d.info = "${txt(d, "sensor")} · $protocol"
+    if !firmware.is_empty() { d.info.push(" · FW $firmware") }
+    d.t.insert("protocol", protocol)
+    d.status = if d.n.contains("battery") { "${num(d, "battery")}%" } else if d.online { "Online" } else { "Sleeping" }
+    if flag(d, "charging") { d.status.push(" · Đang sạc") }
+    mouse_update_endurance(mut d)
+}
+
+fn mouse_usb_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let ok = match txt(d, "usb_kind") {
+        "COMPX" => compx_probe(h, mut d)
+        "BitMouse" => bit_probe(h, mut d)
+        "HID++" => logi_probe(h, mut d)
+        _ => false
+    }
+    if ok { mouse_describe(mut d) }
+    ok
+}
+
+// Quick refresh of battery, link and what the buttons on the mouse can change.
+fn mouse_usb_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let ok = match txt(d, "usb_kind") {
+        "COMPX" => compx_poll(h, mut d)
+        "BitMouse" => bit_poll(h, mut d)
+        "HID++" => logi_poll(h, mut d)
+        _ => false
+    }
+    if ok { mouse_describe(mut d) }
+    ok
+}
+
+@derive(std.Json)
+struct MouseArgs {
+    hz: u64 = 0
+    stage_index: u64 = 255
+    dpi: u64 = 0
+    profile: u64 = 255
+    enabled: bool = false
+    mode: u64 = 255
+    brightness: u64 = 255
+    speed: u64 = 255
+    ms: u64 = 255
+    secs: u64 = 0
+    level: u64 = 255
+    color: Vec<u8> = []
+    slot: u64 = 255
+    bind: MouseBind = MouseBind {}
+}
+
+fn mouse_supports(d: Device, op: str) -> bool {
+    if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
+    if flag(d, "is_logitech") {
+        return op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetProfile" | "SetAngleSnapping" | "SetButtonBinding"
+    }
+    if op == "SetLongRange" { return flag(d, "has_long_range") }
+    if op == "SetDpiLed" { return flag(d, "has_dpi_led") }
+    true
+}
+
+// Decoded and range-checked arguments, or nothing when this mouse cannot take the command.
+fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
+    if !mouse_supports(d, op) { return .None }
+    if op == "SetButtonBinding" {
+        let request = parse_bind_request(args)
+        let slot = request.slot
+        let logitech = flag(d, "is_logitech")
+        let kind = txt(d, "usb_kind")
+        let known = if logitech { !logi_key_entry(request.bind).is_empty() }
+            else if kind == "BitMouse" { !bit_key_entry(request.bind).is_empty() }
+            else { !compx_key_entry(request.bind).is_empty() }
+        if !known || slot >= (if logitech { 11 } else { 6 }) { return .None }
+        return .Some(MouseArgs { slot, bind: request.bind })
+    }
+    let a = try { std.json.decode<MouseArgs>(args)? } catch { std.json.Bad { .. } => return .None }
+    let stage = a.stage_index < num(d, "dpi_count")
+    let valid = match op {
+        "SetStageDpi" => stage && a.dpi >= num(d, "min_dpi") && a.dpi <= num(d, "max_dpi")
+        "SetActiveDpiStage" => stage
+        "SetStageColor" => stage && a.color.len() == 3
+        "SetProfile" => a.profile < num(d, "profile_count")
+        "SetPollingRate" => d.rates.contains(a.hz)
+        "SetLod" => a.level >= 1 && a.level <= num(d, "lod_count")
+        "SetSensorMode" => a.mode < 2 || (a.mode == 2 && flag(d, "supports_max_fps"))
+        "SetDebounceMs" => a.ms <= 30
+        "SetDpiLed" => a.mode >= 1 && a.mode <= 2 && a.brightness < 3 && a.speed < 3
+        "SetSleep" => !a.enabled || (a.secs >= 10 && a.secs <= 3600)
+        "SetMotionSync" => true
+        "SetRippleControl" => true
+        "SetAngleSnapping" => true
+        "SetLongRange" => true
+        _ => false
+    }
+    if !valid { return .None }
+    if op == "SetStageDpi" { a.dpi = sensor_snap_dpi(txt(d, "sensor_kind"), a.dpi) }
+    .Some(move a)
+}
+
+// Mirrors an accepted command into the snapshot.
+fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
+    let on = mflag(a.enabled)
+    match op {
+        "SetActiveDpiStage" => d.n.insert("active_dpi_index", a.stage_index)
+        "SetStageDpi" => d.n.insert("dpi_${a.stage_index}", a.dpi)
+        "SetStageColor" => d.n.insert("color_${a.stage_index}", mval(a.color, 0) * 65536 + mbe(a.color, 1))
+        "SetPollingRate" => d.n.insert("polling_rate_hz", a.hz)
+        "SetProfile" => d.n.insert("profile_index", a.profile)
+        "SetLod" => d.n.insert("lod_level", a.level)
+        "SetDebounceMs" => d.n.insert("debounce_ms", if txt(d, "usb_kind") == "COMPX" { std.num.min(a.ms, 20) } else { a.ms })
+        "SetMotionSync" => d.n.insert("motion_sync", on)
+        "SetRippleControl" => d.n.insert("ripple_control", on)
+        "SetAngleSnapping" => d.n.insert("angle_snapping", on)
+        "SetSensorMode" => d.n.insert("sensor_mode", a.mode)
+        "SetLongRange" => d.n.insert("long_range_mode", on)
+        "SetSleep" => {
+            d.n.insert("sleep_enabled", on)
+            if a.secs > 0 { d.n.insert("sleep_secs", a.secs) }
+        }
+        "SetDpiLed" => {
+            d.n.insert("dpi_led_enabled", on)
+            d.n.insert("dpi_led_mode", a.mode)
+            d.n.insert("dpi_led_brightness", a.brightness)
+            d.n.insert("dpi_led_speed", a.speed)
+        }
+        "SetButtonBinding" => d.t.insert("binding_${a.slot}", mouse_bind_text(a.bind))
+        _ => {}
+    }
+    mouse_update_endurance(mut d)
+}
+
+// Runs a command on the snapshot alone, for the demo devices.
+fn mouse_demo_send(mut d: Device, op: str, args: str) -> bool {
+    if op is "SyncDeviceOnOpen" | "RefreshDevice" | "PollStatus" { return true }
+    let .Some(request) = mouse_request(d, op, args) else { return false }
+    mouse_apply(mut d, op, request)
+    true
+}
+
+fn mouse_usb_send(h: u64, mut d: Device, op: str, args: str) -> bool needs { MousePort } {
+    if op == "PollStatus" { return mouse_usb_poll(h, mut d) }
+    if op is "SyncDeviceOnOpen" | "RefreshDevice" { return mouse_usb_probe(h, mut d) }
+    if !d.online { return false }
+    let .Some(request) = mouse_request(d, op, args) else { return false }
+    let ok = match txt(d, "usb_kind") {
+        "COMPX" => compx_send(h, d, op, request)
+        "BitMouse" => bit_send(h, d, op, request)
+        "HID++" => logi_send(h, d, op, request)
+        _ => false
+    }
+    if !ok { return false }
+    mouse_apply(mut d, op, request)
+    // Another onboard profile brings its own stages, rate and buttons.
+    if op == "SetProfile" { let _synced = mouse_usb_probe(h, mut d) }
+    true
+}
+
+// The same mouse on its cable and its dongle: awake cable, awake dongle, then sleeping links.
+fn mouse_link_rank(online: bool, wired: bool) -> u64 { mflag(online) * 2 + mflag(wired) }
+
+fn mouse_merge_key(d: Device) -> str {
+    if d.kind != "mouse" { return "" }
+    let id = num(d, "mouse_id")
+    if id > 0 { "id:$id" } else { "name:${d.name}" }
+}
+
+fn mouse_merge_links(move devices: Vec<Device>) -> Vec<Device> {
+    let keep: Vec<bool> = []
+    for i in 0..devices.len() {
+        let key = mouse_merge_key(devices[i])
+        let rank = mouse_link_rank(devices[i].online, flag(devices[i], "is_wired"))
+        let best = true
+        for j in 0..devices.len() {
+            if key.is_empty() || i == j || mouse_merge_key(devices[j]) != key { continue }
+            let other = mouse_link_rank(devices[j].online, flag(devices[j], "is_wired"))
+            if other > rank || (other == rank && j < i) { best = false }
+        }
+        keep.push(best)
+    }
+    let result: Vec<Device> = []
+    let i = 0u64
+    for d in move devices {
+        if keep[i] { result.push(move d) }
+        i += 1
+    }
+    move result
+}

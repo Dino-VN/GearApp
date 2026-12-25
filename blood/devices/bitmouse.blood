@@ -1,0 +1,387 @@
+namespace gearapp
+
+// BitMouse frames are 64 bytes: report 0x08, checksum, 0x72, parameter length, sequence,
+// target (0 = this USB device, 1 = the mouse behind the dongle), command, length, payload.
+
+fn bit_packet(target: u8, cmd: u8, params: u8, len: u8, data: [u8]) -> Vec<u8> {
+    let q = Vec.filled<u8>(64, 0)
+    q[0] = 8
+    q[2] = 0x72
+    q[3] = params
+    q[5] = target
+    q[6] = cmd
+    q[7] = len
+    for i in 0..data.len() { q[8 + i] = data[i] }
+    let sum = 0u64
+    for i in 2..64u64 { sum += mval(q, i) }
+    q[1] = mbyte(sum)
+    move q
+}
+
+// Returns the reply from its 0x72 marker on: marker, status, sequence, target, command, length, payload.
+// Status 2 only acknowledges the request; some platforms strip the report ID.
+fn bit_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> needs { MousePort } {
+    let reply = Vec.filled<u8>(65, 0)
+    for _attempt in 0..attempts {
+        if MousePort.write(h, packet) != 64 { continue }
+        let left = timeout
+        for _read in 0..32u64 {
+            let wait = std.num.min(left, 120)
+            let count = MousePort.read(h, mut reply, wait.to_i32())
+            if count < 0 { break }
+            if count == 0 {
+                left -= wait
+                if left == 0 { break }
+                continue
+            }
+            let start = if reply[0] == 8 { 1u64 } else { 0u64 }
+            if count < 7 || reply[start] != 0x72 || reply[start + 1] == 2 { continue }
+            if reply[start + 4] != packet[6] { continue }
+            let frame = reply.slice(start, count.to_u64())
+            while frame.len() < 63 { frame.push(0) }
+            return move frame
+        }
+    }
+    []
+}
+
+// Payload bytes, or nothing when the mouse is silent or answers 0xFF (rejected).
+fn bit_accept(frame: Vec<u8>) -> Vec<u8> {
+    if frame.is_empty() || frame[1] == 0xff { return [] }
+    frame.slice(6, frame.len())
+}
+
+fn bit_call(h: u64, target: u8, cmd: u8, params: u8, len: u8, data: [u8]) -> Vec<u8> needs { MousePort } {
+    bit_accept(bit_frame(h, bit_packet(target, cmd, params, len, data), 450, 3))
+}
+
+fn bit_query(h: u64, target: u8, cmd: u8, params: u8, len: u8, data: [u8]) -> Vec<u8> needs { MousePort } {
+    bit_accept(bit_frame(h, bit_packet(target, cmd, params, len, data), 240, 3))
+}
+
+fn bit_set(h: u64, target: u8, cmd: u8, value: u64) -> bool needs { MousePort } {
+    !bit_call(h, target, cmd, 3, 1, [mbyte(value)]).is_empty()
+}
+
+fn bit_read(h: u64, target: u8, address: u64, len: u8) -> Vec<u8> needs { MousePort } {
+    let reply = bit_call(h, target, 23, 10, 13, [mbyte(address), mbyte(address / 256), len])
+    if reply.len() < 3 + len.to_u64() || reply[2] < len { return [] }
+    reply.slice(3, 3 + len.to_u64())
+}
+
+fn bit_answers(h: u64) -> bool needs { MousePort } {
+    for packet in [bit_packet(0, 26, 2, 1, []), bit_packet(0, 129, 3, 1, []), bit_packet(0, 136, 5, 3, []), bit_packet(0, 9, 20, 18, [])] {
+        if !bit_frame(h, packet, 200, 1).is_empty() { return true }
+    }
+    false
+}
+
+// CID * 256 + MID; the dongle remembers the pair of a sleeping mouse.
+fn bit_id(h: u64, target: u8, from_dongle: bool) -> u64 needs { MousePort } {
+    let b = if from_dongle { bit_query(h, 0, 137, 8, 6, [0]) } else { bit_query(h, target, 74, 8, 6, [0]) }
+    if b.is_empty() { return 0 }
+    let wide = b[3] != 0 || b[4] != 0 || b[5] != 0
+    mval(b, 1) * 256 + (if wide { 255 } else { mval(b, 2) })
+}
+
+fn bit_version(h: u64, target: u8, cmd: u8) -> str needs { MousePort } {
+    let r = bit_query(h, target, cmd, 5, 3, [])
+    if r.is_empty() || (r[0] == 0 && r[1] == 0 && r[2] == 0) { return "" }
+    "${r[0]}.${r[1]}.${r[2]}"
+}
+
+// Receivers used by NK mice, for firmware that does not report its device type.
+fn bit_receiver(pid: u64) -> bool {
+    let known: Vec<u64> = [
+        0x11dc, 0x1216, 0x133f, 0x1295, 0x1296, 0x12ba, 0x12bc, 0x1302, 0x1332, 0x133e, 0x1346, 0x1347, 0x1348, 0x134b, 0x1375,
+    ]
+    known.contains(pid)
+}
+
+fn bit_online(h: u64) -> bool needs { MousePort } {
+    let paired = bit_query(h, 0, 129, 3, 1, [])
+    if paired.is_empty() { return true }
+    if paired[0] == 0 { return false }
+    let awake = bit_query(h, 1, 35, 3, 1, [])
+    !awake.is_empty() && awake[0] == 0
+}
+
+fn bit_identify(mut d: Device, id: u64) {
+    if id == 0 { return }
+    let spec = bitmouse_model(id / 256, id % 256)
+    if spec.name.is_empty() { spec = UsbModel { name: d.name.clone(), sensor: txt(d, "sensor_kind") } }
+    d.n.insert("mouse_id", id)
+    mouse_set_model(mut d, spec)
+}
+
+fn bit_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    mouse_defaults(mut d)
+    let pid = num(d, "product_id")
+    let spec = bitmouse_pid(pid)
+    if spec.name.is_empty() { spec = UsbModel { name: txt(d, "product_name"), sensor: "Paw3395Ultra" } }
+    mouse_set_model(mut d, spec)
+    let kind = bit_query(h, 0, 26, 2, 1, [])
+    mouse_set_link(mut d, if kind.is_empty() { 5 } else { mval(kind, 0) })
+    let receiver = if kind.is_empty() { bit_receiver(pid) } else { !flag(d, "is_wired") }
+    let target: u8 = if receiver { 1 } else { 0 }
+    d.n.insert("target", target.to_u64())
+    if receiver { d.t.insert("dongle_firmware", bit_version(h, 0, 136)) }
+    if receiver && !bit_online(h) {
+        bit_identify(mut d, bit_id(h, target, true))
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    d.online = true
+    d.t.insert("firmware", bit_version(h, target, 28))
+    let id = bit_id(h, target, false)
+    if id == 0 && receiver { id = bit_id(h, target, true) }
+    bit_identify(mut d, id)
+    bit_read_battery(h, mut d)
+    bit_read_config(h, mut d)
+    bit_read_stages(h, mut d)
+    bit_read_sensor_mode(h, mut d)
+    if flag(d, "has_dpi_led") { bit_read_led(h, mut d) }
+    if flag(d, "has_long_range") {
+        let far = bit_read(h, target, 75, 1)
+        if !far.is_empty() { d.n.insert("long_range_mode", mflag(far[0] != 0)) }
+    }
+    bit_read_buttons(h, mut d)
+    true
+}
+
+fn bit_target(d: Device) -> u8 { mbyte(num(d, "target")) }
+
+fn bit_read_battery(h: u64, mut d: Device) needs { MousePort } {
+    let level = bit_query(h, bit_target(d), 7, 2, 1, [])
+    if level.is_empty() { return }
+    d.n.insert("battery", std.num.min(mval(level, 0), 100))
+    let charge = bit_query(h, bit_target(d), 15, 2, 1, [])
+    if !charge.is_empty() { d.n.insert("charging", mflag(charge[0] == 1)) }
+}
+
+fn bit_rate_hz(code: u64) -> u64 {
+    match code { 1 => 500, 2 => 250, 3 => 125, 4 => 8000, 5 => 4000, 6 => 2000, _ => 1000 }
+}
+
+fn bit_rate_code(hz: u64) -> u64 {
+    match hz { 125 => 3, 250 => 2, 500 => 1, 2000 => 6, 4000 => 5, 8000 => 4, _ => 0 }
+}
+
+fn bit_read_config(h: u64, mut d: Device) needs { MousePort } {
+    let r = bit_call(h, bit_target(d), 9, 20, 18, [])
+    if r.is_empty() { return }
+    let steps = std.num.max(num(d, "lod_count"), 2)
+    d.n.insert("profile_index", std.num.min(mval(r, 0), 3))
+    d.n.insert("polling_rate_hz", bit_rate_hz(mval(r, 2)))
+    d.n.insert("lod_level", std.num.min(mval(r, 5) + 1, steps))
+    d.n.insert("motion_sync", mflag(r[6] != 0))
+    d.n.insert("angle_snapping", mflag(r[7] != 0))
+    d.n.insert("ripple_control", mflag(r[8] != 0))
+    let sleep = mle(r, 9)
+    d.n.insert("sleep_enabled", mflag(sleep > 0))
+    if sleep > 0 { d.n.insert("sleep_secs", sleep) }
+    d.n.insert("debounce_ms", std.num.min(mval(r, 11), 30))
+}
+
+fn bit_read_span(h: u64, target: u8, address: u64, chunks: u64) -> Vec<u8> needs { MousePort } {
+    let raw: Vec<u8> = []
+    for k in 0..chunks {
+        let part = bit_read(h, target, address + k * 10, 10)
+        if part.is_empty() { return [] }
+        for b in part { raw.push(b) }
+    }
+    move raw
+}
+
+fn bit_read_stages(h: u64, mut d: Device) needs { MousePort } {
+    bit_apply_stages(mut d, bit_read_span(h, bit_target(d), 1, 7))
+}
+
+// Active index, stage count, then 8 bytes per stage: X and Y (little endian), B, G, R, spare.
+fn bit_apply_stages(mut d: Device, raw: [u8]) {
+    if raw.len() < 66 { return }
+    let count = std.num.clamp(mval(raw, 1), 1, 8)
+    d.n.insert("dpi_count", count)
+    d.n.insert("active_dpi_index", std.num.min(mval(raw, 0), count - 1))
+    for k in 0..count {
+        let i = 2 + k * 8
+        let x = mle(raw, i)
+        d.n.insert("dpi_$k", if x >= 50 { x } else { 800 })
+        d.n.insert("color_$k", mle(raw, i + 4) + mval(raw, i + 6) * 65536)
+    }
+}
+
+// Feature bit 3 marks firmware with a separate 13K performance command.
+fn bit_has_13k(h: u64, target: u8) -> bool needs { MousePort } {
+    let frame = bit_frame(h, bit_packet(target, 177, 3, 1, []), 240, 3)
+    !frame.is_empty() && frame[1] == 0 && frame[5] >= 1 && (frame[6] & 8) != 0
+}
+
+fn bit_read_sensor_mode(h: u64, mut d: Device) needs { MousePort } {
+    let target = bit_target(d)
+    let fast = bit_has_13k(h, target)
+    d.n.insert("supports_13k", mflag(fast))
+    if fast {
+        let r = bit_query(h, target, 37, 5, 3, [0])
+        if !r.is_empty() {
+            d.n.insert("sensor_mode", std.num.min(mval(r, 1), 2))
+            return
+        }
+    }
+    let raw = bit_read(h, target, 74, 1)
+    if !raw.is_empty() { d.n.insert("sensor_mode", match raw[0] { 5 => 2, 2 => 1, 4 => 1, _ => 0 }) }
+}
+
+fn bit_read_led(h: u64, mut d: Device) needs { MousePort } {
+    let led = bit_read(h, bit_target(d), 76, 3)
+    d.n.insert("dpi_led_enabled", mflag(!led.is_empty() && (led[0] == 1 || led[0] == 2)))
+    if led.is_empty() { return }
+    if led[0] == 1 { d.n.insert("dpi_led_mode", 2) }
+    if led[0] == 2 { d.n.insert("dpi_led_mode", 1) }
+    d.n.insert("dpi_led_brightness", match led[1] { 170 => 1, 255 => 2, _ => 0 })
+    d.n.insert("dpi_led_speed", match led[2] { 15 => 1, 20 => 2, _ => 0 })
+}
+
+fn bit_led_data(enabled: bool, mode: u64, brightness: u64, speed: u64) -> Vec<u8> {
+    let effect: u8 = if !enabled { 0 } else if mode == 2 { 1 } else { 2 }
+    [effect, mbyte(85 * (1 + brightness)), mbyte(10 + 5 * speed)]
+}
+
+fn bit_read_buttons(h: u64, mut d: Device) needs { MousePort } {
+    let raw = bit_read_span(h, bit_target(d), 82, 3)
+    if raw.len() < 30 { return }
+    for k in 0..6u64 {
+        let bind = bit_decode_key(raw[k * 5..k * 5 + 5])
+        if bind.name.is_empty() { bind = mouse_default_bind(k, false) }
+        d.t.insert("binding_$k", mouse_bind_text(bind))
+    }
+}
+
+fn bit_decode_key(b: [u8]) -> MouseBind {
+    let name = match b[0] {
+        1 => match b[2] {
+            0 => "LeftClick"
+            1 => "RightClick"
+            2 => "MiddleClick"
+            3 => "SideBack"
+            4 => "SideForward"
+            5 => "DpiCycle"
+            _ => ""
+        }
+        2 => media_name(mle(b, 3))
+        3 => return MouseBind { name: "KeyCombo", mods: mval(b, 1), key: mval(b, 3) }
+        5 => "DoubleClick"
+        10 => "DpiCycle"
+        11 => "DpiUp"
+        12 => "DpiDown"
+        13 => "ScrollUp"
+        14 => "ScrollDown"
+        255 => "Disabled"
+        _ => if b[0] >= 17 && b[0] <= 21 { "ProfileCycle" } else { "" }
+    }
+    MouseBind { name }
+}
+
+// Four-byte action, or nothing when BitMouse has no such action.
+fn bit_key_entry(bind: MouseBind) -> Vec<u8> {
+    match bind.name {
+        "Disabled" => [255, 0, 0, 0]
+        "LeftClick" => [1, 0, 0, 0]
+        "RightClick" => [1, 0, 1, 0]
+        "MiddleClick" => [1, 0, 2, 0]
+        "SideBack" => [1, 0, 3, 0]
+        "SideForward" => [1, 0, 4, 0]
+        "DoubleClick" => [5, 2, 30, 0]
+        "ScrollUp" => [13, 0, 0, 0]
+        "ScrollDown" => [14, 0, 0, 0]
+        "DpiCycle" => [10, 0, 0, 0]
+        "DpiUp" => [11, 0, 0, 0]
+        "DpiDown" => [12, 0, 0, 0]
+        "ProfileCycle" => [21, 0, 0, 0]
+        "KeyCombo" => [3, mbyte(bind.mods), mbyte(bind.key), 0]
+        _ => {
+            let usage = media_usage(bind.name)
+            if usage > 0 { [2, 0, mbyte(usage), 0] } else { [] }
+        }
+    }
+}
+
+fn bit_set_button(h: u64, target: u8, slot: u64, bind: MouseBind) -> bool needs { MousePort } {
+    let entry = bit_key_entry(bind)
+    if slot > 5 || entry.is_empty() { return false }
+    !bit_call(h, target, 5, 8, 5, [mbyte(slot), entry[0], entry[1], entry[2], entry[3]]).is_empty()
+}
+
+fn bit_stage_data(index: u64, x: u64, y: u64, rgb: [u8], activate: bool) -> Vec<u8> {
+    [
+        mbyte(index), mbyte(x), mbyte(x / 256), mbyte(y), mbyte(y / 256),
+        rgb[2], rgb[1], rgb[0], 0, mbyte(mflag(activate)),
+    ]
+}
+
+// A stage is always written whole, so the untouched half comes from a fresh read.
+fn bit_write_stage(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    let target = bit_target(d)
+    let k = a.stage_index
+    let old = bit_read(h, target, 3 + k * 8, 8)
+    if old.is_empty() { return false }
+    let x = mle(old, 0)
+    let y = mle(old, 2)
+    if x < 50 { x = 800 }
+    if y < 50 { y = x }
+    let rgb: Vec<u8> = [old[6], old[5], old[4]]
+    if op == "SetStageDpi" {
+        x = a.dpi
+        y = a.dpi
+    }
+    if op == "SetStageColor" { rgb = a.color.clone() }
+    let live = bit_read(h, target, 1, 1)
+    let active = if live.is_empty() { num(d, "active_dpi_index") } else { mval(live, 0) }
+    let activate = op == "SetActiveDpiStage" || k == active
+    !bit_call(h, target, 2, 12, 10, bit_stage_data(k, x, y, rgb, activate)).is_empty()
+}
+
+fn bit_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    let t = bit_target(d)
+    if bit_id(h, t, false) != num(d, "mouse_id") { return false }
+    let on = mflag(a.enabled)
+    match op {
+        "SetPollingRate" => bit_set(h, t, 1, bit_rate_code(a.hz))
+        "SetActiveDpiStage" => bit_write_stage(h, d, op, a)
+        "SetStageDpi" => bit_write_stage(h, d, op, a)
+        "SetStageColor" => bit_write_stage(h, d, op, a)
+        "SetLod" => !bit_call(h, t, 3, 4, 2, [0, mbyte(a.level - 1)]).is_empty()
+        "SetProfile" => bit_set(h, t, 10, a.profile)
+        "SetAngleSnapping" => bit_set(h, t, 11, on)
+        "SetRippleControl" => bit_set(h, t, 12, on)
+        "SetMotionSync" => bit_set(h, t, 13, on)
+        "SetDebounceMs" => bit_set(h, t, 22, a.ms)
+        "SetLongRange" => bit_set(h, t, 27, on)
+        "SetSleep" => {
+            let secs = a.secs * on
+            !bit_call(h, t, 21, 5, 2, [mbyte(secs), mbyte(secs / 256)]).is_empty()
+        }
+        "SetDpiLed" => !bit_call(h, t, 20, 6, 3, bit_led_data(a.enabled, a.mode, a.brightness, a.speed)).is_empty()
+        "SetSensorMode" => if flag(d, "supports_13k") {
+            !bit_call(h, t, 37, 5, 3, [1, mbyte(a.mode), mbyte(mflag(a.mode == 2))]).is_empty()
+        } else {
+            bit_set(h, t, 31, [0u64, 4, 5][a.mode])
+        }
+        "SetButtonBinding" => bit_set_button(h, t, a.slot, a.bind)
+        _ => false
+    }
+}
+
+fn bit_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    if bit_target(d) == 1 && !bit_online(h) {
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    if !d.online { return bit_probe(h, mut d) }
+    let profile = num(d, "profile_index")
+    bit_read_battery(h, mut d)
+    bit_read_config(h, mut d)
+    bit_read_stages(h, mut d)
+    if num(d, "profile_index") != profile { bit_read_buttons(h, mut d) }
+    true
+}

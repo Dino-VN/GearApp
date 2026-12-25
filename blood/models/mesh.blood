@@ -1,0 +1,99 @@
+// Decoder of decrypted GM3D meshes: quantized positions, octahedral normals, delta-coded indices.
+namespace gearapp
+
+@derive(Copy)
+struct M3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+@derive(Copy)
+struct MeshVertex { pos: M3, normal: M3 }
+
+struct MouseMesh {
+    shape: Shape = Shape.X1
+    vertices: Vec<MeshVertex> = []
+    indices: Vec<u32> = []
+    scale: M3 = M3 {}
+    radius: f32 = 1.0
+}
+
+fn unit3(v: M3) -> M3 {
+    let length = std.num.max(0.000001f32, std.f32.sqrt(v.x*v.x + v.y*v.y + v.z*v.z))
+    M3 { x: v.x/length, y: v.y/length, z: v.z/length }
+}
+
+fn normal_byte(b: u8) -> f32 {
+    let signed = if b < 128 { b.to_f32() } else { b.to_f32() - 256.0 }
+    std.num.max(-1.0f32, signed / 127.0)
+}
+
+fn oct_normal(a: u8, b: u8) -> M3 {
+    let x = normal_byte(a)
+    let y = normal_byte(b)
+    let z = 1.0f32 - std.f32.abs(x) - std.f32.abs(y)
+    if z < 0.0 {
+        let nx = (1.0 - std.f32.abs(y)) * (if x < 0.0 { -1.0f32 } else { 1.0f32 })
+        let ny = (1.0 - std.f32.abs(x)) * (if y < 0.0 { -1.0f32 } else { 1.0f32 })
+        return unit3(M3 { x: nx, y: ny, z })
+    }
+    unit3(M3 { x, y, z })
+}
+
+// Zigzag varint, `None` when it runs past the end or overflows u32.
+fn gm_delta(raw: [u8], mut offset: u64) -> Option<i64> {
+    let value = 0u64
+    for i in 0..5u64 {
+        if offset == raw.len() { return .None }
+        let byte = raw[offset]
+        offset += 1
+        if i == 4 && byte > 15 { return .None }
+        value |= (byte & 127).to_u64() << (i * 7)
+        if byte < 128 {
+            let half = (value / 2).to_i64()
+            return .Some(if value % 2 == 0 { half } else { -half - 1 })
+        }
+    }
+    .None
+}
+
+fn gm_coord(raw: [u8], i: u64, lo: f32, span: f32) -> f32 {
+    lo + (std.bytes.load_i16_le(raw, i).to_f32() + 32767.0) * span / 65534.0
+}
+
+fn gm_mesh(raw: [u8], slug: str) -> MouseMesh {
+    if raw.len() < 32 || raw.len() > 4194304 { return MouseMesh {} }
+    let count = std.bytes.load_u32_le(raw, 0).to_u64()
+    let triangles = std.bytes.load_u32_le(raw, 4).to_u64()
+    let offset = 32 + 9 * count
+    if count == 0 || count > 65535 || triangles == 0 || triangles > 120000 || offset + triangles * 3 > raw.len() {
+        return MouseMesh {}
+    }
+    let lo = [0.0f32, 0.0f32, 0.0f32]
+    let span = lo
+    for i in 0..3u64 {
+        lo[i] = std.f32.from_bits(std.bytes.load_u32_le(raw, 8 + i * 4))
+        let hi = std.f32.from_bits(std.bytes.load_u32_le(raw, 20 + i * 4))
+        if !std.f32.is_finite(lo[i]) || !std.f32.is_finite(hi) || hi < lo[i] || hi > 100000.0 || lo[i] < -100000.0 {
+            return MouseMesh {}
+        }
+        span[i] = std.num.max(hi - lo[i], 0.00001)
+    }
+    let vertices = Vec.with_capacity<MeshVertex>(count)
+    let max2 = 1.0f32
+    for i in 0..count {
+        let at = 32 + i * 9
+        let x = gm_coord(raw, at, lo[0], span[0])
+        let y = gm_coord(raw, at + 2, lo[1], span[1])
+        let z = gm_coord(raw, at + 4, lo[2], span[2])
+        max2 = std.num.max(max2, x*x + y*y + z*z)
+        vertices.push(MeshVertex { pos: M3 { x,y,z }, normal: oct_normal(raw[at+6], raw[at+7]) })
+    }
+    let indices = Vec.with_capacity<u32>(3 * triangles)
+    let index = 0i64
+    for _i in 0..(3 * triangles) {
+        let .Some(change) = gm_delta(raw, mut offset) else { return MouseMesh {} }
+        index += change
+        if index < 0 || index.to_u64() >= count { return MouseMesh {} }
+        indices.push(index.to_u32())
+    }
+    let scale = M3 { x: 64.245 / span[0], y: 39.931 / span[1], z: 127.671 / span[2] }
+    MouseMesh { shape: shape_of(slug), vertices: move vertices, indices: move indices, scale, radius: std.f32.sqrt(max2) }
+}

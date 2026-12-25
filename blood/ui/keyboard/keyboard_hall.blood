@@ -1,0 +1,92 @@
+namespace gearapp
+
+@derive(std.Json)
+struct KbMag {
+    actuation_um10: u64
+    release_um10: u64
+    rapid_trigger: bool
+    rt_press_um10: u64
+    rt_release_um10: u64
+    bottom_deadzone_um10: u64
+    top_deadzone_um10: u64
+    mode: u64
+    socd_partner: u64
+    dks_travel_um10: u64
+    dks_triggers: Vec<u64>
+    mt_time_ms: u64
+}
+
+fn kb_magnet(d: Device, slot: u64) -> KbMag {
+    let k = "keys.$slot"
+    KbMag {
+        actuation_um10: num(d,"$k.actuation_um10"), release_um10: num(d,"$k.release_um10")
+        rapid_trigger: flag(d,"$k.rapid_trigger"), rt_press_um10: num(d,"$k.rt_press_um10")
+        rt_release_um10: num(d,"$k.rt_release_um10"), mode: num(d,"$k.mode")
+        bottom_deadzone_um10: num(d,"$k.bottom_deadzone_um10"), top_deadzone_um10: num(d,"$k.top_deadzone_um10")
+        socd_partner: num(d,"$k.socd_partner",255), dks_travel_um10: num(d,"$k.dks_travel_um10")
+        dks_triggers: [num(d,"$k.dks_triggers.0"),num(d,"$k.dks_triggers.1"),num(d,"$k.dks_triggers.2"),num(d,"$k.dks_triggers.3")]
+        mt_time_ms: num(d,"$k.mt_time_ms")
+    }
+}
+
+fn kb_adjust(d: Device, slot: u64, global: bool, field: str, value: u64) -> Msg {
+    let c = kb_magnet(d,slot)
+    match field {
+        "act" => {
+            if c.release_um10 == c.actuation_um10 { c.release_um10 = value }
+            c.actuation_um10 = value
+        }
+        "release" => c.release_um10 = value
+        "rt" => c.rapid_trigger = !c.rapid_trigger
+        "press" => c.rt_press_um10 = value
+        "lift" => c.rt_release_um10 = value
+        "bottom" => c.bottom_deadzone_um10 = value
+        "top" => c.top_deadzone_um10 = value
+        _ => {}
+    }
+    if !global || field == "release" {
+        return write(d,"KbSetKeyMagnetism","{\"matrix_index\":$slot,\"config\":${std.json.encode(c)}}")
+    }
+    if field == "act" { return write(d,"KbSetGlobalActuation","{\"actuation_um10\":$value}") }
+    if field == "bottom" || field == "top" {
+        return write(d,"KbSetGlobalDeadzone","{\"bottom_um10\":${c.bottom_deadzone_um10},\"top_um10\":${c.top_deadzone_um10}}")
+    }
+    write(d,"KbSetGlobalRapidTrigger","{\"enabled\":${c.rapid_trigger},\"press_um10\":${c.rt_press_um10},\"release_um10\":${c.rt_release_um10}}")
+}
+
+fn kb_mm(n: u64) -> str { "${n / 100}.${(n / 10) % 10}${n % 10} mm" }
+
+fn kb_hall(s: State, d: Device, slot: u64, mut v: ui.View<Msg>) {
+    let global = pick(s,"kb.scope") == 1
+    let k = kb_magnet(d,slot)
+    let step = std.num.max(1u64,num(d,"travel_step_um10"))
+    let lo = std.num.max(step,num(d,"min_travel_um10"))
+    let hi = std.num.max(lo,num(d,"max_travel_um10"))
+    if d.n.contains("mag_preset_mode") {
+        kb_choices(s, mut v,"preset","Chế độ từ",num(d,"mag_preset_mode"),["Êm ái","Nhạy","Gaming","Tùy chỉnh"]) { i => write(d,"KbSetMagPreset","{\"preset\":$i}") }
+    }
+    kb_choices(s, mut v,"scope","Áp dụng cho",pick(s,"kb.scope"),["Phím đã chọn","Toàn bàn phím"]) { i => kb_pick("kb.scope",i) }
+    if global { note(s, mut v,"source","Áp dụng cho toàn bộ bàn phím.") }
+    kb_step(s, mut v,"act","Điểm kích hoạt  ·  ${kb_mm(k.actuation_um10)}",k.actuation_um10,lo,hi,step) { n => kb_adjust(d,slot,global,"act",n) }
+    if !global {
+        kb_step(s, mut v,"rel","Điểm nhả  ·  ${kb_mm(k.release_um10)}",k.release_um10,lo,hi,step) { n => kb_adjust(d,slot,false,"release",n) }
+    }
+    kb_switch(s, mut v,"rt","Rapid Trigger",k.rapid_trigger,kb_adjust(d,slot,global,"rt",0))
+    if k.rapid_trigger {
+        kb_step(s, mut v,"press","Nhấn lại  ·  ${kb_mm(k.rt_press_um10)}",k.rt_press_um10,step,250,step) { n => kb_adjust(d,slot,global,"press",n) }
+        kb_step(s, mut v,"lift","Nhả lại  ·  ${kb_mm(k.rt_release_um10)}",k.rt_release_um10,step,250,step) { n => kb_adjust(d,slot,global,"lift",n) }
+    }
+    kb_step(s, mut v,"bottom","Vùng chết dưới  ·  ${kb_mm(k.bottom_deadzone_um10)}",k.bottom_deadzone_um10,0,100,step) { n => kb_adjust(d,slot,global,"bottom",n) }
+    if flag(d,"supports_top_deadzone") {
+        kb_step(s, mut v,"top","Vùng chết trên  ·  ${kb_mm(k.top_deadzone_um10)}",k.top_deadzone_um10,0,100,step) { n => kb_adjust(d,slot,global,"top",n) }
+    }
+    let live = flag(d,"travel_active")
+    kb_switch(s, mut v,"live","Đo hành trình",live,write(d,"KbSetMagnetismReport","{\"enabled\":${!live}}"))
+    if live {
+        let depth = num(d,"travel_um10")
+        let text = if flag(d,"sensor_attached") { "Hành trình  ·  ${kb_mm(depth)}" } else { "Đang chờ cảm biến" }
+        note(s, mut v,"depth",text)
+        let bar = v.style(ui.Style { radius: 3.0, bg: .Some(ink(0xff886c)) })
+        v.rect("travel",ui.Box { w: .Fixed(270.0 * std.num.min(depth,hi).to_f32() / hi.to_f32()), h: .Fixed(6.0), style: bar })
+    }
+}

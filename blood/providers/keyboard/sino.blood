@@ -1,0 +1,180 @@
+namespace gearapp
+
+fn sino_report(rid:u8,cmd:u8,sub:u8,size:u64,data:Vec<u8>)->Vec<u8> {
+    if size>512 || data.len()>512 { return [] }
+    let packet = Vec.filled<u8>(520,0)
+    packet[0] = rid
+    packet[1] = cmd
+    packet[2] = sub
+    packet[4] = 1
+    packet[6] = (size%256).to_u8()
+    packet[7] = (size/256).to_u8()
+    for i in 0..data.len() { packet[i+8] = data[i] }
+    move packet
+}
+
+fn sino_read(h:u64,rid:u8,cmd:u8,sub:u8,size:u64)->Vec<u8> needs {Usb,std.sys.Clock} {
+    for _i in 0..3u64 {
+        if Usb.feature(h,sino_report(rid,cmd,sub,size,[]))!=520 { continue }
+        kb_wait(20)
+        let r = Vec.filled<u8>(520,0)
+        r[0] = rid
+        let n = Usb.get_feature(h,mut r)
+        let pos = if r[0]==rid {1u64} else {0u64}
+        if n >= (7+pos+size).to_i32() && r[pos]==cmd && r[pos+4]==0 && (cmd!=0x83 || r[pos+1]==sub) {
+            return r.slice(pos+7,pos+7+size)
+        }
+    }
+    []
+}
+
+fn sino_put(h:u64,rid:u8,cmd:u8,sub:u8,body:Vec<u8>)->bool needs {Usb,std.sys.Clock} {
+    kb_wait(20)
+    !body.is_empty() && body.len()<=512 && Usb.feature(h,sino_report(rid,cmd,sub,body.len(),body))==520
+}
+
+fn sino_valid(b:Vec<u8>)->bool { b.len()==128 && b[126]==0x5a && b[127]==0xa5 }
+
+fn sino_offset(b:Vec<u8>,mode:u64,rid:u8)->u64 {
+    if mode==0 || mode>21 { return 128 }
+    if rid==9 { return 83+mode*2 }
+    let start = 58u64
+    for i in 0..124u64 {
+        if b[i]==255 && (b[i+1] is 255 | 240) { start = i+2; break }
+    }
+    start+2*(mode-1)
+}
+
+fn sino_probe(h:u64,mut d:Device,demos:Snapshot)->bool needs {Usb,std.sys.Clock} {
+    let rid:u8 = if num(d,"product_id") is 0x1b9 | 0x201a | 0x2203 {9} else {6}
+    let psd = sino_read(h,rid,0x82,1,6)
+    let id = 0u64
+    for byte in psd { id = id*256+byte.to_u64() }
+    let model = sino_model(id)
+    if model.name.is_empty() || model.rid!=rid { return false }
+    let b = sino_read(h,rid,0x84,0,128)
+    if !sino_valid(b) { return false }
+    let mchose = model.proto.starts_with("Mchose")
+    let template = if mchose { "MchoseG75Pro" } else if model.proto.starts_with("AulaF99") { "AulaF99" } else { "AulaF75" }
+    if !kb_template(mut d,demos,template,model.name) { return false }
+    // Avoid offering matrix writes using the layout of a different model.
+    if model.proto!=template {
+        d.rows.clear()
+        d.n.insert("supports_keymap",0)
+        d.n.insert("supports_per_key_rgb",0)
+    }
+    d.n.insert("psd",id)
+    d.t.insert("proto",model.proto.clone())
+    d.t.insert("protocol",model.proto.clone())
+    d.n.insert("max_brightness",model.bright)
+    d.n.insert("win_key_lock",b[if rid==9 {11u64} else {15u64}].to_u64())
+    d.n.insert("mac_mode",if b[model.mac].to_u64()==model.on {1} else {0})
+    let sleep = b[if rid==9 {9u64} else {24u64}].to_u64()*30
+    d.n.insert("sleep.rf24_idle_secs",sleep)
+    d.n.insert("sleep.bt_idle_secs",sleep)
+    if mchose {
+        d.n.insert("mchose_low_latency",if b[if rid==9 {2u64} else {3u64}]==0 {1} else {0})
+        d.n.insert("supports_mchose_mode6",if model.name.contains("G75 V2") {1} else {0})
+        if rid==9 { d.rates = [1000] } else {
+            d.rates = [250,500,1000]
+            d.n.insert("polling_rate_hz",match b[1] {1=>250,2=>500,_=>1000})
+        }
+    } else {
+        d.rates = []
+        d.n.insert("aula_debounce_level",b[3].to_u64())
+        if model.proto is "AulaF75" | "AulaF99Pro" { d.n.insert("aula_knob_mode",b[26].to_u64()) }
+        if model.proto is "AulaF75" | "AulaF99" | "AulaF99Pro" { d.n.insert("aula_side_bar_mode",b[if model.proto=="AulaF99" {28u64} else {18u64}].to_u64()) }
+    }
+    let mode = b[if rid==9 {33u64} else {10u64}].to_u64()
+    let off = sino_offset(b,mode,rid)
+    d.n.insert("rgb.mode",mode)
+    if off<125 {
+        d.n.insert("rgb.brightness",b[off].to_u64())
+        d.n.insert("rgb.speed",b[off+1].to_u64()/16)
+        let idx = b[off+1].to_u64()%16
+        d.n.insert("rgb.dazzle",if idx==7 {1} else {0})
+        let tab = sino_read(h,rid,0x8a,0,512)
+        let base = mode*21+3*idx
+        if idx<7 && tab.len()>base+2 {
+            for i in 0..3u64 { d.n.insert("rgb.color.$i",tab[base+i].to_u64()) }
+        }
+    }
+    true
+}
+
+fn sino_entry(e:Vec<u8>)->Vec<u8> {
+    if e.len()!=4 { return [] }
+    match e[0] {
+        0 if e[2]>=224 && e[2]<=231 => [0,e[1] | (1u8 << (e[2]-224)),0,0]
+        0 => [0,e[1],0,e[2]]
+        1 if e[2]>=240 && e[2]<=244 => [1,e[2]-239,1,0]
+        3 => [2,0,e[3],e[2]]
+        10 if e[1]>=1 => [13,e[1]-1,0,0]
+        11 | 12 => [e[0]-4,e[1],e[2],e[3]]
+        _ => []
+    }
+}
+
+fn sino_send(h:u64,old:Device,d:Device,op:str,slot:u64)->bool needs {Usb,std.sys.Clock} {
+    let spec = sino_model(num(old,"psd"))
+    if spec.name.is_empty() { return false }
+    let rid = spec.rid
+    let mchose = spec.proto.starts_with("Mchose")
+    if op is "KbSetKeyBinding" | "KbSetFnKeyBinding" {
+        if !flag(d,"supports_keymap") || slot>=126 { return false }
+        let layer:u8 = if op=="KbSetFnKeyBinding" {1} else {0}
+        let entry = sino_entry(kb_binding(d,slot,layer==1))
+        if entry.len()!=4 { return false }
+        let data = sino_read(h,rid,0x83,layer,504)
+        if data.len()!=504 { return false }
+        for i in 0..4u64 { data[4*slot+i] = entry[i] }
+        for _j in 0..6u64 { data.push(0) }
+        data.push(0x5a)
+        data.push(0xa5)
+        return sino_put(h,rid,3,layer,data)
+    }
+    let b = sino_read(h,rid,0x84,0,128)
+    if !sino_valid(b) { return false }
+    match op {
+        "KbSetAulaDebounce" if !mchose => b[3] = std.num.min(4u8,kb_byte(d,"aula_debounce_level"))
+        "KbSetAulaExtras" if !mchose => {
+            if d.n.contains("aula_knob_mode") { b[26] = kb_byte(d,"aula_knob_mode") }
+            if d.n.contains("aula_side_bar_mode") { b[if spec.proto=="AulaF99" {28u64} else {18u64}] = kb_byte(d,"aula_side_bar_mode") }
+        }
+        "KbSetLowLatency" if mchose && spec.name!="MCHOSE Z75" => b[if rid==9 {2u64} else {3u64}] = if flag(d,"mchose_low_latency") {0} else {2}
+        "KbSetOptions" => {
+            b[if rid==9 {11u64} else {15u64}] = kb_byte(d,"win_key_lock")
+            if flag(d,"mac_mode") { b[spec.mac] = spec.on.to_u8() }
+            else if flag(old,"mac_mode") { b[spec.mac] = 0 }
+        }
+        "SetPollingRate" if mchose && rid==6 => b[1] = match num(d,"polling_rate_hz") {250=>1,500=>2,1000=>3,_=>return false}
+        "KbSetSleepTime" => b[if rid==9 {9u64} else {24u64}] = std.num.min(60u64,num(d,"sleep.rf24_idle_secs")/30).to_u8()
+        "KbSetRgb" => {
+            let mode = num(d,"rgb.mode")
+            let at = if rid==9 {33u64} else {10u64}
+            let off = sino_offset(b,mode,rid)
+            if mode>0 && off>=125 { return false }
+            let custom = mode==num(d,"per_key_rgb_mode",255)
+            b[at] = mode.to_u8()
+            b[at-1] = if custom {1} else {0}
+            if mode>0 {
+                b[off] = std.num.min(kb_byte(d,"rgb.brightness"),spec.bright.to_u8())
+                if custom { if !mchose { b[11] = 32 } }
+                else {
+                    let rainbow = flag(d,"rgb.dazzle")
+                    let changed = kb_byte(d,"rgb.color.0")!=kb_byte(old,"rgb.color.0") || kb_byte(d,"rgb.color.1")!=kb_byte(old,"rgb.color.1") || kb_byte(d,"rgb.color.2")!=kb_byte(old,"rgb.color.2")
+                    if changed && !rainbow {
+                        let tab = sino_read(h,rid,0x8a,0,512)
+                        if tab.len()!=512 || tab[506]!=90 || tab[507]!=165 { return false }
+                        for i in 0..3u64 { tab[mode*21+i] = kb_byte(d,"rgb.color.$i") }
+                        if !sino_put(h,rid,10,0,tab) { return false }
+                    }
+                    let index = if rainbow {7u8} else if changed || (b[off+1]&15)==7 {0u8} else { b[off+1]&15 }
+                    b[off+1] = (kb_byte(d,"rgb.speed")<<4) | index
+                }
+            }
+        }
+        _ => return false
+    }
+    sino_put(h,rid,4,0,b)
+}

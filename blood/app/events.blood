@@ -1,0 +1,106 @@
+namespace gearapp
+
+fn enqueue(mut s: State, id: str, op: str, args: str) {
+    if id != s.selected || id.is_empty() { return }
+    if op == "KbSetMagnetismReport" {
+        s.live_device = if args == "{\"enabled\":true}" { id.clone() } else { "" }
+    }
+    if op == "KbSetKeyMagnetism" {
+        // A Yc3121 board keeps applying an active preset over per-key values: leave the preset first.
+        for d in s.snapshot.devices {
+            if d.id == id && txt(d, "proto") == "Yc3121" && num(d, "mag_preset_mode", 3) != 3 {
+                s.queue.push(command(id, "KbSetMagPreset", "{\"preset\":3}"))
+            }
+        }
+    }
+    let data = command(id, op, args)
+    let warning = match op {
+        "KbFactoryReset" => "Khôi phục cài đặt gốc và xóa các tùy chỉnh trên bàn phím?"
+        "KbCalibrateStart" => "Bắt đầu hiệu chuẩn? Thả tất cả phím trước khi tiếp tục."
+        "KbWriteMacro" => "Ghi đè macro trong ô đã chọn?"
+        _ => ""
+    }
+    if !warning.is_empty() {
+        s.pending = move data
+        s.confirm = move warning
+    } else {
+        s.queue.push(move data)
+    }
+}
+
+fn stop_live(mut s: State) {
+    if !s.live_device.is_empty() {
+        s.queue.push(command(s.live_device, "KbSetMagnetismReport", "{\"enabled\":false}"))
+        s.live_device = ""
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Orbit { event } => orbit(mut s, event)
+        .MouseTest { action, time_ns } => mouse_event(mut s, action, time_ns)
+        .Quit => cmds.quit()
+        .Dismiss => { s.message = ""; s.message_error = false }
+        .Desktop { op } => legacy_switch(mut s, op)
+        .SetPref { pref, on } => set_pref(mut s, pref, on)
+        .Threshold { percent } => {
+            s.prefs.low_battery_threshold = percent
+            s.effects.push(.SavePrefs)
+        }
+        .UpdateInterval { hours } => {
+            s.prefs.update_check_interval_hours = hours
+            s.effects.push(.SavePrefs)
+        }
+        .Language { code } => {
+            s.prefs.language = move code
+            s.effects.push(.SavePrefs)
+        }
+        .MouseColor { id, color } => {
+            s.prefs.mouse_colors.insert(move id, move color)
+            s.effects.push(.SavePrefs)
+        }
+        // Without a window manager to ask (Wayland), only full screen is available.
+        .Window { op } => if s.window_manager { s.window_ops.push(op) } else if op == WIN_MAX { cmds.fullscreen() }
+        .Run { effect } => s.effects.push(effect)
+        .Hide => {
+            stop_live(mut s)
+            if s.tray && s.prefs.run_in_background { s.hidden = true } else { cmds.quit() }
+        }
+        .Tour { step } => {
+            s.tour = step
+            if !s.prefs.tour_seen { set_pref(mut s, .TourSeen, true) }
+        }
+        .Demo => {
+            stop_live(mut s)
+            s.demo = !s.demo
+            s.restart = true
+        }
+        .Scan => s.queue.push(command("", "RescanAll", "{}"))
+        .Settings => {
+            stop_live(mut s)
+            s.settings = !s.settings
+            s.tour = 0
+            s.pending = ""
+            s.confirm = ""
+        }
+        .Select { id } => {
+            stop_live(mut s)
+            select_device(mut s, id)
+            if !s.demo { enqueue(mut s, id, "SyncDeviceOnOpen", "{}") }
+        }
+        .Pick { key, value } => {
+            if key == "kb.tab" && value != 2 { stop_live(mut s) }
+            s.picks.insert(move key, value)
+        }
+        .Write { id, op, args } => enqueue(mut s, id, op, args)
+        .Accept => {
+            if !s.pending.is_empty() {
+                let data = std.mem.take(mut s.pending)
+                s.queue.push(move data)
+            }
+            s.confirm = ""
+        }
+        .Cancel => { s.pending = ""; s.confirm = "" }
+    }
+}
+

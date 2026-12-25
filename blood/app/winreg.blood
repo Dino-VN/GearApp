@@ -1,0 +1,29 @@
+/// The three advapi32 calls GearApp needs, all on HKEY_CURRENT_USER. Port of the `winreg` crate use.
+namespace gearapp.winreg
+
+/// `(HKEY)(ULONG_PTR)(LONG)0x80000001`: a sign-extended pseudo handle, not a pointer.
+const HKEY_CURRENT_USER: u64 = 0xffff_ffff_8000_0001
+const REG_SZ: u32 = 1
+const RRF_RT_REG_SZ: u32 = 2
+const ERROR_SUCCESS: i32 = 0
+
+@target(os: "windows")
+pub extern service RegSys {
+    fn set_key_value(root: u64, @ptr subkey: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
+    fn get_value(root: u64, @ptr subkey: [u16], @ptr name: [u16], flags: u32, kind: Option<std.ffi.MutPtr<u32>>, data: Option<std.ffi.MutPtr<u8>>, mut bytes: u32) -> i32 = "RegGetValueW";
+    fn delete_key_value(root: u64, @ptr subkey: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
+}
+
+pub fn set_string(subkey: str, name: str, value: str) -> bool needs { RegSys } {
+    let data = std.sys.utf8_to_utf16_nul(value)
+    RegSys.set_key_value(HKEY_CURRENT_USER, std.sys.utf8_to_utf16_nul(subkey), std.sys.utf8_to_utf16_nul(name), REG_SZ, data, (data.len() * 2).to_u32()) == ERROR_SUCCESS
+}
+
+pub fn has_string(subkey: str, name: str) -> bool needs { RegSys } {
+    let bytes: u32 = 0
+    RegSys.get_value(HKEY_CURRENT_USER, std.sys.utf8_to_utf16_nul(subkey), std.sys.utf8_to_utf16_nul(name), RRF_RT_REG_SZ, .None, .None, mut bytes) == ERROR_SUCCESS
+}
+
+pub fn delete(subkey: str, name: str) -> bool needs { RegSys } {
+    RegSys.delete_key_value(HKEY_CURRENT_USER, std.sys.utf8_to_utf16_nul(subkey), std.sys.utf8_to_utf16_nul(name)) == ERROR_SUCCESS
+}

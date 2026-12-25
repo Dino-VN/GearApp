@@ -1,0 +1,88 @@
+namespace gearapp
+
+test "mouse logarithmic DPI slider rounds to sensor steps and clamps at limits" {
+    for value in [50u64, 100, 400, 800, 1600, 3200, 25550, 45000] {
+        assert dpi_at(dpi_ratio(value, 50, 45000), 50, 45000) == value
+    }
+    assert dpi_at(-0.5, 200, 12000) == 200
+    assert dpi_at(1.5, 100, 25600) == 25600
+}
+
+test "mouse bridge receives per-stage colors, tagged bindings, and booleans" {
+    assert stage_color_args(2, 0xe05a3a) == r#"{"stage_index":2,"color":[224,90,58]}"#
+    assert mouse_binding_args("Dpi", mouse_combo(1, 6)) ==
+        r#"{"slot":"Dpi","binding":{"KeyCombo":{"modifiers":1,"keycode":6}}}"#
+    let led = led_msg(Device { id: "m" }, true, 2, 1, 0)
+    let .Write { id, op, args } = led else { assert false; return }
+    assert id == "m"
+    assert op == "SetDpiLed"
+    assert args == r#"{"enabled":true,"mode":2,"brightness":1,"speed":0}"#
+}
+
+test "mouse keeps last reachable primary click" {
+    let d = Device {}
+    d.t.insert("binding_0", "LeftClick")
+    d.t.insert("binding_10", "LeftClick")
+    assert mouse_last_left(d, 0)
+    d.n.insert("is_logitech", 1)
+    assert !mouse_last_left(d, 0)
+    assert !mouse_last_left(d, 1)
+}
+
+test "mouse tester keeps per-button counts, wheel and chatter below 80 ms" {
+    let s = State {}
+    mouse_event(mut s, 0, 0)
+    mouse_event(mut s, 1, 2000000)
+    mouse_event(mut s, 0, 80000000)
+    mouse_event(mut s, 0, 159000000)
+    mouse_event(mut s, RELEASE, 160000000)
+    mouse_event(mut s, WHEEL_UP, 170000000)
+    assert pick(s, "mt-pressed") == 0
+    assert pick(s, "mt-count0") == 3
+    assert pick(s, "mt-count1") == 1
+    assert pick(s, "mt-count3") == 1
+    assert pick(s, "mt-min0") == 79
+    assert pick(s, "mt-bounce0") == 1
+    mouse_event(mut s, CLEAR_TEST, 0)
+    assert pick(s, "mt-count0") == 0
+    assert pick(s, "mt-count3") == 0
+    assert pick(s, "mt-bounce0") == 0
+}
+
+test "mouse native UI draws all four pages headlessly" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(512, 815.0, 820.0)
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let s = State {}
+        let d = Device {}
+        d.n.insert("profile_count", 5)
+        d.n.insert("lod_count", 11)
+        d.n.insert("min_dpi", 50)
+        d.n.insert("max_dpi", 26000)
+        d.n.insert("dpi_count", 1)
+        d.n.insert("dpi_0", 800)
+        d.n.insert("has_dpi_led", 1)
+        d.n.insert("dpi_led_enabled", 1)
+        d.n.insert("dpi_led_mode", 2)
+        s.snapshot.devices.push(move d)
+        for page in [0u64, 1, 2, 3, 4, 5, 6] {
+            s.picks.insert("bind-category", if page < 4 { 0 } else { page - 3 })
+            s.picks.insert("mouse", if page > 3 { 2 } else { page })
+            w.invalidate()
+            let _frame = w.step_host_with(s, mut sh, mouse_draw_test)
+            assert w.node_count() > 12
+        }
+    }
+}
+fn mouse_draw_test(state: State, mut v: ui.View<Msg>) {
+    v.row("studio", ui.Box { h: .Fill }) { mut v =>
+        v.col("center", ui.Box { h: .Fill }) { mut v =>
+            mouse_stage(state, state.snapshot.devices[0], mut v)
+            mouse_dock(state, state.snapshot.devices[0], mut v)
+        }
+        v.scroll("inspector", ui.Box { w: .Fixed(310.0), h: .Fill, gap: 8.0 }) { mut v =>
+            mouse_panel(state, state.snapshot.devices[0], mut v)
+        }
+    }
+}

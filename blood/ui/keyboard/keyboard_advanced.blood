@@ -1,0 +1,124 @@
+namespace gearapp
+
+// The firmware reserves two bits per DKS point.
+fn kb_trigger(point: u64) -> u64 {
+    if point < 4 { 1u64 << (point * 2) } else { 0 }
+}
+
+fn kb_advanced(s: State, d: Device, cap: Cap, mut v: ui.View<Msg>) {
+    let slot = cap.slot
+    let c = kb_magnet(d,slot)
+    let kind = pick(s,"kb.kind")
+    kb_choices(s, mut v,"advanced","Chức năng",kind,["SOCD","DKS","Mod-Tap","Toggle"]) { i => kb_pick("kb.kind",i) }
+    let state = match c.mode {
+        7 => "SOCD · ${kb_legend(kb_cap(d,c.socd_partner).legend)}"
+        2 => "DKS"
+        3 => "Mod-Tap"
+        4 => "Toggle Hold"
+        5 => "Toggle Tap"
+        _ => "Thường"
+    }
+    v.col("current",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        note(s, mut v,"mode","Hiện tại  ·  $state")
+        if c.mode != 0 {
+            chip(s, mut v,"clear","Gỡ chức năng",false,write(d,"KbClearAdvancedKey","{\"matrix_index\":$slot}"))
+        }
+    }
+    let edit = pick(s,"kb.dks.edit")
+    let target_key = if kind == 1 { "kb.stage.$edit" } else { "kb.second" }
+    let target = kb_cap(d,pick(s,target_key,slot))
+    if kind == 1 {
+        kb_choices(s, mut v,"stages","Giai đoạn",edit,["Nhấn nông","Nhấn sâu","Nhả sâu","Nhả hết"]) { i => kb_pick("kb.dks.edit",i) }
+    }
+    let help = match kind {
+        0 => "Chọn phím đích để ghép cặp."
+        1 => "Chọn đầu ra cho từng giai đoạn."
+        2 => "Giữ để gửi phím đích."
+        _ => "Chọn phím đích khi bật Toggle."
+    }
+    note(s, mut v,"help",help)
+    let entry = kb_entry(target.code)
+    match kind {
+        0 => {
+            if slot != target.slot {
+                let enable = c.mode != 7 || c.socd_partner != target.slot
+                let action = if enable { "Ghép" } else { "Bỏ ghép" }
+                chip(s, mut v,"pair","$action  ${kb_legend(cap.legend)} + ${kb_legend(target.legend)}",false,write(d,"KbSetSocdPair","{\"key_a\":$slot,\"key_b\":${target.slot},\"enabled\":$enable}"))
+            }
+        }
+        1 => {
+            let travel = pick(s,"kb.dks.depth",c.dks_travel_um10)
+            kb_step(s, mut v,"depth","Kích hoạt sâu  ·  ${kb_mm(travel)}",travel,num(d,"min_travel_um10"),num(d,"max_travel_um10"),num(d,"travel_step_um10",10)) { n =>
+                kb_pick("kb.dks.depth",n)
+            }
+            let entries: Vec<str> = []
+            let triggers: Vec<u64> = []
+            let names: Vec<str> = []
+            for i in 0..4u64 {
+                let index = pick(s,"kb.stage.$i",if i == 0 { slot } else { 255 })
+                let stage = kb_cap(d,index)
+                entries.push(if index == 255 { "[0,0,0,0]" } else { kb_entry(stage.code) })
+                triggers.push(if index == 255 { 0 } else { kb_trigger(i) })
+                names.push(if index == 255 { "—" } else { kb_legend(stage.legend) })
+            }
+            let sequence = std.text.join(names,"  ->  ")
+            note(s, mut v,"summary","$sequence")
+            chip(s, mut v,"skip","Bỏ qua giai đoạn",false,kb_pick(target_key,255))
+            let keys = std.text.join(entries,",")
+            let config = "{\"dynamic_travel_um10\":$travel,\"keys\":[$keys],\"triggers\":${std.json.encode(triggers)}}"
+            chip(s, mut v,"save","Ghi cấu hình DKS",false,write(d,"KbSetDks","{\"matrix_index\":$slot,\"config\":$config}"))
+        }
+        2 => {
+            let duration = pick(s,"kb.hold",c.mt_time_ms)
+            kb_step(s, mut v,"hold","Ngưỡng giữ  ·  $duration ms",duration,10,2000,10) { n => kb_pick("kb.hold",n) }
+            let config = "{\"hold_key\":$entry,\"tap_key\":${kb_entry(cap.code)},\"hold_ms\":$duration}"
+            chip(s, mut v,"save","Ghi Mod-Tap",false,write(d,"KbSetModTap","{\"matrix_index\":$slot,\"config\":$config}"))
+        }
+        _ => {
+            for hold in [false,true] {
+                let label = if hold { "Toggle Hold" } else { "Toggle Tap" }
+                chip(s, mut v,label,label,false,write(d,"KbSetToggleKey","{\"matrix_index\":$slot,\"hold_mode\":$hold,\"entry\":$entry}"))
+            }
+        }
+    }
+}
+
+fn kb_macro_data(s: State,d: Device,cap: Cap) -> str {
+    let index = pick(s,"kb.macro")
+    let repeat = pick(s,"kb.repeat",1)
+    let delay = pick(s,"kb.delay",50)
+    let events: Vec<str> = []
+    for i in 0..pick(s,"kb.length",1) {
+        let key = kb_cap(d,pick(s,"kb.macro.$i",cap.slot))
+        if key.code == 0 { return "" }
+        for down in [true,false] {
+            events.push("{\"Key\":{\"hid_code\":${key.code},\"is_down\":$down,\"delay_ms\":$delay}}")
+        }
+    }
+    let list = std.text.join(events,",")
+    "{\"macro_slot\":$index,\"macro_data\":{\"index\":$index,\"name\":\"GearApp ${index + 1}\",\"repeat_count\":$repeat,\"events\":[$list]}}"
+}
+
+fn kb_macros(s: State,d: Device,cap: Cap,mut v: ui.View<Msg>) {
+    let index = pick(s,"kb.macro")
+    let length = pick(s,"kb.length",1)
+    let repeat = pick(s,"kb.repeat",1)
+    let delay = pick(s,"kb.delay",50)
+    let edit = std.num.min(length - 1,pick(s,"kb.edit"))
+    kb_step(s, mut v,"slot","Vị trí lưu  ·  ${index + 1}",index,0,15,1) { i => kb_pick("kb.macro",i) }
+    if d.t.contains("macros.$index") { note(s, mut v,"old","Ghi đè macro tại vị trí này.") }
+    kb_step(s, mut v,"length","Số phím  ·  $length",length,1,8,1) { i => kb_pick("kb.length",i) }
+    for r in 0..((length + 2) / 3) {
+        v.row("sequence$r",ui.Box { gap: 4.0 }) { mut v =>
+            for i in (r * 3)..std.num.min((r + 1) * 3,length) {
+                let key = kb_cap(d,pick(s,"kb.macro.$i",cap.slot))
+                chip(s, mut v,"step$i","${i + 1}. ${kb_legend(key.legend)}",edit == i,kb_pick("kb.edit",i))
+            }
+        }
+    }
+    kb_step(s, mut v,"repeat","Số lần lặp  ·  $repeat",repeat,1,20,1) { i => kb_pick("kb.repeat",i) }
+    kb_step(s, mut v,"delay","Độ trễ mỗi thao tác  ·  $delay ms",delay,10,1000,10) { i => kb_pick("kb.delay",i) }
+    let args = kb_macro_data(s,d,cap)
+    if args.is_empty() { note(s, mut v,"bad","Hãy chọn phím có mã HID hợp lệ.") }
+    else { chip(s, mut v,"save","Ghi macro ${index + 1}",false,write(d,"KbWriteMacro",args)) }
+}
