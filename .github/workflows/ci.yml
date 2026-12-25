@@ -65,7 +65,11 @@ jobs:
 
       - name: Run unit tests (fast optimized profile to share cache)
         if: ${{ matrix.test_cmd != '' }}
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
         run: ${{ matrix.test_cmd }}
 
       - name: Warm fast optimized build & verify
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
         run: ${{ matrix.build_cmd }}
