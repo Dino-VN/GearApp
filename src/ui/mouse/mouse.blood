@@ -5,20 +5,18 @@ fn mouse_stage(s: State, d: Device, mut v: ui.View<Msg>) {
 }
 
 fn mouse_panel(s: State, d: Device, mut v: ui.View<Msg>) {
-    if flag(d, "is_plain") {
+    if flag(d, "unread") {
         let p = pal(s)
-        group(mut v, "plain", false, p) { mut v =>
-            section_head(mut v, "head", tr(s, "Chuột không có cài đặt", "A mouse without settings"), .None, "", p)
-            note(s, mut v, "why", tr(s, "DPI của chuột này cố định và chuột không lưu cài đặt nào, nên ở đây chỉ kiểm tra được nút bấm và con lăn.", "Its DPI is fixed and it stores no settings, so only its buttons and wheel can be tested here."))
+        group(mut v, "asleep", true, p) { mut v =>
+            note(s, mut v, "unread", if d.online { tr(s, "Đang đọc cài đặt…", "Reading settings…") } else { tr(s, "Chuột đang ngủ. Di chuyển chuột để GearApp đọc cài đặt.", "The mouse sleeps. Move it so that GearApp can read its settings.") })
         }
         mouse_tester(s, mut v)
         return
     }
-    let page = pick(s, "mouse")
-    match page {
-        1 => mouse_sensor(s, d, mut v)
-        2 => mouse_buttons(s, d, mut v)
-        3 => mouse_tester(s, mut v)
+    match active_tool(s, d) {
+        .MousePerf => mouse_sensor(s, d, mut v)
+        .Buttons => mouse_buttons(s, d, mut v)
+        .Test => mouse_tester(s, mut v)
         _ => mouse_dpi(s, d, mut v)
     }
 }
@@ -167,6 +165,7 @@ fn mouse_led(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 if on { led_msg(d, true, i + 1, bright, speed) } else { .Dismiss }
             }
             v.col("sub", ui.Box { gap: 5.0 }) { mut v =>
+                if mode == 1 && flag(d, "no_led_brightness") { return }
                 if mode == 1 {
                     say(mut v, "l", tr(s, "Độ sáng đèn", "LED brightness"), 12.0, F_REG, p.mut_text)
                     seg_track(mut v, "bright", w, [tr(s, "Thấp", "Low"), tr(s, "Vừa", "Medium"), tr(s, "Cao", "High")], bright, p) { i =>

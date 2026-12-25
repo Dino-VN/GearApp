@@ -25,6 +25,8 @@ fn model_slug(name: str) -> str {
         words.push_byte(if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { b } else { 32 })
     }
     let tokens = (words.to_str() ?? "").split(" ")
+    // Their X1 and R1 are other mice than those of ATK and VXE.
+    if lower.starts_with("attack shark") { return "" }
     if lower.contains("g502") {
         if lower.contains("hero") || (tokens.contains("g502") && !lower.contains("g502 x") && !lower.contains("g502x")) {
             return "g502-hero"

@@ -4,7 +4,7 @@ namespace gearapp
 fn device_title(d: Device) -> str {
     let clean = if d.name.ends_with(" (Demo)") { d.name[0..d.name.len() - 7].clone() } else { d.name.clone() }
     if d.kind == "keyboard" { return clean }
-    for brand in ["ATK ", "VXE ", "Logitech ", "Akko ", "MonsGeek "] { if clean.starts_with(brand) { return clean } }
+    for brand in ["ATK ", "VXE ", "Attack Shark", "Logitech ", "Akko ", "MonsGeek "] { if clean.starts_with(brand) { return clean } }
     "ATK $clean"
 }
 
@@ -28,7 +28,7 @@ fn is_wired(d: Device) -> bool { d.connection.starts_with("USB") }
 fn link_text(s: State, d: Device) -> str {
     if !d.online { return tr(s, "Đang ngủ", "Sleeping") }
     if flag(d, "unread") { return tr(s, "Đang đọc cài đặt…", "Reading settings…") }
-    if is_wired(d) { return if flag(d, "is_plain") { "USB" } else { "USB-C" } }
+    if is_wired(d) { return "USB-C" }
     if d.connection.starts_with("2.4G") { return "2.4 GHz${d.connection[4..d.connection.len()]}" }
     d.connection.clone()
 }
@@ -45,8 +45,9 @@ fn light_name(s: State, d: Device) -> str {
 
 fn live_summary(s: State, d: Device) -> str {
     let rate = rate_label(num(d, "polling_rate_hz"))
-    if flag(d, "is_plain") { return "${group_digits(num(d, "active_dpi"))} DPI" }
     if d.kind == "mouse" {
+        if flag(d, "unread") { return if d.online { "" } else { tr(s, "Di chuyển chuột để đọc cài đặt", "Move the mouse to read its settings") } }
+        if num(d, "dpi_count") == 0 { return if d.rates.is_empty() { "" } else { "$rate Hz" } }
         return "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI  /  $rate Hz"
     }
     if flag(d, "has_hall_effect") {

@@ -249,7 +249,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
 /// A DPI change nobody made in the app comes from the button on the mouse.
 fn Core.note_dpi(mut core: Core, s: State, devices: Vec<Device>, now: u64) {
     for d in devices {
-        if d.kind != "mouse" || !d.online { continue }
+        if d.kind != "mouse" || !d.online || flag(d, "unread") { continue }
         let state = dpi_state(d)
         let quiet = (core.dpi_quiet.lookup(d.id) ?? 0) > now || core.writes.touches_dpi(d.id)
         if core.dpi.lookup(d.id) is .Some(before) && before != state && !quiet && s.prefs.dpi_change_alert {

@@ -52,7 +52,6 @@ fn tour_page_of(s: State, d: Device, at: u64) -> TourStep {
 }
 
 fn tour_preview_text(s: State, d: Device, tool: Tool) -> str {
-    if flag(d, "is_plain") { return tr(s, "Hình minh họa của chuột. Chuột này không có cài đặt để đổi.", "A picture of the mouse. This one has no settings to change.") }
     if d.kind == "mouse" {
         return if s.prefs.show_3d_models && !s.model.mesh.vertices.is_empty() {
             tr(s, "Kéo để xoay, nhấp đúp để về góc ban đầu. Chọn một nút trên thân chuột để đổi chức năng.", "Drag to rotate and double-click to reset. Select a mouse button to change its assignment.")
@@ -166,15 +165,14 @@ fn tour_card(s: State, step: TourStep, last: bool, wide: bool, w: f32, text: f32
 
 fn help_topics(s: State, d: Device) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
-    if flag(d, "is_plain") { return out }
     if d.kind == "mouse" {
         out.push((HELP_DPI, tr(s, "Độ nhạy DPI", "DPI sensitivity")))
         out.push((HELP_HZ, tr(s, "Tần số gửi tín hiệu", "Polling rate")))
-        out.push((HELP_DEBOUNCE, tr(s, "Độ trễ chống dội phím", "Debounce")))
+        if !flag(d, "no_debounce") { out.push((HELP_DEBOUNCE, tr(s, "Độ trễ chống dội phím", "Debounce"))) }
         if num(d, "lod_count") > 0 { out.push((HELP_LOD, tr(s, "Độ cao nhấc chuột", "Lift-off distance"))) }
-        out.push((HELP_MOTION, "Motion Sync"))
-        out.push((HELP_RIPPLE, "Ripple Control"))
-        out.push((HELP_SNAP, "Angle Snapping"))
+        if !flag(d, "no_motion_sync") { out.push((HELP_MOTION, "Motion Sync")) }
+        if !flag(d, "no_ripple") { out.push((HELP_RIPPLE, "Ripple Control")) }
+        if !flag(d, "no_angle_snapping") { out.push((HELP_SNAP, "Angle Snapping")) }
         if flag(d, "has_long_range") { out.push((HELP_RANGE, tr(s, "Chế độ tầm xa", "Long range"))) }
         return out
     }

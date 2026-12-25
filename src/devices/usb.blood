@@ -70,10 +70,12 @@ struct UsbRole {
 fn usb_roles(vid: u64, pid: u64, page: u64, usage: u64) -> Vec<UsbRole> {
     if kb_usb_match(vid, pid, page, usage) { return [UsbRole { kind: "keyboard", rank: kb_rank(vid, pid, page, usage) }] }
     if vid == 0x046d {
-        if page == 1 && usage == 2 && !logi_plain(pid).is_empty() { return [UsbRole { kind: "Plain", rank: 30 }] }
         if page != 0xff00 || !logi_known(pid) { return [] }
         return [UsbRole { kind: "HID++", rank: match usage { 2 => 20, 1 => 21, _ => 22 } }]
     }
+    // The settings of these mice, and next to them what they say by themselves.
+    if shark_usb(vid, pid) && usage == 0 && page is 10 | 11 { return [UsbRole { kind: if page == 11 { "Shark" } else { "SharkEar" }, rank: 40 }] }
+    if vid == 0x373e && !shark_r_model(pid).is_empty() && page == 0xffff && usage == 0 { return [UsbRole { kind: "SharkR", rank: 41 }] }
     if vid != 0x373b && vid != 0x3554 { return [] }
     // COMPX keyboard receivers share these IDs and must never see a mouse probe.
     if vid == 0x3554 && pid >= 0xfa07 && pid <= 0xfa09 { return [] }
@@ -108,7 +110,7 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
             if path.is_empty() || (role.kind == "keyboard" && !kb_product(vid, info.page.to_u64(), usb_text(info.product))) { continue }
             let serial = usb_text(info.serial)
             let unit = if serial.is_empty() { "if${info.interface_number}" } else { serial.clone() }
-            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Plain" => "plain", _ => "keyboard" }
+            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Shark" => "shark", "SharkEar" => "shark-ear", "SharkR" => "shark-r", _ => "keyboard" }
             let key = if role.kind == "keyboard" { path.clone() } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
             found.push(UsbTarget { info, role: move role, path: move path, key: move key })
         }
@@ -175,15 +177,6 @@ fn usb_device(target: UsbTarget) -> Device needs { std.Unsafe } {
     move d
 }
 
-/// A mouse without settings: listed as found, never opened.
-fn plain_mouse(mut d: Device) {
-    d.name = logi_plain(num(d, "product_id"))
-    d.connection = "USB"
-    d.status = "Online"
-    d.info = "${txt(d, "product_name")} · USB ${hex_text(num(d, "vendor_id"), 4)}:${hex_text(num(d, "product_id"), 4)}"
-    for (key, value) in [("is_plain", 1u64), ("is_logitech", 1), ("is_wired", 1), ("dpi_count", 1), ("dpi_0", 1000), ("active_dpi_index", 0), ("active_dpi", 1000)] { d.n.insert(key.clone(), value) }
-}
-
 fn scan_receiver(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort, std.Unsafe } {
     let pid = target.info.pid.to_u64()
     for found in logi_slots(h, pid, target.info.usage == 2) {
@@ -203,7 +196,7 @@ fn scan_mouse(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort
         scan_receiver(h, target, mut out)
         return
     }
-    let present = if target.role.kind == "COMPX" { compx_answers(h) } else { bit_answers(h) }
+    let present = match target.role.kind { "COMPX" => compx_answers(h), "SharkR" => true, _ => bit_answers(h) }
     if !present { return }
     let d = usb_device(target)
     if mouse_usb_probe(h, mut d) { out.push(move d) }
@@ -274,9 +267,12 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     let charging: Vec<u64> = []
     for target in usb_targets(head) {
         if seen.contains(target.key) { continue }
-        if target.role.kind == "Plain" {
+        if target.role.kind == "SharkEar" { continue }
+        if target.role.kind == "Shark" {
+            // Listed as found and read once it speaks; what is known already stays.
             let d = usb_device(target)
-            plain_mouse(mut d)
+            shark_found(mut d)
+            for past in old { if past.id == d.id && txt(past, "usb_path") == txt(d, "usb_path") { d = past.clone() } }
             devices.push(move d)
             let _new = seen.insert(target.key.clone())
             continue
@@ -310,8 +306,19 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
         if opened.contains(usb_id) { continue }
         result.notice = "HID · ${hex_text(usb_id / 65536, 4)}:${hex_text(usb_id % 65536, 4)} · Không thể mở thiết bị"
     }
-    result.devices = mouse_merge_links(move devices)
+    result.devices = mouse_merge_links(shark_drop_silent(move devices))
     move result
+}
+
+/// Opens the second interface of an Attack Shark mouse. 0 when there is none.
+fn usb_open_ear(d: Device) -> u64 needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
+    if head == 0 { return 0 }
+    defer Usb.free(head)
+    for target in usb_targets(head) {
+        if target.role.kind == "SharkEar" && usb_text(target.info.serial) == txt(d, "serial") { return usb_open(target.info) }
+    }
+    0
 }
 
 /// Opens the interface a mouse was found on. 0 when it is gone.
@@ -331,7 +338,7 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
     let path = txt(d, "usb_path")
     if flag(d, "is_demo") || path.is_empty() { return false }
     let kind = txt(d, "usb_kind")
-    if kind == "Plain" { return op is "PollStatus" | "SyncDeviceOnOpen" | "RefreshDevice" }
+    if kind == "Shark" && op == "PollStatus" { return true }
     if !d.online && kind == "keyboard" && !(op is "PollStatus" | "SyncDeviceOnOpen") { return false }
     let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
     if head == 0 { return false }
@@ -343,6 +350,11 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
         if h == 0 { return false }
         defer Usb.close(h)
         if kind == "keyboard" { return kb_usb_send(h, mut d, op, args) }
+        if kind == "Shark" {
+            let ear = usb_open_ear(d)
+            defer { if ear != 0 { Usb.close(ear) } }
+            return provide { MousePort.Hid } { shark_send(h, ear, mut d, op, args) }
+        }
         return provide { MousePort.Hid } { mouse_usb_send(h, mut d, op, args) }
     }
     false

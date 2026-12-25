@@ -1,0 +1,484 @@
+namespace gearapp
+
+// Attack Shark mice with a Beken radio (USB 1D57:FA5x cable, FA6x receiver). Settings are feature
+// reports of one interface; battery, sleep, buttons pressed on the mouse and answers to writes are
+// 5-byte input reports of a second one: 3, model, event, two values. The mouse stores every write.
+// Only the reports below are ever sent: 0x10 would restart the mouse into its firmware loader.
+
+const SHARK_DPI: u8 = 4
+const SHARK_LIGHT: u8 = 5
+const SHARK_RATE: u8 = 6
+const SHARK_KEYS: u8 = 8
+const SHARK_VERSION: u8 = 11
+/// The mouse reports its battery every 2 s while it is awake.
+const SHARK_SILENCE: u64 = 7000 * MS
+const SHARK_ANY_NAME: str = "Attack Shark"
+
+fn shark_usb(vid: u64, pid: u64) -> bool { vid == 0x1d57 && ((pid >= 0xfa50 && pid <= 0xfa5f) || (pid >= 0xfa60 && pid <= 0xfa6f)) }
+
+fn shark_receiver(pid: u64) -> bool { pid is 0xfa60 | 0xfa62 | 0xfa65 }
+
+// Name for the model byte of the input reports. 0x10 is R1, but X3 and X6 of some batches send it too.
+fn shark_model(code: u64) -> str {
+    let model = match code {
+        0x55 => "X11", 0x07 => "X11 SE", 0xbe => "X11 Pro", 0x4d => "X3", 0x4e => "X3 Max", 0x01 => "X3 Pro", 0x85 => "X6"
+        0xb1 => "X1", 0x02 => "X8 SE", 0x06 => "X8 Plus", 0x08 => "X8 Pro", 0x04 => "G3", 0x0e => "G3 Pro"
+        0xea => "V3", 0xe5 => "V3 Pro", 0x03 => "V5 SE", 0x24 => "V6"
+        _ => return SHARK_ANY_NAME
+    }
+    "Attack Shark $model"
+}
+
+// The cables of these three have an ID of their own; FA61 is shared like the receiver.
+fn shark_cable_model(pid: u64) -> u64 { match pid { 0xfa55 => 0x55, 0xfa50 => 0x4d, 0xfa56 => 0x85, _ => 0 } }
+
+fn shark_length(id: u8) -> u64 { match id { 4 => 56, 5 => 15, 6 => 9, 8 => 59, _ => 8 } }
+
+// Where the 16-bit sum of the bytes from 3 on is stored, 0 for reports without one.
+fn shark_sum_at(id: u8) -> u64 { match id { 4 => 50, 5 => 11, 8 => 57, _ => 0 } }
+
+fn shark_sum(b: [u8], end: u64) -> u64 {
+    let sum = 0u64
+    for i in 3..end { sum += mval(b, i) }
+    sum % 65536
+}
+
+fn shark_seal(mut b: Vec<u8>) {
+    let at = shark_sum_at(b[0])
+    b[1] = mbyte(shark_length(b[0]))
+    b[2] = 1
+    if at == 0 { return }
+    let sum = shark_sum(b, at)
+    b[at] = mbyte(sum / 256)
+    b[at + 1] = mbyte(sum)
+}
+
+/// A whole and undamaged report of the first profile, padded to its nominal length.
+fn shark_accept(id: u8, raw: [u8], count: u64) -> Vec<u8> {
+    let size = shark_length(id)
+    let sum_at = shark_sum_at(id)
+    let least = if sum_at > 0 { sum_at + 2 } else { 5 }
+    if count < least || raw[0] != id { return [] }
+    // Receivers may add two bytes to the length, and some mice leave the padding out.
+    let told = mval(raw, 1)
+    if told + 4 < size || told > size + 2 { return [] }
+    if id != SHARK_VERSION && raw[2] != 1 { return [] }
+    if id == SHARK_RATE && mval(raw, 3) + mval(raw, 4) != 255 { return [] }
+    if sum_at > 0 && mbe(raw, sum_at) != shark_sum(raw, sum_at) { return [] }
+    let b = Vec.filled<u8>(size, 0)
+    for i in 0..std.num.min(count, size) { b[i] = raw[i] }
+    move b
+}
+
+fn shark_set(h: u64, b: [u8]) -> bool needs { MousePort } {
+    // Reading can stall the next write for a moment.
+    for pause in [100i64, 300, 0] {
+        if MousePort.feature(h, b) >= 0 { return true }
+        // Some mice declare the report without its padding.
+        let short = shark_sum_at(b[0]) + 2
+        if short > 2 && short < b.len() && MousePort.feature(h, b[..short]) >= 0 { return true }
+        if pause > 0 { MousePort.wait(pause) }
+    }
+    false
+}
+
+/// Reads one report: ask for it, wait until the radio has it, take it. Nothing when the mouse sleeps.
+fn shark_ask(h: u64, id: u8, wired: bool) -> Vec<u8> needs { MousePort } {
+    let size = shark_length(id)
+    for _try in 0..2u64 {
+        if !shark_set(h, [0xa0, id, mbyte(size), 0, if id == SHARK_VERSION { 0 } else { 1 }, 0, 0, 0]) { return [] }
+        MousePort.wait(if wired { 100 } else { 500 })
+        for _poll in 0..4u64 {
+            let ready = Vec.filled<u8>(shark_room(8), 0)
+            ready[0] = 0xa0
+            if MousePort.get_feature(h, mut ready) >= 2 && ready[1] == 1 {
+                let raw = Vec.filled<u8>(shark_room(if wired { size } else { size + 2 }), 0)
+                raw[0] = id
+                let count = MousePort.get_feature(h, mut raw)
+                if count > 0 {
+                    let b = shark_accept(id, raw, count.to_u64())
+                    if !b.is_empty() { return b }
+                }
+            }
+            MousePort.wait(100)
+        }
+    }
+    []
+}
+
+// Windows wants room for the longest report of the interface, elsewhere the length goes to the mouse.
+fn shark_room(size: u64) -> u64 { if std.os.windows() { 132 } else { size } }
+
+/// Writes one report. The mouse confirms it on the second interface `m`; without a confirmation
+/// (cables do not always send one) the report is read back and compared.
+fn shark_put(h: u64, m: u64, b: Vec<u8>, wired: bool) -> bool needs { MousePort } {
+    let end = if shark_sum_at(b[0]) > 0 { shark_sum_at(b[0]) } else { 5 }
+    let reply = Vec.filled<u8>(64, 0)
+    // The radio starts again for a new polling rate; a second write would interrupt that.
+    for _try in 0..(if b[0] == SHARK_RATE { 1u64 } else { 3u64 }) {
+        for _old in 0..64u64 { if m == 0 || MousePort.read(m, mut reply, 0) <= 0 { break } }
+        if !shark_set(h, b) { return false }
+        let left = if m == 0 { 0u64 } else if wired { 4u64 } else { 12u64 }
+        let refused = false
+        while left > 0 {
+            let count = MousePort.read(m, mut reply, 60)
+            if count < 0 { break }
+            if count < 4 || reply[0] != 3 || reply[2] != 0x50 { left -= 1; continue }
+            if reply[3] == 0 { return true }
+            refused = true
+            break
+        }
+        if refused { continue }
+        let now = shark_ask(h, b[0], wired)
+        if now.len() < end { continue }
+        let same = true
+        for i in 3..end { if now[i] != b[i] { same = false } }
+        if same { return true }
+    }
+    false
+}
+
+// The PAW3311 wants its own code for each 50 DPI; above 10,000 the same codes count two or four times.
+fn shark_code(step: u64) -> u64 { if step == 6 { 6 } else { step * 50000 / 42501 } }
+
+struct SharkDpi { code: u64 = 0, mid: u64 = 0, high: u64 = 0 }
+
+fn shark_encode(dpi: u64) -> SharkDpi {
+    if dpi <= 10000 { return SharkDpi { code: shark_code(dpi / 50) } }
+    if dpi <= 12000 { return SharkDpi { code: shark_code(dpi / 100), mid: 1 } }
+    if dpi <= 20000 { return SharkDpi { code: shark_code(dpi / 100), high: 1 } }
+    SharkDpi { code: shark_code(dpi / 200), mid: 1, high: 1 }
+}
+
+// 0 for a code the sensor does not have.
+fn shark_decode(code: u64, mid: u64, high: u64) -> u64 {
+    if mid > 1 { return 0 }
+    for step in 1..201u64 { if shark_code(step) == code { return step * 50 * (mid + 1) * (high + 1) } }
+    0
+}
+
+/// "linear" keeps DPI / 50 - 1 in 16 bits (X3, X6), "table" the codes of the PAW3311 (X11, R1).
+/// Empty when the stages make no sense in either, so that they are never rewritten.
+fn shark_layout(model: u64, b: Vec<u8>) -> str {
+    let table = true
+    let linear = true
+    let far = false
+    let stages = 0u64
+    for i in 0..8u64 {
+        if (mval(b, 5) >> i) % 2 == 0 { continue }
+        stages += 1
+        if shark_decode(mval(b, 8 + i), mval(b, 16 + i), (mval(b, 6) >> i) % 2) == 0 { table = false }
+        if mval(b, 16 + i) * 256 + mval(b, 8 + i) > 839 { linear = false }
+        if b[16 + i] > 1 { far = true }
+    }
+    if b[6] != b[7] { table = false }
+    // In the linear layout these are two switches.
+    if b[6] > 1 || b[7] > 1 { linear = false }
+    if stages == 0 || b[24] == 0 || b[24] > 8 || (mval(b, 5) >> (mval(b, 24) - 1)) % 2 == 0 { return "" }
+    if model is 0x55 | 0x07 { return if table { "table" } else { "" } }
+    if model is 0x4d | 0x85 || far { return if linear { "linear" } else { "" } }
+    // The two disagree on the meaning of this byte too: how the light shows a new stage.
+    if table && b[49] == 2 { return "table" }
+    if linear && b[49] == 1 { "linear" } else { "" }
+}
+
+// The k-th stage in use, as its number in the report.
+fn shark_stage(mask: u64, k: u64) -> u64 {
+    let left = k
+    for i in 0..8u64 {
+        if (mask >> i) % 2 == 0 { continue }
+        if left == 0 { return i }
+        left -= 1
+    }
+    0
+}
+
+fn shark_stage_index(mask: u64, slot: u64) -> u64 {
+    let k = 0u64
+    for i in 0..slot { k += (mask >> i) % 2 }
+    k
+}
+
+fn shark_read_stages(mut d: Device, b: Vec<u8>) {
+    let layout = shark_layout(num(d, "shark_model"), b)
+    d.t.insert("shark_layout", layout.clone())
+    if layout.is_empty() { return }
+    let table = layout == "table"
+    let mask = mval(b, 5)
+    let k = 0u64
+    for i in 0..8u64 {
+        if (mask >> i) % 2 == 0 { continue }
+        let dpi = if table { shark_decode(mval(b, 8 + i), mval(b, 16 + i), (mval(b, 6) >> i) % 2) } else { (mval(b, 16 + i) * 256 + mval(b, 8 + i) + 1) * 50 }
+        d.n.insert("dpi_$k", dpi)
+        d.n.insert("color_$k", mbe(b, 25 + i * 3) * 256 + mval(b, 27 + i * 3))
+        k += 1
+    }
+    d.n.insert("dpi_count", k)
+    d.n.insert("stage_mask", mask)
+    d.n.insert("active_dpi_index", shark_stage_index(mask, mval(b, 24) - 1))
+    d.n.insert("ripple_control", mflag(b[4] != 0))
+    d.n.insert("angle_snapping", if table { mval(b, 3) % 2 } else { mval(b, 6) })
+    d.n.insert("motion_sync", if table { 0 } else { mval(b, 7) })
+    d.n.insert("lod_level", mval(b, 3) + 1)
+}
+
+fn shark_read_light(mut d: Device, b: Vec<u8>) {
+    let mode = mval(b, 3) / 16
+    let pace = mval(b, 4) % 16
+    let bright = mval(b, 5) % 16
+    d.n.insert("dpi_led_enabled", mflag(mode != 0))
+    d.n.insert("dpi_led_mode", if mode is 2 | 4 | 6 { 2 } else { 1 })
+    d.n.insert("dpi_led_brightness", if bright > 6 { 2 } else { mflag(bright > 3) })
+    d.n.insert("dpi_led_speed", if pace >= 4 { 0 } else if pace >= 2 { 1 } else { 2 })
+    d.n.insert("sleep_enabled", 1)
+    d.n.insert("sleep_secs", mval(b, 9) * 30)
+    d.n.insert("debounce_ms", mval(b, 10) * 2)
+}
+
+fn shark_bind(b: [u8]) -> MouseBind {
+    let name = match b[0] {
+        1 => "Disabled", 2 => "LeftClick", 3 => "RightClick", 4 => "MiddleClick", 5 => "SideBack", 6 => "SideForward", 7 => "DoubleClick"
+        9 => "ScrollUp", 10 => "ScrollDown", 11 => "ScrollLeft", 12 => "ScrollRight", 13 => "DpiCycle", 14 => "DpiUp", 15 => "DpiDown"
+        0x11 => return MouseBind { name: "KeyCombo", mods: mval(b, 1), key: mval(b, 2) }
+        0x16 => "PrevTrack", 0x17 => "NextTrack", 0x18 => "PlayPause", 0x1a => "Mute", 0x1b => "VolumeUp", 0x1c => "VolumeDown"
+        _ => "Other"
+    }
+    MouseBind { name }
+}
+
+// Three bytes, or nothing for what these mice cannot do.
+fn shark_key_entry(bind: MouseBind) -> Vec<u8> {
+    let code: u8 = match bind.name {
+        "Disabled" => 1, "LeftClick" => 2, "RightClick" => 3, "MiddleClick" => 4, "SideBack" => 5, "SideForward" => 6, "DoubleClick" => 7
+        "ScrollUp" => 9, "ScrollDown" => 10, "ScrollLeft" => 11, "ScrollRight" => 12, "DpiCycle" => 13, "DpiUp" => 14, "DpiDown" => 15
+        "KeyCombo" => return [0x11, mbyte(bind.mods), mbyte(bind.key)]
+        "PrevTrack" => 0x16, "NextTrack" => 0x17, "PlayPause" => 0x18, "Mute" => 0x1a, "VolumeUp" => 0x1b, "VolumeDown" => 0x1c
+        _ => return []
+    }
+    [code, 0, 0]
+}
+
+// Place of a button in the report, by its index in `mouse_slots`.
+fn shark_key_at(d: Device, slot: u64) -> u64 {
+    let place = match slot { 3 => 7, 4 => 6, 5 => num(d, "shark_dpi_key", 5), 6 => 5, 7 => 4, _ => slot }
+    3 + place * 3
+}
+
+// The sensor, limits and buttons which the model and the layout of its settings tell.
+fn shark_identify(mut d: Device) {
+    let model = num(d, "shark_model")
+    let layout = txt(d, "shark_layout")
+    let name = shark_model(model)
+    let sensor = ""
+    let slots = "0 1 2 3 4"
+    if layout == "table" {
+        sensor = "SharkPaw3311"
+        if model is 0x55 | 0x07 { slots = "0 1 2 3 4 5"; d.n.insert("shark_dpi_key", 5) }
+        if model is 0x10 | 0 { name = "Attack Shark R1"; sensor = "Paw3311"; slots = "0 1 2 3 4 5"; d.n.insert("shark_dpi_key", 3) }
+    } else {
+        if model == 0x4d { sensor = "Paw3395" }
+        if model == 0x85 { sensor = "SharkPaw3395"; slots = "0 1 2 3 4 7 6" }
+        if model is 0x10 | 0 && layout == "linear" { sensor = "SharkPaw3395"; name = "Attack Shark X3 / X6" }
+    }
+    mouse_set_model(mut d, UsbModel { name, sensor, led: flag(d, "has_dpi_led"), far: false })
+    d.t.insert("mouse_slots", slots)
+    // X3 and X6 of the shared model byte keep different things in the same place.
+    d.n.insert("no_angle_snapping", mflag(layout == "linear" && !(model is 0x4d | 0x85)))
+    d.n.insert("no_motion_sync", mflag(layout != "linear"))
+    d.n.insert("no_ripple", mflag(layout.is_empty()))
+    d.n.insert("no_led_brightness", mflag(layout == "linear"))
+}
+
+/// Listed at once, without asking anything: a receiver only knows its mouse after the mouse said something.
+fn shark_found(mut d: Device) {
+    let pid = num(d, "usb_pid")
+    let wired = !shark_receiver(pid)
+    d.n.insert("shark_model", shark_cable_model(pid))
+    d.n.insert("unread", 1)
+    d.name = shark_model(shark_cable_model(pid))
+    mouse_set_link(mut d, mflag(wired) * 2)
+    if !wired { mouse_set_sleeping(mut d) }
+    mouse_describe(mut d)
+}
+
+/// While the mouse is on its cable, its receiver hears nothing and need not be listed.
+fn shark_drop_silent(move devices: Vec<Device>) -> Vec<Device> {
+    let cable = false
+    for d in devices { if txt(d, "usb_kind") == "Shark" && flag(d, "is_wired") { cable = true } }
+    let out: Vec<Device> = []
+    for d in move devices { if !cable || txt(d, "usb_kind") != "Shark" || d.online { out.push(move d) } }
+    move out
+}
+
+/// Reads everything. `false` when the mouse did not answer.
+fn shark_read(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let wired = flag(d, "is_wired")
+    let rate = shark_ask(h, SHARK_RATE, wired)
+    // Asleep, or a mouse that cannot be read at all: that one stays listed with its battery only.
+    if rate.is_empty() {
+        d.n.insert("shark_tries", num(d, "shark_tries") + 1)
+        if num(d, "shark_tries") < 4 { return false }
+    }
+    let battery = num(d, "battery", 255)
+    let charging = num(d, "charging")
+    mouse_defaults(mut d)
+    if battery < 255 { d.n.insert("battery", battery); d.n.insert("charging", charging) }
+    d.n.insert("dpi_count", 0)
+    d.n.insert("profile_count", 1)
+    d.n.insert("no_sensor_mode", 1)
+    d.n.insert("sleep_always", 1)
+    let stages: Vec<u8> = if rate.is_empty() { [] } else { shark_ask(h, SHARK_DPI, wired) }
+    let light: Vec<u8> = if rate.is_empty() { [] } else { shark_ask(h, SHARK_LIGHT, wired) }
+    let keys: Vec<u8> = if rate.is_empty() { [] } else { shark_ask(h, SHARK_KEYS, wired) }
+    let version: Vec<u8> = if rate.is_empty() { [] } else { shark_ask(h, SHARK_VERSION, wired) }
+    // The radio dropped out in the middle.
+    if !rate.is_empty() && (stages.is_empty() || light.is_empty() || keys.is_empty()) {
+        d.n.insert("shark_tries", num(d, "shark_tries") + 1)
+        if num(d, "shark_tries") < 4 { return false }
+    }
+    d.t.insert("shark_layout", "")
+    mouse_set_link(mut d, mflag(wired) * 2)
+    if rate.is_empty() { d.rates = [] } else { d.n.insert("polling_rate_hz", compx_rate_hz(mval(rate, 3))) }
+    if !stages.is_empty() { shark_read_stages(mut d, stages) }
+    d.n.insert("has_dpi_led", mflag(!light.is_empty() && !txt(d, "shark_layout").is_empty()))
+    d.n.insert("no_debounce", mflag(light.is_empty()))
+    d.n.insert("supports_mouse_sleep", mflag(!light.is_empty()))
+    shark_identify(mut d)
+    if !light.is_empty() { shark_read_light(mut d, light) }
+    if keys.is_empty() { d.t.insert("mouse_slots", "") }
+    for slot in mouse_slot_list(d) {
+        let at = shark_key_at(d, slot)
+        d.t.insert("binding_$slot", mouse_bind_text(shark_bind(keys[at..at + 3])))
+    }
+    if !version.is_empty() { d.t.insert("firmware", "${hex_text(mval(version, 2), 1)}.${hex_text(mval(version, 3), 2)}") }
+    d.online = true
+    let _done = d.n.remove("unread")
+    let _none = d.n.remove("shark_tries")
+    mouse_describe(mut d)
+    true
+}
+
+/// Takes in a report the mouse sent by itself. `true` when it changed something.
+fn shark_hear(mut d: Device, b: [u8]) -> bool {
+    if b.len() < 5 || b[0] != 3 { return false }
+    let before = d.clone()
+    let a = mval(b, 3)
+    let v = mval(b, 4)
+    let model = mval(b, 1)
+    let asleep = b[2] == 0x40 && a == 0
+    if model != num(d, "shark_model") && b[2] is 0x40 | 0x10 && !asleep {
+        // Another mouse on this receiver, or the first word of this one.
+        d.n.insert("shark_model", model)
+        d.name = shark_model(model)
+        d.n.insert("unread", 1)
+        let _again = d.n.remove("shark_tries")
+    }
+    if asleep { mouse_set_sleeping(mut d) } else if !d.online {
+        d.online = true
+        mouse_set_link(mut d, num(d, "is_wired") * 2)
+        // Rates and the sleep timer stay hidden on a mouse that could not be read.
+        if !flag(d, "unread") {
+            if num(d, "polling_rate_hz") == 0 { d.rates = [] }
+            if flag(d, "no_debounce") { d.n.insert("supports_mouse_sleep", 0) }
+        }
+    }
+    match b[2] {
+        0x40 => if a > 0 && v <= 100 {
+            // The X11 tells percent, the others tenths.
+            if v > 10 { d.n.insert("battery_percent", 1) }
+            let level = if a == 2 { 100u64 } else if model == 0x55 || flag(d, "battery_percent") { v } else { v * 10 }
+            d.n.insert("battery", level)
+            d.n.insert("charging", mflag(a == 3))
+        }
+        0x10 => if a >= 1 && a <= 8 && (num(d, "stage_mask") >> (a - 1)) % 2 == 1 { d.n.insert("active_dpi_index", shark_stage_index(num(d, "stage_mask"), a - 1)) }
+        0x20 => if a is 1 | 2 | 4 | 8 { d.n.insert("polling_rate_hz", compx_rate_hz(a)) }
+        _ => {}
+    }
+    mouse_describe(mut d)
+    before != d
+}
+
+// A settings report of the mouse with one change in it; nothing when it cannot take the change.
+fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
+    let on = mflag(a.enabled)
+    let table = txt(d, "shark_layout") == "table"
+    let model = num(d, "shark_model")
+    if b[0] == SHARK_DPI && shark_layout(model, b) != txt(d, "shark_layout") { return [] }
+    let slot = shark_stage(mval(b, 5), a.stage_index)
+    match op {
+        "SetActiveDpiStage" => b[24] = mbyte(slot + 1)
+        "SetStageDpi" => if table {
+            let code = shark_encode(a.dpi)
+            b[8 + slot] = mbyte(code.code)
+            b[16 + slot] = mbyte(code.mid)
+            let bit = 1u64 << slot
+            let high = (mval(b, 6) & (255 - bit)) | (bit * code.high)
+            b[6] = mbyte(high)
+            b[7] = mbyte(high)
+        } else {
+            b[8 + slot] = mbyte(a.dpi / 50 - 1)
+            b[16 + slot] = mbyte((a.dpi / 50 - 1) / 256)
+        }
+        "SetStageColor" => for i in 0..3u64 { b[25 + slot * 3 + i] = a.color[i] }
+        "SetRippleControl" => b[4] = mbyte(on)
+        "SetMotionSync" => b[7] = mbyte(on)
+        "SetLod" => b[3] = mbyte(a.level - 1)
+        "SetAngleSnapping" => {
+            if !table { b[6] = mbyte(on) }
+            // On the X3 this byte is the lift-off distance.
+            if model != 0x4d { b[3] = mbyte((mval(b, 3) & 0xf0) + on) }
+        }
+        "SetSleep" => b[9] = mbyte(a.secs / 30)
+        "SetDebounceMs" => b[10] = mbyte(a.ms / 2)
+        "SetDpiLed" => {
+            // The two effects in the colour of the active stage.
+            let mode = if !a.enabled { 0u64 } else if a.mode == 2 { 6 } else { 5 }
+            let bright = if table && mode == 5 { [2u64, 5, 8][a.brightness] } else { 8 }
+            b[3] = mbyte(mode * 16)
+            b[4] = mbyte((mval(b, 4) & 0xf0) + [5u64, 3, 1][a.speed])
+            b[5] = mbyte((mval(b, 5) & 0xf0) + bright)
+        }
+        "SetButtonBinding" => {
+            let entry = shark_key_entry(a.bind)
+            let at = shark_key_at(d, a.slot)
+            for i in 0..3u64 { b[at + i] = entry[i] }
+            // Without a left button the mouse could not be used to put it back.
+            let left = false
+            for i in 0..18u64 { if b[3 + i * 3] == 2 { left = true } }
+            if !left { return [] }
+        }
+        _ => return []
+    }
+    shark_seal(mut b)
+    move b
+}
+
+// What these mice can store of a requested value.
+fn shark_round(mut a: MouseArgs, op: str) {
+    if op == "SetStageDpi" && a.dpi > 10000 { a.dpi = if a.dpi > 20000 { a.dpi / 200 * 200 } else { a.dpi / 100 * 100 } }
+    if op == "SetSleep" { a.enabled = true; a.secs = std.num.clamp(a.secs / 30, 1, 60) * 30 }
+    if op == "SetDebounceMs" { a.ms = std.num.clamp(a.ms / 2, 2, 25) * 2 }
+}
+
+fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs { MousePort } {
+    // Battery, sleep and what the buttons change arrive by themselves.
+    if op == "PollStatus" || (op == "SyncDeviceOnOpen" && !flag(d, "unread")) || (op is "SyncDeviceOnOpen" | "RefreshDevice" && !d.online) { return true }
+    if op is "SyncDeviceOnOpen" | "RefreshDevice" { return shark_read(h, mut d) }
+    if !d.online || flag(d, "unread") { return false }
+    let .Some(request) = mouse_request(d, op, args) else { return false }
+    let wired = flag(d, "is_wired")
+    shark_round(mut request, op)
+    let frame: Vec<u8> = []
+    if op == "SetPollingRate" {
+        let code = compx_rate_code(request.hz)
+        frame = [SHARK_RATE, 9, 1, mbyte(code), mbyte(255 - code), 0, 0, 0, 0]
+    } else {
+        // Every edit starts from what the mouse has now, so that everything else survives.
+        let old = shark_ask(h, if op == "SetButtonBinding" { SHARK_KEYS } else if op is "SetSleep" | "SetDebounceMs" | "SetDpiLed" { SHARK_LIGHT } else { SHARK_DPI }, wired)
+        if old.is_empty() { return false }
+        frame = shark_edit(d, op, request, move old)
+    }
+    if frame.is_empty() || !shark_put(h, m, frame, wired) { return false }
+    mouse_apply(mut d, op, request)
+    true
+}

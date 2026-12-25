@@ -142,6 +142,9 @@ priv layer FakePort(state: u64): MousePort {
         std.hot.box_put<FakeMouse>(state, move m)
         count
     }
+    fn feature(h: u64, b: [u8]) -> i32 { -1 }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { -1 }
+    fn wait(ms: i64) {}
 }
 
 priv fn take_writes(state: u64) -> Vec<Vec<u8>> {

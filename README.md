@@ -61,7 +61,16 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 - G502 HERO, G502 Lightspeed, G502 Proteus Core và G502 Proteus Spectrum
 - G502 X, G502 X Lightspeed và G502 X Plus
-- **Mới:** M110. Chuột này không có thiết lập để chỉnh, GearApp chỉ hiện thông tin và trang kiểm tra nút. Một số mẫu B100 và M100 dùng chung mã nên cũng hiện là M110.
+
+#### Attack Shark
+
+**Mới.** Phần này mới chạy với chuột mô phỏng, chưa thử trên chuột thật.
+
+- X11, X11 SE, R1, X3 và X6: DPI, tần số quét, cảm biến, thời gian ngủ, chức năng nút, đèn và pin
+- R6 và R5 Ultra: DPI, tần số quét đến 8K, cảm biến, 4 hồ sơ và pin. Chưa đổi được chức năng nút
+- Mẫu khác dùng đầu thu 2.4 GHz của Attack Shark: GearApp chỉ cho chỉnh những gì đọc được từ chuột. Có mẫu chỉ hiện tên và pin
+
+Khi dùng không dây, chuột đang ngủ không trả lời. Di chuyển chuột để GearApp đọc cài đặt.
 
 ### Bàn phím
 

@@ -11,6 +11,9 @@ fn sensor_label(sensor: str) -> str {
         "Paw3395Se" => "PAW3395 SE"
         "Paw3315" => "PAW3315"
         "Paw3311" => "PAW3311"
+        "SharkPaw3311" => "PAW3311"
+        "SharkPaw3395" => "PAW3395"
+        "SharkPaw3950" => "PAW3950"
         "Paw3320" => "PAW3320"
         "Core26K" => "Core 26K"
         "Hero25K" => "HERO 25K"
@@ -23,6 +26,8 @@ fn sensor_max_dpi(sensor: str) -> u64 {
     match sensor {
         "Paw3955Master" => 45000
         "Paw3950Ultra" => 42000
+        "SharkPaw3950" => 42000
+        "SharkPaw3311" => 22000
         "Paw3950" => 30000
         "Paw3950Dm" => 30000
         "Hero25K" => 25600
@@ -50,6 +55,7 @@ fn sensor_lod_steps(sensor: str) -> Vec<u64> {
         "Paw3955Master" => [107, 208, 309, 410, 511, 612, 713, 814, 915, 1016, 1117]
         "Paw3950" => [307, 110, 220]
         "Paw3950Dm" => [307, 110, 220]
+        "SharkPaw3950" => [307, 110, 220]
         "Paw3395Ultra" => [110, 220]
         "Paw3395" => [110, 220]
         "Paw3395Se" => [110, 220]

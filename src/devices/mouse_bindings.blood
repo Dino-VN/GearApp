@@ -12,6 +12,12 @@ fn mouse_slots() -> Vec<str> {
     ["Left", "Right", "Middle", "Back", "Forward", "Dpi", "DpiDown", "DpiUp", "Profile", "ScrollLeft", "ScrollRight"]
 }
 
+/// The buttons this mouse can assign, as places in `mouse_slots`.
+fn mouse_slot_list(d: Device) -> Vec<u64> {
+    if d.t.contains("mouse_slots") { return [std.num.parse_u64(n) ?? 0 for n in txt(d, "mouse_slots").split(" ") if !n.is_empty()] }
+    [i for i in 0..(if flag(d, "is_logitech") { 11u64 } else { 6u64 })]
+}
+
 fn mouse_slot_index(slot: str) -> u64 {
     let slots = mouse_slots()
     for i in 0..slots.len() {

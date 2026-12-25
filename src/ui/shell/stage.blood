@@ -54,7 +54,7 @@ fn stage_heading(s: State, d: Device, wide: bool, p: Palette, mut v: ui.View<Msg
                 icon(mut v, "i", if is_wired(d) { .StudioUsb } else { .Radio }, 16.0, p.sub)
                 say(mut v, "t", link_text(s, d), size, F_REG, p.sub)
             }
-            if d.online && ((d.kind == "mouse" && !flag(d, "is_plain")) || d.n.contains("battery")) {
+            if d.online && (d.kind == "mouse" || d.n.contains("battery")) {
                 let charging = flag(d, "charging")
                 v.row("battery", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
                     icon(mut v, "i", if charging { .Bolt } else { .Battery }, 19.0, p.charge)

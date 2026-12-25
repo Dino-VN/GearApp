@@ -4,11 +4,17 @@ namespace gearapp
 service MousePort {
     fn write(h: u64, b: [u8]) -> i32
     fn read(h: u64, mut b: [u8], ms: i32) -> i32
+    fn feature(h: u64, b: [u8]) -> i32
+    fn get_feature(h: u64, mut b: [u8]) -> i32
+    fn wait(ms: i64)
 }
 
-layer MousePort.Hid: MousePort needs { Usb } {
+layer MousePort.Hid: MousePort needs { Usb, std.sys.Clock } {
     fn write(h: u64, b: [u8]) -> i32 { Usb.write(h, b) }
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 { Usb.read(h, mut b, ms) }
+    fn feature(h: u64, b: [u8]) -> i32 { Usb.feature(h, b) }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { Usb.get_feature(h, mut b) }
+    fn wait(ms: i64) { std.time.sleep(std.time.millis(ms)) }
 }
 
 fn mbyte(n: u64) -> u8 { (n % 256).to_u8() }
@@ -103,10 +109,12 @@ fn mouse_describe(mut d: Device) {
     let protocol = match txt(d, "usb_kind") {
         "COMPX" => "ATK COMPX HID"
         "BitMouse" => "ATK BitMouse HID"
+        "Shark" => "Attack Shark HID"
+        "SharkR" => "Attack Shark R HID"
         _ => "Logitech HID++ 2.0"
     }
     let firmware = txt(d, "firmware")
-    d.info = "${txt(d, "sensor")} · $protocol"
+    d.info = if txt(d, "sensor").is_empty() { protocol.clone() } else { "${txt(d, "sensor")} · $protocol" }
     if !firmware.is_empty() { d.info.push(" · FW $firmware") }
     d.t.insert("protocol", protocol)
     d.status = if d.n.contains("battery") { "${num(d, "battery")}%" } else if d.online { "Online" } else { "Sleeping" }
@@ -119,6 +127,7 @@ fn mouse_usb_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
         "COMPX" => compx_probe(h, mut d)
         "BitMouse" => bit_probe(h, mut d)
         "HID++" => logi_probe(h, mut d)
+        "SharkR" => shark_r_probe(h, mut d)
         _ => false
     }
     if ok { mouse_describe(mut d) }
@@ -131,6 +140,7 @@ fn mouse_usb_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
         "COMPX" => compx_poll(h, mut d)
         "BitMouse" => bit_poll(h, mut d)
         "HID++" => logi_poll(h, mut d)
+        "SharkR" => shark_r_poll(h, mut d)
         _ => false
     }
     if ok { mouse_describe(mut d) }
@@ -171,13 +181,18 @@ struct MouseArgs {
 }
 
 fn mouse_supports(d: Device, op: str) -> bool {
-    if flag(d, "is_plain") { return false }
     if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
     if flag(d, "is_logitech") {
         return op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetProfile" | "SetAngleSnapping" | "SetButtonBinding"
     }
     if op == "SetLongRange" { return flag(d, "has_long_range") }
     if op == "SetDpiLed" { return flag(d, "has_dpi_led") }
+    if op == "SetButtonBinding" { return !mouse_slot_list(d).is_empty() }
+    if op == "SetSensorMode" { return !flag(d, "no_sensor_mode") }
+    if op == "SetMotionSync" { return !flag(d, "no_motion_sync") }
+    if op == "SetRippleControl" { return !flag(d, "no_ripple") }
+    if op == "SetAngleSnapping" { return !flag(d, "no_angle_snapping") }
+    if op == "SetDebounceMs" { return !flag(d, "no_debounce") }
     true
 }
 
@@ -191,8 +206,9 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         let kind = txt(d, "usb_kind")
         let known = if logitech { !logi_key_entry(request.bind).is_empty() }
             else if kind == "BitMouse" { !bit_key_entry(request.bind).is_empty() }
+            else if kind == "Shark" { !shark_key_entry(request.bind).is_empty() }
             else { !compx_key_entry(request.bind).is_empty() }
-        if !known || slot >= (if logitech { 11 } else { 6 }) { return .None }
+        if !known || !mouse_slot_list(d).contains(slot) { return .None }
         return .Some(MouseArgs { slot, bind: request.bind })
     }
     let a = try { std.json.decode<MouseArgs>(args)? } catch { std.json.Bad { .. } => return .None }
@@ -268,6 +284,7 @@ fn mouse_usb_send(h: u64, mut d: Device, op: str, args: str) -> bool needs { Mou
         "COMPX" => compx_send(h, d, op, request)
         "BitMouse" => bit_send(h, d, op, request)
         "HID++" => logi_send(h, d, op, request)
+        "SharkR" => shark_r_send(h, d, op, request)
         _ => false
     }
     if !ok { return false }

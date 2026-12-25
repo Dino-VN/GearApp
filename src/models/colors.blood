@@ -30,6 +30,8 @@ fn v3_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), (
 // `(id, shell rgb)`, the default color first; empty for unknown series.
 fn color_variants(name: str) -> Vec<(str, u32)> {
     let m = std.text.ascii_lower_str(name)
+    // Attack Shark reuses the names X11 and R1; the paints below are ATK's.
+    if m.starts_with("attack shark") { return [] }
     let v2 = m.contains("2.0") || m.contains("v2") || m.contains("v3")
     if m.contains("g502") {
         let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))

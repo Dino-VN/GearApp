@@ -30,19 +30,19 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
     let w = panel_width(mut v)
     let logitech = flag(d, "is_logitech")
     let hz = num(d, "polling_rate_hz")
-    group(mut v, "polling", true, p) { mut v =>
+    if !d.rates.is_empty() { group(mut v, "polling", true, p) { mut v =>
         section_head(mut v, "head", tr(s, "Tần số gửi tín hiệu", "Polling rate"), .Some(help_msg(HELP_HZ)), "${group_digits(hz)} Hz", p)
         polling_segments(d, w, p, mut v)
         say(mut v, "note", polling_note(s, d), 12.0, F_REG, p.mut_text)
         if hz >= 4000 && !is_wired(d) {
             notice(mut v, "warn", tr(s, "4K–8K không dây tiêu thụ pin nhanh hơn đáng kể so với 1K Hz.", "4K–8K wireless consumes battery significantly faster than 1K Hz."), w, p)
         }
-    }
-    if !logitech {
+    } }
+    if !logitech && !flag(d, "no_debounce") {
         group(mut v, "debounce", false, p) { mut v =>
             let ms = num(d, "debounce_ms")
             section_head(mut v, "head", tr(s, "Độ trễ chống dội phím", "Debounce time"), .Some(help_msg(HELP_DEBOUNCE)), "$ms ms", p)
-            let choices: Vec<u64> = [0, 1, 2, 4, 8, 15]
+            let choices: Vec<u64> = if txt(d, "usb_kind") == "Shark" { [4, 6, 8, 12, 16, 24] } else { [0, 1, 2, 4, 8, 15] }
             let labels: Vec<str> = []
             let at: u64 = 255
             for i in 0..choices.len() {
@@ -52,9 +52,9 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
             segments_fill(mut v, "ms", w, labels, at, p) { i => write(d, "SetDebounceMs", "{\"ms\":${choices[i]}}") }
         }
     }
-    group(mut v, "sensor", false, p) { mut v =>
+    if !txt(d, "sensor").is_empty() { group(mut v, "sensor", false, p) { mut v =>
         section_head(mut v, "head", tr(s, "Cảm biến", "Sensor"), .None, txt(d, "sensor"), p)
-        if !logitech {
+        if !logitech && !flag(d, "no_sensor_mode") {
             let labels: Vec<str> = [tr(s, "Tiêu chuẩn", "Standard"), tr(s, "Thi đấu", "Competitive")]
             if flag(d, "supports_max_fps") {
                 let fast = txt(d, "sensor").contains("3950") || txt(d, "sensor").contains("3955")
@@ -63,32 +63,37 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
             seg_track(mut v, "mode", w, labels, std.num.min(num(d, "sensor_mode"), labels.len() - 1), p) { i => write(d, "SetSensorMode", "{\"mode\":$i}") }
         }
         if num(d, "lod_count") > 0 { mouse_lod(s, d, w, p, mut v) }
-    }
-    group(mut v, "motion", false, p) { mut v =>
+    } }
+    if !(flag(d, "no_motion_sync") && flag(d, "no_ripple") && flag(d, "no_angle_snapping")) { group(mut v, "motion", false, p) { mut v =>
         section_head(mut v, "head", tr(s, "Xử lý chuyển động", "Motion processing"), .None, "", p)
-        if !logitech {
+        if !logitech && !flag(d, "no_motion_sync") {
             let on = flag(d, "motion_sync")
             toggle_row(mut v, "sync", "Motion Sync", tr(s, "Đồng bộ tín hiệu cảm biến theo chu kỳ USB", "Sync sensor reads to USB polling ticks"),
                 .Some(help_msg(HELP_MOTION)), on, w, p, set_flag(d, "SetMotionSync", !on))
+        }
+        if !logitech && !flag(d, "no_ripple") {
             let ripple = flag(d, "ripple_control")
             toggle_row(mut v, "ripple", tr(s, "Lọc rung (Ripple Control)", "Ripple Control"), tr(s, "Giảm rung li ti ở mức DPI rất cao", "Smooth micro-jitter at high DPI"),
                 .Some(help_msg(HELP_RIPPLE)), ripple, w, p, set_flag(d, "SetRippleControl", !ripple))
         }
+        if !flag(d, "no_angle_snapping") {
         let snap = flag(d, "angle_snapping")
         toggle_row(mut v, "snap", tr(s, "Gióng thẳng (Angle Snapping)", "Angle Snapping"), tr(s, "Làm thẳng đường rê ngang/dọc khi vẽ", "Straighten horizontal/vertical sweeps"),
             .Some(help_msg(HELP_SNAP)), snap, w, p, set_flag(d, "SetAngleSnapping", !snap))
+        }
         if flag(d, "has_long_range") {
             let far = flag(d, "long_range_mode")
             toggle_row(mut v, "range", tr(s, "Chế độ tầm xa", "Long Range Mode"), tr(s, "Tăng công suất sóng 2.4 GHz khi nhiều nhiễu", "Boost 2.4 GHz radio stability"),
                 .Some(help_msg(HELP_RANGE)), far, w, p, set_flag(d, "SetLongRange", !far))
         }
-    }
+    } }
     if flag(d, "supports_mouse_sleep") {
         let on = flag(d, "sleep_enabled")
         let secs = num(d, "sleep_secs")
         let saved = if secs >= 30 { secs } else { 180u64 }
         group(mut v, "sleep", false, p) { mut v =>
-            switch_head(mut v, "head", tr(s, "Ngủ thông minh", "Smart sleep"), on, p, write(d, "SetSleep", "{\"enabled\":${!on},\"secs\":$saved}"))
+            let title = tr(s, "Ngủ thông minh", "Smart sleep")
+            if flag(d, "sleep_always") { section_head(mut v, "head", title, .None, "", p) } else { switch_head(mut v, "head", title, on, p, write(d, "SetSleep", "{\"enabled\":${!on},\"secs\":$saved}")) }
             let options: Vec<u64> = [30, 60, 120, 180, 300, 1200]
             let at: u64 = 255
             for i in 0..options.len() { if on && options[i] == secs { at = i } }

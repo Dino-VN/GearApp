@@ -85,7 +85,8 @@ fn LiveTravel.read(mut live: LiveTravel, mut devices: Vec<Device>, events: std.s
 
 /// A mouse that is kept open, to hear at once when its own buttons change something.
 /// Listening sends it nothing.
-struct Ear { id: str, path: str, kind: str, slot: u8, onboard: u8, h: u64 }
+/// `heard_at` and `words` are for Attack Shark mice, whose reports carry the news themselves.
+struct Ear { id: str, path: str, kind: str, slot: u8, onboard: u8, h: u64, heard_at: u64 = 0, words: Vec<Vec<u8>> = [] }
 
 /// Whether the mouse reported something since the last call. `h` becomes 0 when it is gone.
 fn Ear.heard(mut ear: Ear) -> bool needs { Usb } {
@@ -96,7 +97,22 @@ fn Ear.heard(mut ear: Ear) -> bool needs { Usb } {
         if count == 0 { break }
         if count < 0 { Usb.close(ear.h); ear.h = 0; break }
         let report = b[..count.to_u64()]
+        if ear.kind == "Shark" { ear.words.push(b.slice(0, count.to_u64())); continue }
         if if ear.kind == "HID++" { logi_event(ear.slot, ear.onboard, report) } else { mouse_usb_event(ear.kind, report) } { news = true }
+    }
+    news
+}
+
+/// Brings an Attack Shark mouse up to date. `true` when something changed.
+fn Ear.tell(mut ear: Ear, mut d: Device, now: u64) -> bool {
+    let news = false
+    let words = std.mem.take(mut ear.words)
+    if !words.is_empty() || ear.heard_at == 0 { ear.heard_at = now }
+    for word in words { if shark_hear(mut d, word) { news = true } }
+    if d.online && !flag(d, "is_wired") && now > ear.heard_at + SHARK_SILENCE {
+        mouse_set_sleeping(mut d)
+        mouse_describe(mut d)
+        news = true
     }
     news
 }
@@ -116,11 +132,11 @@ fn tune(move ears: Vec<Ear>, devices: Vec<Device>) -> Vec<Ear> needs { Usb, std.
     }
     for d in devices {
         let kind = txt(d, "usb_kind")
-        if d.kind != "mouse" || !(kind is "COMPX" | "BitMouse" | "HID++") { continue }
+        if d.kind != "mouse" || !(kind is "COMPX" | "BitMouse" | "HID++" | "Shark") { continue }
         let open = false
         for ear in out { if ear.id == d.id { open = true } }
         if open { continue }
-        let h = usb_open_mouse(d)
+        let h = if kind == "Shark" { usb_open_ear(d) } else { usb_open_mouse(d) }
         if h != 0 { out.push(Ear { id: d.id.clone(), path: txt(d, "usb_path"), kind, slot: mbyte(num(d, "hidpp_slot", 255)), onboard: mbyte(num(d, "hidpp_onboard")), h }) }
     }
     move out
@@ -209,7 +225,13 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
         // Nothing may come between the live positions of a key.
         if live.h == 0 && std.sys.Clock.now() >= next_listen {
             for e in 0..ears.len() {
-                if ears[e].h == 0 || !ears[e].heard() { continue }
+                if ears[e].h == 0 { continue }
+                let news = ears[e].heard()
+                if ears[e].kind == "Shark" {
+                    for i in 0..snapshot.devices.len() { if snapshot.devices[i].id == ears[e].id && ears[e].tell(mut snapshot.devices[i], std.sys.Clock.now()) { changed = true } }
+                    continue
+                }
+                if !news { continue }
                 for i in 0..snapshot.devices.len() {
                     if snapshot.devices[i].id != ears[e].id { continue }
                     let before = snapshot.devices[i].clone()

@@ -1,7 +1,7 @@
 // Right inspector frame: tool title, profile switcher and the scrolling tool panel.
 namespace gearapp
 
-fn has_profiles(d: Device) -> bool { (d.kind == "mouse" && !flag(d, "is_plain")) || (txt(d, "proto") is "Ry5088" | "Yc3121") }
+fn has_profiles(d: Device) -> bool { (d.kind == "mouse" && num(d, "profile_count", 1) > 1) || (txt(d, "proto") is "Ry5088" | "Yc3121") }
 
 // Every device and tool keeps its own scroll position.
 fn panel_key(s: State, d: Device) -> str { "${d.id}-${tool_page(active_tool(s, d)).1}" }

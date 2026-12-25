@@ -1,0 +1,201 @@
+namespace gearapp
+
+// Attack Shark R6 and R5 Ultra (USB 373E). One unnumbered 64-byte feature report each way: a request
+// is receiver or device, length, group, command and data; the answer repeats them behind its state.
+// A command with the top bit set reads what the same command without it writes.
+
+const SHARK_R_LEN: u64 = 65
+
+fn shark_r_model(pid: u64) -> str {
+    match pid { 0x0021 => "Attack Shark R6", 0x0022 => "Attack Shark R6", 0x0046 => "Attack Shark R5 Ultra", 0x0047 => "Attack Shark R5 Ultra", _ => "" }
+}
+
+fn shark_r_wired(pid: u64) -> bool { pid is 0x0021 | 0x0046 }
+
+/// The data of the answer, or nothing when there is none.
+fn shark_r(h: u64, target: u8, group: u8, cmd: u8, len: u8, data: [u8]) -> Vec<u8> needs { MousePort } {
+    let frame = Vec.filled<u8>(SHARK_R_LEN, 0)
+    frame[3] = target
+    frame[4] = len
+    frame[5] = group
+    frame[6] = cmd
+    for i in 0..data.len() { frame[7 + i] = data[i] }
+    for _try in 0..2u64 {
+        if MousePort.feature(h, frame) < 0 { continue }
+        for _poll in 0..5u64 {
+            MousePort.wait(25)
+            let b = Vec.filled<u8>(SHARK_R_LEN, 0)
+            let count = MousePort.get_feature(h, mut b)
+            // 0xa1 is an answer; anything else means that the mouse is still busy, or asleep.
+            if count >= 16 && b[1] == 0xa1 && b[3] == target && b[5] == group && b[6] == cmd { return b.slice(7, SHARK_R_LEN) }
+        }
+    }
+    []
+}
+
+fn shark_r_get(h: u64, d: Device, group: u8, cmd: u8, len: u8) -> Vec<u8> needs { MousePort } {
+    shark_r(h, 2, group, cmd | 0x80, len, [mbyte(num(d, "profile_index") + 1)])
+}
+
+/// Writes behind the profile number, then reads it back and compares.
+fn shark_r_put(h: u64, d: Device, group: u8, cmd: u8, data: [u8], ask: [u8]) -> bool needs { MousePort } {
+    let profile = mbyte(num(d, "profile_index") + 1)
+    let out: Vec<u8> = [profile]
+    for b in data { out.push(b) }
+    let len = mbyte(out.len())
+    let _answer = shark_r(h, 2, group, cmd, len, out)
+    let query: Vec<u8> = [profile]
+    for b in ask { query.push(b) }
+    let now = shark_r(h, 2, group, cmd | 0x80, len, query)
+    if now.is_empty() { return false }
+    for i in 0..data.len() { if now[1 + i] != data[i] { return false } }
+    true
+}
+
+fn shark_r_rate(code: u64) -> u64 {
+    match code { 0x08 => 125, 0x04 => 250, 0x02 => 500, 0x01 => 1000, 0x10 => 1000, 0x20 => 2000, 0x40 => 4000, 0x80 => 8000, _ => 0 }
+}
+
+fn shark_r_rate_code(hz: u64) -> u64 {
+    match hz { 125 => 8, 250 => 4, 500 => 2, 1000 => 1, 2000 => 0x20, 4000 => 0x40, 8000 => 0x80, _ => 0 }
+}
+
+fn shark_r_version(h: u64, target: u8) -> str needs { MousePort } {
+    let r = shark_r(h, target, 0, 0x81, 16, [])
+    if r.is_empty() || mbe(r, 0) + mbe(r, 2) == 0 { return "" }
+    "${r[0]}.${r[1]}.${r[2]}.${r[3]}"
+}
+
+fn shark_r_battery(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let r = shark_r(h, 2, 0, 0x83, 2, [])
+    if r.is_empty() || r[1] > 100 { return false }
+    d.n.insert("battery", mval(r, 1))
+    d.n.insert("charging", mflag(r[0] != 0))
+    true
+}
+
+fn shark_r_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let pid = num(d, "usb_pid")
+    let wired = shark_r_wired(pid)
+    let awake = shark_r_battery(h, mut d)
+    let radio = if wired { "" } else { shark_r_version(h, 0) }
+    if !awake && radio.is_empty() { return false }
+    let battery = num(d, "battery")
+    let charging = num(d, "charging")
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, UsbModel { name: shark_r_model(pid), sensor: "SharkPaw3950", led: false, far: false })
+    mouse_set_link(mut d, if wired { 3 } else { 5 })
+    for (key, value) in [("profile_count", 4u64), ("no_sensor_mode", 1), ("dpi_count", 0)] { d.n.insert(key.clone(), value) }
+    // How these mice tell the functions of their buttons is not known, and writing them blindly would lose them.
+    d.t.insert("mouse_slots", "")
+    d.t.insert("dongle_firmware", radio)
+    if !awake { mouse_set_sleeping(mut d); return true }
+    d.online = true
+    d.n.insert("battery", battery)
+    d.n.insert("charging", charging)
+    d.t.insert("firmware", shark_r_version(h, 2))
+    shark_r_read(h, mut d)
+    true
+}
+
+// Everything the active profile owns. What the mouse does not answer is not offered.
+fn shark_r_read(h: u64, mut d: Device) needs { MousePort } {
+    let profile = shark_r(h, 2, 0, 0x85, 1, [])
+    if !profile.is_empty() && profile[0] >= 1 && profile[0] <= 4 { d.n.insert("profile_index", mval(profile, 0) - 1) }
+    let stages = shark_r(h, 2, 1, 0x81, 10, [mbyte(num(d, "profile_index") + 1), 6])
+    if !stages.is_empty() && stages[1] >= 1 && stages[1] <= 6 {
+        d.n.insert("dpi_count", mval(stages, 1))
+        for k in 0..mval(stages, 1) { d.n.insert("dpi_$k", mbe(stages, 2 + k * 4)) }
+    }
+    let colors = shark_r_get(h, d, 2, 1, 19)
+    if !colors.is_empty() { for k in 0..num(d, "dpi_count") { d.n.insert("color_$k", mbe(colors, 1 + k * 3) * 256 + mval(colors, 3 + k * 3)) } }
+    shark_r_read_state(h, mut d)
+    let lod = shark_r_get(h, d, 1, 8, 2)
+    if lod.is_empty() { d.n.insert("lod_count", 0) } else { d.n.insert("lod_level", if lod[1] == 135 { 3 } else { mval(lod, 1) }) }
+    let bounce = shark_r_get(h, d, 0, 8, 2)
+    d.n.insert("no_debounce", mflag(bounce.is_empty()))
+    if !bounce.is_empty() { d.n.insert("debounce_ms", mval(bounce, 1)) }
+    let sleep = shark_r_get(h, d, 0, 7, 3)
+    d.n.insert("supports_mouse_sleep", mflag(!sleep.is_empty()))
+    if !sleep.is_empty() {
+        d.n.insert("sleep_enabled", mflag(mbe(sleep, 1) != 0xffff))
+        if mbe(sleep, 1) != 0xffff { d.n.insert("sleep_secs", mbe(sleep, 1)) }
+    }
+    for (cmd, key, missing) in [(9u8, "motion_sync", "no_motion_sync"), (4, "angle_snapping", "no_angle_snapping"), (10, "ripple_control", "no_ripple")] {
+        let r = shark_r_get(h, d, 1, cmd, 2)
+        d.n.insert(missing.clone(), mflag(r.is_empty()))
+        if !r.is_empty() { d.n.insert(key.clone(), mflag(r[1] != 0)) }
+    }
+}
+
+// What the buttons on the mouse can change.
+fn shark_r_read_state(h: u64, mut d: Device) needs { MousePort } {
+    let active = shark_r_get(h, d, 1, 2, 2)
+    if !active.is_empty() && active[1] >= 1 && mval(active, 1) <= num(d, "dpi_count") { d.n.insert("active_dpi_index", mval(active, 1) - 1) }
+    let rate = shark_r_get(h, d, 1, 0, 2)
+    if rate.is_empty() || shark_r_rate(mval(rate, 1)) == 0 { if !d.n.contains("rate_read") { d.rates = [] }; return }
+    d.n.insert("rate_read", 1)
+    d.n.insert("polling_rate_hz", shark_r_rate(mval(rate, 1)))
+}
+
+fn shark_r_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    if !shark_r_battery(h, mut d) {
+        if flag(d, "is_wired") { return false }
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    if !d.online { return shark_r_probe(h, mut d) }
+    let profile = shark_r(h, 2, 0, 0x85, 1, [])
+    if !profile.is_empty() && profile[0] >= 1 && profile[0] <= 4 && mval(profile, 0) - 1 != num(d, "profile_index") { shark_r_read(h, mut d) } else { shark_r_read_state(h, mut d) }
+    true
+}
+
+fn shark_r_set_stage(h: u64, d: Device, k: u64, dpi: u64) -> bool needs { MousePort } {
+    let profile = mbyte(num(d, "profile_index") + 1)
+    let old = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
+    if old.is_empty() || old[1] < 1 || old[1] > 6 || k >= mval(old, 1) { return false }
+    let count = mval(old, 1)
+    // Horizontal and vertical DPI of each stage.
+    let data = old.slice(0, 2 + count * 4)
+    for at in [2 + k * 4, 4 + k * 4] {
+        data[at] = mbyte(dpi / 256)
+        data[at + 1] = mbyte(dpi)
+    }
+    data[0] = profile
+    let _answer = shark_r(h, 2, 1, 1, mbyte(data.len()), data)
+    let now = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
+    !now.is_empty() && mbe(now, 2 + k * 4) == dpi
+}
+
+fn shark_r_set_color(h: u64, d: Device, k: u64, color: Vec<u8>) -> bool needs { MousePort } {
+    let old = shark_r_get(h, d, 2, 1, 19)
+    if old.is_empty() || k > 5 { return false }
+    let data = old.slice(1, 19)
+    for i in 0..3u64 { data[k * 3 + i] = color[i] }
+    shark_r_put(h, d, 2, 1, data, [])
+}
+
+fn shark_r_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    let on = mbyte(mflag(a.enabled))
+    match op {
+        "SetStageDpi" => shark_r_set_stage(h, d, a.stage_index, a.dpi)
+        "SetStageColor" => shark_r_set_color(h, d, a.stage_index, a.color)
+        "SetActiveDpiStage" => shark_r_put(h, d, 1, 2, [mbyte(a.stage_index + 1)], [])
+        "SetPollingRate" => shark_r_put(h, d, 1, 0, [mbyte(shark_r_rate_code(a.hz))], [])
+        "SetLod" => shark_r_put(h, d, 1, 8, [if a.level == 3 { 135 } else { mbyte(a.level) }], [])
+        "SetDebounceMs" => shark_r_put(h, d, 0, 8, [mbyte(a.ms)], [])
+        "SetMotionSync" => shark_r_put(h, d, 1, 9, [on], [])
+        "SetAngleSnapping" => shark_r_put(h, d, 1, 4, [on], [])
+        "SetRippleControl" => shark_r_put(h, d, 1, 10, [on], [])
+        "SetSleep" => {
+            let secs = if a.enabled { a.secs } else { 0xffff }
+            shark_r_put(h, d, 0, 7, [mbyte(secs / 256), mbyte(secs)], [])
+        }
+        "SetProfile" => {
+            let _answer = shark_r(h, 2, 0, 5, 1, [mbyte(a.profile + 1)])
+            let now = shark_r(h, 2, 0, 0x85, 1, [])
+            !now.is_empty() && mval(now, 0) == a.profile + 1
+        }
+        _ => false
+    }
+}

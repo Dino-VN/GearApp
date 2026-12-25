@@ -1,11 +1,9 @@
 namespace gearapp
 
-fn mouse_slot_count(d: Device) -> u64 { if flag(d, "is_logitech") { 11 } else { 6 } }
-
 // Keep a reachable primary click even if the device is unplugged after this write.
 fn mouse_last_left(d: Device, index: u64) -> bool {
     if txt(d, "binding_$index") != "LeftClick" { return false }
-    for i in 0..mouse_slot_count(d) {
+    for i in mouse_slot_list(d) {
         if i != index && txt(d, "binding_$i") == "LeftClick" { return false }
     }
     true
@@ -96,6 +94,7 @@ fn binding_label(s: State, binding: str) -> str {
         "DpiShift" => return tr(s, "Giữ DPI Shift (Sniper)", "DPI Shift (Sniper)")
         "GShift" => return "G-Shift"
         "PollingRateCycle" => "polling_cycle", "ProfileCycle" => "profile_cycle"
+        "Other" => return tr(s, "Chức năng khác", "Another function")
         "PlayPause" => "play_pause", "NextTrack" => "next_track", "PrevTrack" => "prev_track"
         "VolumeUp" => "vol_up", "VolumeDown" => "vol_down", "Mute" => "mute"
         _ => "disabled"
@@ -107,6 +106,7 @@ fn slot_label(s: State, i: u64, logitech: bool) -> str {
     if !logitech {
         let keys = ["left", "right", "middle", "back", "forward", "dpi"]
         if i < 6 { return t(s, "buttons.slot_${keys[i]}") }
+        if i < 8 { return if i == 6 { tr(s, "Nút DPI sau", "Rear DPI button") } else { tr(s, "Nút DPI trước", "Front DPI button") } }
     }
     let vi = ["Chuột trái (G1)", "Chuột phải (G2)", "Nhấn con lăn (G3)", "Nút hông lùi (G4)", "Nút hông tiến (G5)", "Sniper / DPI Shift (G6)",
         "Giảm DPI (G7)", "Tăng DPI (G8)", "Đổi hồ sơ (G9)", "Gạt con lăn trái", "Gạt con lăn phải"]
@@ -128,10 +128,11 @@ fn bind_msg(s: State, d: Device, index: u64, args: str, is_left: bool) -> Msg {
 }
 
 fn reset_buttons_msg(s: State, d: Device) -> Msg {
-    let n = mouse_slot_count(d)
+    let list = mouse_slot_list(d)
+    let n = list.len()
     let slots = mouse_slots()
     let commands: Vec<str> = []
-    for i in 0..n {
+    for i in list {
         commands.push(command(d.id, "SetButtonBinding", mouse_binding_args(slots[i], std.json.encode(mouse_default_bind(i, flag(d, "is_logitech")).name))))
     }
     .Ask { ask: Ask {
@@ -182,14 +183,14 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
     let p = pal(s)
     let w = panel_width(mut v)
     let logitech = flag(d, "is_logitech")
-    let n = mouse_slot_count(d)
-    let index = std.num.min(n - 1, pick(s, "slot"))
+    let list = mouse_slot_list(d)
+    let index = if list.contains(pick(s, "slot")) { pick(s, "slot") } else { list[0] }
     let slot = mouse_slots()[index].clone()
     let current = txt(d, "binding_$index")
     group(mut v, "slots", true, p) { mut v =>
         section_head(mut v, "head", tr(s, "Chọn nút trên chuột", "Select mouse button"), .None, "", p)
         v.col("rows", ui.Box { gap: 5.0 }) { mut v =>
-            for i in 0..n {
+            for i in list {
                 let active = i == index
                 let bound = txt(d, "binding_$i")
                 let changed = bound != mouse_default_bind(i, logitech).name
@@ -220,6 +221,7 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
                         let name = options[r * 2 + c].clone()
                         let able = match name {
                             "DoubleClick" => !logitech
+                            "ProfileCycle" => num(d, "profile_count", 1) > 1
                             "PollingRateCycle" => flag(d, "supports_polling_rate_bind")
                             _ => true
                         }

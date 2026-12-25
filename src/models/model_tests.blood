@@ -11,6 +11,7 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("Logitech G502 X Plus") == "g502-x"
     assert model_slug("Logitech G502 HERO") == "g502-hero"
     assert model_slug("FX11") == ""
+    assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == ""
 }
 
 test "model geometry rejects invalid deltas and truncated headers" {
