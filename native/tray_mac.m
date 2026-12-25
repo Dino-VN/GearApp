@@ -27,6 +27,13 @@ static const NSUInteger COLUMNS = 3, MOST = 8, IN_BAR = 4;
 
 typedef struct { CGFloat at, to, speed; } Spring;
 
+// How many times slower everything moves, to look at the motion in a film of the demo: GEARAPP_SLOW.
+static CGFloat slower(void) {
+    static CGFloat times;
+    if (times == 0) times = MAX(1, getenv("GEARAPP_SLOW") ? atof(getenv("GEARAPP_SLOW")) : 1);
+    return times;
+}
+
 static BOOL calm(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // Returns whether it still moves.
@@ -795,7 +802,7 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    CGFloat dt = fmin(now - _last, 0.033);
+    CGFloat dt = fmin(now - _last, 0.033) / slower();
     _last = now;
     bool more = step(&_wide, dt, 0.3, 23);
     CGFloat length = fmax(round(_wide.at), 24);

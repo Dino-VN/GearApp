@@ -37,7 +37,7 @@ try() { # name, seconds, demo or empty, clicks
     screencapture -x -v -V 11 "$OUT/$1.mov" &
     local film=$!
     sleep 3
-    for at in item item item "panel 116 33" "panel 116 33" "panel 196 455"; do
+    for at in item item item "panel 116 33" "panel 116 33" "panel 196 313"; do
       # shellcheck disable=SC2086
       "$WORK/click" "$pid" $at >/dev/null || echo "smoke: could not click $at"
       sleep 1
@@ -61,6 +61,24 @@ try() { # name, seconds, demo or empty, clicks
 
 # The gear, the item in the menu bar twice, the red button, which leaves only that item, and "Open GearApp" in its panel.
 try demo 12 yes "966 27" item item "23 27" item "69 467"
+# The panel opening and closing ten times slower: the machines of the CI draw too few pictures a second to see it otherwise.
+slow() {
+  local pid film
+  mkdir -p "$WORK/home-slow"
+  (cd / && HOME="$WORK/home-slow" GEARAPP_FORCE_DEMO=1 GEARAPP_SLOW=10 exec "$WORK/GearApp.app/Contents/MacOS/gearapp" --demo) >"$OUT/slow.log" 2>&1 &
+  pid=$!
+  sleep 9
+  screencapture -x -v -V 13 "$OUT/slow.mov" &
+  film=$!
+  sleep 3
+  "$WORK/click" "$pid" item >/dev/null || echo "smoke: could not click item"
+  sleep 5
+  "$WORK/click" "$pid" item >/dev/null || echo "smoke: could not click item"
+  wait "$film" || echo "smoke: no film"
+  kill "$pid"
+  wait "$pid" 2>/dev/null
+}
+slow
 # The start of the setup.
 try first-start 10 "" "125 402"
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
