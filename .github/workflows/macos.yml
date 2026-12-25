@@ -31,10 +31,14 @@ jobs:
       - name: Check for functions newer than the oldest macOS
         run: |
           ui="$(dirname "$(find "$HOME" -name shell_mac.m -not -path '*/Trash/*' 2>/dev/null | head -1)")"
+          oldest="$(cat packaging/macos/minimum-macos)"
           for f in native/tray_mac.m "$ui"/shell_mac.m "$ui"/metal_mac.m "$ui"/a11y_mac.m; do
             echo "$f"
-            clang -fsyntax-only -std=c23 -fobjc-arc -mmacosx-version-min="$(cat packaging/macos/minimum-macos)" -Werror=unguarded-availability -Werror=unguarded-availability-new -I native -I "$ui" -I "$ui/.." "$f"
+            clang -fsyntax-only -std=c23 -fobjc-arc -mmacosx-version-min="$oldest" -Werror=unguarded-availability -Werror=unguarded-availability-new -I native -I "$ui" -I "$ui/.." "$f"
           done
+          # Before macOS 15 the shaders are compiled from source when the app starts.
+          cat "$ui/ui_types.metal.inc" "$ui/shaders.metal.inc" > "$RUNNER_TEMP/shaders.metal"
+          xcrun --sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min="$oldest" -c "$RUNNER_TEMP/shaders.metal" -o "$RUNNER_TEMP/shaders.air"
 
   build:
     runs-on: macos-15
