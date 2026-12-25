@@ -1,6 +1,6 @@
 # Rust to Blood comparison
 
-Work in progress. `main` holds the complete Rust app and stays the reference.
+Work in progress. Branch `v1` holds the complete Rust app and stays the reference.
 
 | Area | Rust app | Blood port | State |
 |---|---|---|---|

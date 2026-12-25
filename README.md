@@ -1,22 +1,130 @@
-# GearApp Blood
+# GearApp
 
-GearApp is implemented in Blood on branch `v2`; the Rust version before it is on branch `v1`. The native UI, HID enumeration, device providers, packet codecs, settings panels, mouse renderer, and keyboard editor live under [`src/`](src).
+GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột và bàn phím gaming. Ứng dụng chạy cục bộ, không cần tài khoản, đọc và ghi thiết lập trực tiếp với thiết bị qua HID.
 
-## Build
+**[Tải bản mới nhất](https://github.com/Dino-VN/GearApp/releases/latest)**
 
-Install Blood 0.0.22 or newer, the Blood UI native prerequisites, `hidapi` development files, and `libsodium` development files. On Linux, use `blood build gearapp.main -o gearapp`.
+![Trang chỉnh DPI của chuột trong GearApp](docs/chuot.png)
 
-Use `./gearapp --demo` for the checked-in demo fixture. Use `./gearapp` to enumerate real HID devices. The app calls `hid_enumerate`, `hid_open_path`, `hid_read_timeout`, feature reports, and provider-specific packets directly from Blood.
+## Tính năng
 
-Run `blood check` and `blood test --engine vm`. Native UI tests need a window host.
+- Tự nhận thiết bị khi cắm USB hoặc kết nối qua đầu thu 2.4 GHz.
+- Xem pin, trạng thái sạc, kiểu kết nối và firmware, tùy thiết bị.
+- Chỉnh DPI, polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
+- Chỉnh phím, điểm kích hoạt, Rapid Trigger và đèn RGB trên bàn phím Hall Effect và bàn phím cơ.
+- Chức năng phím và nút chuột chỉ được ghi vào thiết bị khi bạn bấm **Áp dụng**.
+- Hiện pin ngay trên thanh taskbar Windows hoặc menu bar macOS. Có thể kéo để sắp xếp và ẩn bớt thiết bị.
+- Chạy nền, khởi động cùng máy, báo pin yếu, sạc và đổi DPI.
+- Tự cập nhật từ GitHub Releases. Bản mới được chạy thử trước khi thay bản đang dùng.
 
-## Layout
+![Trang chỉnh điểm kích hoạt của bàn phím từ trong GearApp](docs/ban-phim.png)
 
-- `src/app` contains state, routing, native HID dispatch, preferences, and window setup.
-- `src/devices` contains USB discovery and mouse protocol codecs.
-- `src/providers/keyboard` contains keyboard protocol providers.
-- `src/models` contains encrypted GM3D loading, mesh decoding, CPU rendering, and picking.
-- `src/ui/mouse` and `src/ui/keyboard` contain the studio panels.
-- `native` contains the small C parts: title bar, tray, taskbar strip and first start.
-- `tests` contains protocol and UI tests; some sit beside the code they test.
-- `packaging` contains the installers. `packaging/windows/build-setup.ps1` builds the Windows one.
+## Tải và cài đặt
+
+| Hệ điều hành | Tải file |
+|---|---|
+| Windows 64-bit | `GearApp-…-windows-x64-setup.exe` |
+| macOS 12 trở lên, chip Apple | `GearApp-…-macos-arm64.dmg` |
+| macOS 12 trở lên, chip Intel | `GearApp-…-macos-x64.dmg` |
+
+Các file `GearApp-windows-x64.zip` và `.tar.gz` dành cho phần tự cập nhật, bạn không cần tải.
+
+GearApp chưa có chữ ký số của Microsoft hay Apple nên hệ điều hành có thể cảnh báo ở lần mở đầu tiên:
+
+- **Windows:** trong bảng SmartScreen, chọn **More info → Run anyway**.
+- **macOS:** mở GearApp một lần, rồi vào **System Settings → Privacy & Security** và chọn **Open Anyway**.
+
+Trên macOS, một số thiết bị còn cần quyền **Input Monitoring**. Vào **System Settings → Privacy & Security → Input Monitoring**, bật cho GearApp rồi mở lại ứng dụng.
+
+Bản macOS đã được chạy thử trên macOS 15 và 26, chưa thử được trên macOS 12, 13 và 14.
+
+## Thiết bị được hỗ trợ
+
+Mức hỗ trợ có thể khác nhau giữa các phiên bản phần cứng và firmware. GearApp 2.0 được viết lại từ đầu, nhiều model mới chỉ được kiểm tra bằng thiết bị giả lập. Nếu gặp lỗi, hãy [báo cho chúng tôi](https://github.com/Dino-VN/GearApp/issues).
+
+### Chuột
+
+#### ATK, VXE và MAD R
+
+Nhận hơn 200 mã phần cứng, gồm các dòng:
+
+- **ATK A9:** A9, A9 Mini, A9 Air, A9 SE, A9 Plus, A9 Pro Max, A9 Ultimate, A9 Ultra và A9 Ultra Max
+- **ATK F1:** F1, F1 Pro, F1 Pro Max, F1 Ultra, F1 Ultra Max, F1 Ultimate, F1 Extreme, F1 Leviatan, F1 V3 và Dragonfly F1
+- **ATK X1:** X1, X1 Air, X1 SE, X1 Lite, X1 Pro, X1 Pro Max, X1 Ultra, X1 Ultra Max, X1 Ultimate và X1 Extreme
+- **ATK khác:** ZERO, ZERO EX, Ghost, PHANTOM, Duckbill, FIERCE X, U2, Y9, Z1, Flux 9 và ARC 01
+- **VXE:** R1, R1 S, R1 SE, R1 SE+, R1 Pro, R1 Pro Max, R1 Ultra, R2 SE, V3 và X3
+- **MAD:** MAD R, MAD R+, MAD R MAJOR và MAD R MAJOR+
+
+Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
+
+#### Logitech
+
+- G502 HERO, G502 Lightspeed, G502 Proteus Core và G502 Proteus Spectrum
+- G502 X, G502 X Lightspeed và G502 X Plus
+- **Mới:** M110. Chuột này không có thiết lập để chỉnh, GearApp chỉ hiện thông tin và trang kiểm tra nút. Một số mẫu B100 và M100 dùng chung mã nên cũng hiện là M110.
+
+### Bàn phím
+
+#### EDRA
+
+- **Mới:** EK308 RGB, dùng qua dây. Chỉnh được đèn, màu từng phím, chức năng phím và khóa phím Windows. Bàn phím không cho đọc lại thiết lập, nên GearApp bắt đầu từ giá trị mặc định của hãng. EK308 Plus là bàn phím khác và chưa được hỗ trợ.
+
+#### Akko và MonsGeek
+
+- **Akko MOD 007B:** HE, HE 8K, ISO HE, ISO HE 8K và V3 HE
+- **Akko MOD 007S:** HE và V3 HE
+- **Akko MOD 007:** HE, ISO HE, PC HE, V5 HE và V5 HE TMR
+- **MonsGeek FUN60:** FUN60, PRO, PRO Tri-Mode, MAX, Ultra và Ultra TMR
+
+#### AULA
+
+- F68, F75, F75 Pro, F87, F87 Pro, F99, F99 Pro và S75 Pro
+
+#### MCHOSE
+
+- **G:** G75 Pro, G75 V2 (1K), G87, G87 V2 (1K), G98, G98 Pro và G98 V2
+- **GX:** GX87 và GX87 V2
+- **K:** K87, K99, K99 V2 và KX75
+- **Khác:** X75, X75 V2, UT98, Z75 và Z75S
+
+AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
+
+#### Royal Kludge
+
+- RK84, RK84 RGB, RK84 RGB Wired, RK84 RGB ISO và RK84 Pro RGB
+
+#### Zuoya
+
+- GMK87
+
+## Giới hạn
+
+- GearApp không cập nhật firmware cho thiết bị.
+- RGB, macro, keymap, profile, polling rate và Hall Effect phụ thuộc vào firmware của từng model.
+
+Nếu thiết bị của bạn chưa có trong danh sách hoặc không được nhận, hãy mở [issue trên GitHub](https://github.com/Dino-VN/GearApp/issues) kèm tên in trên thiết bị, kiểu kết nối, hệ điều hành và ảnh chụp màn hình.
+
+## Dành cho người phát triển
+
+GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.22 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
+
+Cần có Blood, clang, `hidapi` và `libsodium`. Thêm `--demo` để chạy với thiết bị mẫu, không cần phần cứng.
+
+```sh
+blood build gearapp.main -o gearapp   # build
+./gearapp --demo                      # chạy thử
+blood check                           # kiểm tra kiểu
+bash scripts/test-all.sh              # chạy toàn bộ test
+```
+
+- `src/app`: trạng thái, thiết lập, cập nhật và tác vụ nền
+- `src/devices`: nhận USB và giao thức chuột
+- `src/providers/keyboard`: giao thức bàn phím
+- `src/models`: mô hình 3D của chuột
+- `src/ui`: giao diện
+- `native`: phần C và Objective-C cho taskbar, menu bar, thanh tiêu đề và lần mở đầu tiên
+- `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1) và [macOS](packaging/macos/build-dmg.sh)
+
+## Giấy phép
+
+GearApp được phát hành theo giấy phép MIT.
