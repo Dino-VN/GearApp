@@ -4,7 +4,7 @@ name: macOS build
 on:
   workflow_dispatch:
   push:
-    branches: [v2, rust-to-blood]
+    branches: [v2]
     paths-ignore: ["**.md", "packaging/windows/**"]
 permissions:
   contents: read
@@ -27,6 +27,14 @@ jobs:
           bash packaging/macos/libs.sh arm64 "$RUNNER_TEMP/libs"
           export LIBRARY_PATH="$RUNNER_TEMP/libs"
           bash scripts/test-all.sh
+      # GitHub has no Mac older than macOS 15 to start it on, so the compiler looks for what older ones lack.
+      - name: Check for functions newer than the oldest macOS
+        run: |
+          ui="$(dirname "$(find "$HOME" -name shell_mac.m -not -path '*/Trash/*' 2>/dev/null | head -1)")"
+          for f in native/tray_mac.m "$ui"/shell_mac.m "$ui"/metal_mac.m "$ui"/a11y_mac.m; do
+            echo "$f"
+            clang -fsyntax-only -std=c23 -fobjc-arc -mmacosx-version-min="$(cat packaging/macos/minimum-macos)" -Werror=unguarded-availability -Werror=unguarded-availability-new -I native -I "$ui" -I "$ui/.." "$f"
+          done
 
   build:
     runs-on: macos-15
@@ -60,7 +68,7 @@ jobs:
       matrix:
         include:
           - { arch: arm64, os: macos-15 }
-          - { arch: arm64, os: macos-14 }
+          - { arch: arm64, os: macos-26 }
           - { arch: x64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     steps:
