@@ -83,9 +83,9 @@ fn LiveTravel.read(mut live: LiveTravel, mut devices: Vec<Device>, events: std.s
     true
 }
 
-/// An ATK mouse that is kept open, to hear at once when its own buttons change something.
+/// A mouse that is kept open, to hear at once when its own buttons change something.
 /// Listening sends it nothing.
-struct Ear { id: str, path: str, kind: str, h: u64 }
+struct Ear { id: str, path: str, kind: str, slot: u8, onboard: u8, h: u64 }
 
 /// Whether the mouse reported something since the last call. `h` becomes 0 when it is gone.
 fn Ear.heard(mut ear: Ear) -> bool needs { Usb } {
@@ -95,7 +95,8 @@ fn Ear.heard(mut ear: Ear) -> bool needs { Usb } {
         let count = Usb.read(ear.h, mut b, 0)
         if count == 0 { break }
         if count < 0 { Usb.close(ear.h); ear.h = 0; break }
-        if mouse_usb_event(ear.kind, b[..count.to_u64()]) { news = true }
+        let report = b[..count.to_u64()]
+        if if ear.kind == "HID++" { logi_event(ear.slot, ear.onboard, report) } else { mouse_usb_event(ear.kind, report) } { news = true }
     }
     news
 }
@@ -105,17 +106,22 @@ fn tune(move ears: Vec<Ear>, devices: Vec<Device>) -> Vec<Ear> needs { Usb, std.
     let out: Vec<Ear> = []
     for ear in move ears {
         let stays = false
-        for d in devices { if d.id == ear.id && txt(d, "usb_path") == ear.path { stays = true } }
+        for d in devices {
+            if d.id != ear.id || txt(d, "usb_path") != ear.path { continue }
+            stays = true
+            // Unknown until the mouse wakes up.
+            ear.onboard = mbyte(num(d, "hidpp_onboard"))
+        }
         if stays && ear.h != 0 { out.push(move ear) } else if ear.h != 0 { Usb.close(ear.h) }
     }
     for d in devices {
         let kind = txt(d, "usb_kind")
-        if d.kind != "mouse" || !(kind is "COMPX" | "BitMouse") { continue }
+        if d.kind != "mouse" || !(kind is "COMPX" | "BitMouse" | "HID++") { continue }
         let open = false
         for ear in out { if ear.id == d.id { open = true } }
         if open { continue }
         let h = usb_open_mouse(d)
-        if h != 0 { out.push(Ear { id: d.id.clone(), path: txt(d, "usb_path"), kind, h }) }
+        if h != 0 { out.push(Ear { id: d.id.clone(), path: txt(d, "usb_path"), kind, slot: mbyte(num(d, "hidpp_slot", 255)), onboard: mbyte(num(d, "hidpp_onboard")), h }) }
     }
     move out
 }

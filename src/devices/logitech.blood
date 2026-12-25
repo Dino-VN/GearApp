@@ -75,6 +75,13 @@ fn hidpp_match(r: [u8], len: u64, slot: u8, feature: u8, action: u8) -> u64 {
     if r[2] == feature && r[3] == tag { 1 } else { 0 }
 }
 
+/// Whether the mouse in `slot` says by itself that its profile (0) or DPI stage (1) changed. `feature`
+/// is where it keeps its onboard profiles. Replies carry the number of the program that asked.
+fn logi_event(slot: u8, feature: u8, r: [u8]) -> bool {
+    if feature == 0 || r.len() < 7 || (r[0] != 16 && r[0] != 17) { return false }
+    (r[1] == slot || (slot == 255 && r[1] < 2)) && r[2] == feature && r[3] is 0 | 16
+}
+
 // Sixteen parameter bytes, or nothing on an error or timeout.
 fn hidpp(link: LogiLink, feature: u8, action: u8, data: [u8], timeout: u64) -> Vec<u8> needs { MousePort } {
     let r = Vec.filled<u8>(64, 0)
@@ -203,7 +210,11 @@ fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     logi_read_firmware(link, mut d)
     logi_read_battery(link, mut d)
     match logi_sync_memory(link, mut d) {
-        .Synced => { d.n.insert("onboard", 1); true }
+        .Synced => {
+            d.n.insert("onboard", 1)
+            d.n.insert("hidpp_onboard", logi_feature(link, 0x8100).to_u64())
+            true
+        }
         .Unsupported => { d.n.insert("onboard", 0); logi_read_direct(link, mut d); true }
         .Failed => false
     }
