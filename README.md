@@ -127,4 +127,4 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 
 ## Giấy phép
 
-GearApp được phát hành theo giấy phép MIT.
+GearApp được phát hành theo [giấy phép MIT](LICENSE).
