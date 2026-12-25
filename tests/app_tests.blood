@@ -272,6 +272,25 @@ test "only the functions of keys and buttons wait for apply" {
     for op in ["SetPollingRate", "SetMotionSync", "KbSetGlobalActuation", "KbSetDks", "KbSetOptions", "KbSetRgb"] { assert !waits_for_apply(op) }
 }
 
+test "an update waits for edits that are not applied" {
+    let core = Core {}
+    let s = State {}
+    let release = gearapp.updater.ReleaseInfo { version: "9.0.0", asset_download_url: .Some("u") }
+    s.drafts.push(Draft { key: "k", request: Request { id: "m", op: "SetButtonBinding", args: "" } })
+    core.on_update(mut s, .Checked { release: .Some(release.clone()), manual: false })
+    assert core.jobs.is_empty() && s.update is .Available { .. }
+    s.drafts = []
+    core.on_update(mut s, .Checked { release: .Some(release), manual: false })
+    assert core.jobs.len() == 1 && s.update is .Downloading { .. }
+    s.drafts.push(Draft { key: "k", request: Request { id: "m", op: "SetButtonBinding", args: "" } })
+    core.on_update(mut s, .Installed { version: "9.0.0" })
+    core.check_updates_when_due(mut s, 1)
+    assert !core.relaunch
+    s.drafts = []
+    core.check_updates_when_due(mut s, 2)
+    assert core.relaunch
+}
+
 test "undo, and edits that end where they began, leave nothing to apply" {
     let core = Core {}
     let s = State { demo: true }

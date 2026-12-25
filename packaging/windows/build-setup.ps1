@@ -1,6 +1,8 @@
-# Builds dist\GearApp-<version>-windows-x64-setup.exe.
+# Builds dist\GearApp-<version>-windows-x64-setup.exe and the archive of the updater, dist\GearApp-windows-x64.zip.
+# The updater replaces gearapp.exe and nothing beside it, so that one file has to be the whole program.
 # -Blood: a command that runs `blood` with the MSVC tools, clang and static hidapi.lib and sodium.lib
-#         (vcpkg triplet x64-windows-static-md) in LIB, so gearapp.exe needs no DLL of its own.
+#         (vcpkg triplet x64-windows-static-md) in LIB, so gearapp.exe needs no DLL of its own,
+#         and before those of MSVC what static-runtime.ps1 makes.
 # -Trial: an installer that lives beside an installed GearApp, to try the packaging itself.
 param([string]$Blood = 'blood', [string]$Iscc = 'iscc.exe', [string]$Python = 'python', [switch]$Trial, [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -22,13 +24,13 @@ if (-not $SkipBuild) {
         Pop-Location
         if (Test-Path $shares) { Remove-Item $shares }
     }
-    & "$PSScriptRoot\brand.ps1" -Exe "$out\gearapp.exe" -Icon "$root\assets\icons\gearapp.ico" -Version $version
+    & "$PSScriptRoot\brand.ps1" -Exe "$out\gearapp.exe" -Icon "$root\assets\icons\gearapp.ico" -Version $version -Models "$root\assets\models"
 }
 
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$runtime = & $vswhere -latest -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' | Sort-Object { [version]($_ -replace '.*\\MSVC\\([\d.]+)\\.*', '$1') } | Select-Object -Last 1
-if (-not $runtime) { throw 'vcruntime140.dll not found' }
-Copy-Item $runtime $out
+# The names of the DLLs are in the file as plain text.
+$text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$out\gearapp.exe"))
+if ($text -match '(?i)(vcruntime|msvcp|hidapi|libsodium)[\w-]*\.dll') { throw "gearapp.exe needs $($Matches[0]), which the updater does not bring" }
+if (-not $Trial) { Compress-Archive -Force -Path "$out\gearapp.exe" -DestinationPath "$root\dist\GearApp-windows-x64.zip" }
 
 $options = @("/DMyAppVersion=$version", '/Qp')
 if ($Trial) { $options += '/DTrial' }

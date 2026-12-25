@@ -1,9 +1,10 @@
-# Puts the icon and the version into gearapp.exe: Blood links no resource files.
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Icon, [Parameter(Mandatory)][string]$Version)
+# Puts the icon, the version and the 3D models into gearapp.exe: Blood links no resource files.
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Icon, [Parameter(Mandatory)][string]$Version, [string]$Models)
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace GearApp -Name Res -MemberDefinition @'
 [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr BeginUpdateResourceW(string file, bool delete);
 [DllImport("kernel32", SetLastError = true)] public static extern bool UpdateResourceW(IntPtr h, IntPtr type, IntPtr name, ushort lang, byte[] data, int size);
+[DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "UpdateResourceW")] public static extern bool UpdateNamedResourceW(IntPtr h, IntPtr type, string name, ushort lang, byte[] data, int size);
 [DllImport("kernel32", SetLastError = true)] public static extern bool EndUpdateResourceW(IntPtr h, bool discard);
 '@
 
@@ -47,5 +48,11 @@ for ($i = 0; $i -lt $count; $i++) {
 }
 $ok = $ok -and [GearApp.Res]::UpdateResourceW($h, [IntPtr]14, [IntPtr]1, 1033, $group, $group.Length)
 $ok = $ok -and [GearApp.Res]::UpdateResourceW($h, [IntPtr]16, [IntPtr]1, 1033, $block, $block.Length)
+# Named after the model, in capitals as FindResourceW wants them. native/vault.c reads them.
+$named = if ($Models) { @(Get-ChildItem "$Models\*.gm3d.enc") } else { @() }
+foreach ($m in $named) {
+    $data = [IO.File]::ReadAllBytes($m.FullName)
+    $ok = $ok -and [GearApp.Res]::UpdateNamedResourceW($h, [IntPtr]10, $m.Name.Replace('.gm3d.enc', '').ToUpperInvariant(), 1033, $data, $data.Length)
+}
 if (-not [GearApp.Res]::EndUpdateResourceW($h, -not $ok) -or -not $ok) { throw "cannot write the resources of $Exe" }
-"brand: $count icon sizes, version $Version"
+"brand: $count icon sizes, version $Version, $($named.Count) models"

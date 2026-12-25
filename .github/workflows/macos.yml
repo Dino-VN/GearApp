@@ -4,7 +4,7 @@ name: macOS build
 on:
   workflow_dispatch:
   push:
-    branches: [main, rust-to-blood]
+    branches: [v2, rust-to-blood]
     paths-ignore: ["**.md", "packaging/windows/**"]
 permissions:
   contents: read
@@ -60,6 +60,7 @@ jobs:
       matrix:
         include:
           - { arch: arm64, os: macos-15 }
+          - { arch: arm64, os: macos-14 }
           - { arch: x64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     steps:
@@ -73,5 +74,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pictures-${{ matrix.arch }}
+          name: pictures-${{ matrix.arch }}-${{ matrix.os }}
           path: shots

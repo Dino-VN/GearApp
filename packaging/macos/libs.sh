@@ -7,7 +7,7 @@ mkdir -p "${2:?out dir}"
 OUT="$(cd "$2" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-FLAGS="-arch $ARCH -mmacosx-version-min=15.0 -O2"
+FLAGS="-arch $ARCH -mmacosx-version-min=$(cat "$(dirname "${BASH_SOURCE[0]}")/minimum-macos") -O2"
 
 git init -q "$WORK/hidapi"
 git -C "$WORK/hidapi" fetch -q --depth 1 https://github.com/libusb/hidapi.git 750c87abb03282a237297052b84522e6bb3c0616 # 0.16.0

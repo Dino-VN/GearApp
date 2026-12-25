@@ -246,6 +246,7 @@ fn update_line(s: State, p: Palette) -> (str, ui.Color) {
             (tr(s, vi, en), p.deep)
         }
         .Downloading { version } => (tr(s, "Đang tải v$version…", "Downloading v$version…"), p.deep)
+        .InstalledRestarting { version } if !s.drafts.is_empty() => (tr(s, "Đã cài v$version. Áp dụng hoặc bỏ các thay đổi đang chờ để khởi động lại.", "Installed v$version. Apply or discard the waiting changes to restart."), p.deep)
         .InstalledRestarting { version } => (tr(s, "Đang khởi động lại lên v$version…", "Restarting into v$version…"), p.charge)
         .Error { message } => (message.clone(), p.danger)
     }

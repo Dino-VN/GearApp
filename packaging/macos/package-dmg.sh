@@ -25,6 +25,7 @@ trap cleanup EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+MINIMUM="$(cat "$SCRIPT_DIR/minimum-macos")"
 ICON_BUNDLE="$REPO_ROOT/assets/icons/GearApp.icon"
 ICON_ICNS="$REPO_ROOT/assets/icons/GearApp.icns"
 ICON_CAR="$REPO_ROOT/assets/icons/Assets.car"
@@ -53,7 +54,7 @@ if [ -d "$ICON_BUNDLE" ] && command -v xcrun >/dev/null 2>&1 && xcrun --find act
       --enable-on-demand-resources NO \
       --development-region en \
       --target-device mac \
-      --minimum-deployment-target 12.0 \
+      --minimum-deployment-target "$MINIMUM" \
       --platform macosx >/dev/null 2>&1; then
     [ -f "$ACTOOL_OUT/Assets.car" ] && cp "$ACTOOL_OUT/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
     [ -f "$ACTOOL_OUT/GearApp.icns" ] && cp "$ACTOOL_OUT/GearApp.icns" "$APP_DIR/Contents/Resources/GearApp.icns"
@@ -91,7 +92,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
-    <string>15.0</string>
+    <string>${MINIMUM}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSUserNotificationAlertStyle</key>

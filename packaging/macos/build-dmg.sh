@@ -17,6 +17,9 @@ OUT="dist/macos-$LABEL"
 mkdir -p "$OUT"
 [ -f "$OUT/libs/libsodium.a" ] || bash packaging/macos/libs.sh "$LABEL" "$OUT/libs"
 export LIBRARY_PATH="$PWD/$OUT/libs"
+# Blood builds for macOS 15 unless told otherwise. Its window code checks for what is newer than macOS 11.
+MACOSX_DEPLOYMENT_TARGET="$(cat packaging/macos/minimum-macos)"
+export MACOSX_DEPLOYMENT_TARGET
 
 trap 'rm -f native/vault_shares.inc' EXIT
 if [ -n "${GEARAPP_MODEL_KEY:-}" ] || [ -f .gearapp-keys.env ]; then
@@ -27,6 +30,8 @@ fi
 blood build gearapp.main --release ${FLAGS[@]+"${FLAGS[@]}"} -o "$OUT/gearapp"
 rm -f native/vault_shares.inc
 lipo "$OUT/gearapp" -verify_arch "$ARCH"
+vtool -show-build "$OUT/gearapp"
+vtool -show-build "$OUT/gearapp" | grep -q "minos $MACOSX_DEPLOYMENT_TARGET\$" || { echo "build-dmg: not built for macOS $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
 otool -L "$OUT/gearapp"
 if otool -L "$OUT/gearapp" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
   echo "build-dmg: a library is not part of macOS" >&2

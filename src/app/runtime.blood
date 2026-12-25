@@ -30,6 +30,8 @@ struct Core {
     last_check: u64 = 0
     notified_version: str = ""
     attempted_version: str = ""
+    /// A new version is in place; it starts once no edit waits to be applied.
+    installed: bool = false
     relaunch: bool = false
     temp_dir: str = ""
     outbox: Vec<Request> = []
@@ -273,6 +275,7 @@ fn Core.install_update(mut core: Core, mut s: State) {
 }
 
 fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
+    if core.installed && s.drafts.is_empty() { core.relaunch = true }
     if !s.prefs.auto_check_updates || core.setup.force_demo { return }
     // Nobody wants a restart in the middle of the first steps.
     if s.welcome > 0 && !s.hidden { return }
@@ -284,7 +287,7 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
         .Checked { release: .None, .. } => s.update = .UpToDate { checked_version: gearapp.updater.CURRENT_VERSION.clone() }
         .Checked { release: .Some(release), manual } => {
             let version = release.version.clone()
-            let automatic = s.prefs.auto_check_updates && s.prefs.auto_install_updates && release.asset_download_url is .Some(_) && core.attempted_version != version
+            let automatic = s.prefs.auto_check_updates && s.prefs.auto_install_updates && release.asset_download_url is .Some(_) && core.attempted_version != version && s.drafts.is_empty()
             s.update = .Available { release }
             let kind = if automatic { "installing" } else { "available" }
             if automatic || manual || core.notified_version != version {
@@ -298,9 +301,10 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
         }
         .CheckFailed { message, manual } => s.update = if manual { .Error { message } } else { .Idle }
         .Installed { version } => {
-            announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false)
+            // The settings say what it waits for while edits are not applied yet.
+            if s.drafts.is_empty() { announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false) }
             s.update = .InstalledRestarting { version }
-            core.relaunch = true
+            core.installed = true
         }
         .InstallFailed { message } => {
             announce(mut s, message, true)

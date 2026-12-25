@@ -20,7 +20,7 @@ test "release json selects the asset of this platform" {
     assert read_release(std.bytes.of_str(raw), "x", "9.1.0")? is .None
 }
 
-test "install verifies the checksum before touching the program" {
+test "install verifies the checksum and starts the new program before touching the old one" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-update")?
         defer std.r#test.TempDir.close(move t)?
@@ -29,9 +29,10 @@ test "install verifies the checksum before touching the program" {
         let program = if windows { "gearapp.exe" } else { "gearapp" }
         let tar = if windows { "C:\\Windows\\System32\\tar.exe" } else { "/usr/bin/tar" }
         std.sys.Fs.make_dir_all("$dir/pkg/GearApp")?
+        // `tar --version` stands in for a GearApp that starts, and this text for one that does not.
         std.sys.write_text("$dir/pkg/GearApp/$program", "new program")?
         std.sys.write_text("$dir/$program", "old program")?
-        assert run_ok([tar, "-czf", "$dir/a.tar.gz", "-C", "$dir/pkg", "GearApp"]) is .Some(_)
+        assert run_ok([tar.clone(), "-czf", "$dir/a.tar.gz", "-C", "$dir/pkg", "GearApp"]) is .Some(_)
         let archive = std.sys.Fs.read("$dir/a.tar.gz")?
         let release = ReleaseInfo { version: "9.0.0", asset_name: .Some("GearApp-linux-x64.tar.gz") }
         assert (try install_archive(archive, release, "$dir/$program", dir)) is .Err(_)
@@ -39,7 +40,15 @@ test "install verifies the checksum before touching the program" {
         assert (try install_archive(archive, release, "$dir/$program", dir)) is .Err(_)
         assert std.sys.Fs.read_text("$dir/$program")? == "old program"
         release.asset_sha256 = .Some(sha256_hex(archive))
-        install_archive(archive, release, "$dir/$program", dir)?
-        assert std.sys.Fs.read_text("$dir/$program")? == "new program"
+        assert (try install_archive(archive, release, "$dir/$program", dir)) is .Err(_)
+        assert std.sys.Fs.read_text("$dir/$program")? == "old program"
+        let good = std.sys.Fs.read(tar)?
+        std.sys.Fs.write_atomic("$dir/pkg/GearApp/$program", good)?
+        assert run_ok([tar, "-czf", "$dir/b.tar.gz", "-C", "$dir/pkg", "GearApp"]) is .Some(_)
+        archive = std.sys.Fs.read("$dir/b.tar.gz")?
+        release.asset_sha256 = .Some(sha256_hex(archive))
+        install_archive(archive, release, "$dir/$program", dir, "--version")?
+        assert std.sys.Fs.read("$dir/$program")? == good
+        for e in std.sys.Fs.list(dir)? { assert !e.name.contains("new") }
     }
 }

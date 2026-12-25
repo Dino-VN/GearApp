@@ -1,6 +1,6 @@
 # GearApp Blood
 
-GearApp is implemented in Blood on branch `rust-to-blood`. The native UI, HID enumeration, device providers, packet codecs, settings panels, mouse renderer, and keyboard editor live under [`src/`](src).
+GearApp is implemented in Blood on branch `v2`; the Rust version before it is on branch `v1`. The native UI, HID enumeration, device providers, packet codecs, settings panels, mouse renderer, and keyboard editor live under [`src/`](src).
 
 ## Build
 

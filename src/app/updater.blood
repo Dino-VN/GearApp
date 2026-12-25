@@ -4,8 +4,11 @@ namespace gearapp.updater
 
 pub const GITHUB_REPO: str = "Dino-VN/GearApp"
 /// Keep equal to `version` in package.blood (Blood has no `env!("CARGO_PKG_VERSION")`).
-pub const CURRENT_VERSION: str = "0.5.0"
+pub const CURRENT_VERSION: str = "2.0.0"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
+/// With this argument GearApp ends at once and well: an update has to start here before it replaces the running program.
+pub const PROBE: str = "--probe"
+const PROBE_TIME_NS: u64 = 30_000_000_000
 
 @derive(Eq, Show)
 pub struct ReleaseInfo {
@@ -130,8 +133,8 @@ pub fn download_and_install(release: ReleaseInfo, temp_dir: str) needs { std.sys
     install_archive(reply.body, release, exe, temp_dir)?
 }
 
-/// Everything after the download, so it can be tested with a local archive.
-pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str) needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+/// Everything after the download, so it can be tested with a local archive and another program.
+pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str, probe: str = PROBE) needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     // Stricter than the Rust app, which installs a release without a digest.
     let want = release.asset_sha256.clone() ?? fail UpdateError { message: "GitHub published no checksum for this update" }
     if !std.text.eq_ignore_ascii_case(sha256_hex(archive), want) { fail UpdateError { message: "Update archive checksum does not match GitHub" } }
@@ -146,12 +149,12 @@ pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: 
             // Only a whole bundle keeps Info.plist, resources and the signature consistent.
             let fresh = find_app_bundle(staging) ?? fail UpdateError { message: "The macOS update archive does not contain a complete GearApp.app bundle" }
             validate_app_bundle(fresh, release.version)?
-            return replace_app_bundle(app, fresh)?
+            return replace_app_bundle(app, fresh, probe)?
         }
     }
     let program = if std.os.target() is .Windows { "gearapp.exe" } else { "gearapp" }
     let fresh = find_file(staging, program) ?? fail UpdateError { message: "Updated `$program` binary not found inside the update archive" }
-    replace_running_binary(exe, fresh)?
+    replace_running_binary(exe, fresh, probe)?
 }
 
 pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
@@ -191,33 +194,59 @@ pub fn find_file(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// Unix: write beside, then rename over. Windows: a running .exe can be renamed, not overwritten.
-pub fn replace_running_binary(exe: str, fresh: str) needs { std.sys.Fs } fails { UpdateError } {
+/// Whether `program` starts on this computer. One that hangs, or shows a system error instead, is ended.
+fn starts(program: str, probe: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, probe)
+    cmd.timeout_ns = PROBE_TIME_NS
+    let out = std.sys.Process.run_status(cmd) ?? return false
+    out.status is .Code(0)
+}
+
+/// Writes beside the program and tries it there. Unix then renames over it; a running .exe of
+/// Windows can be renamed, but not overwritten.
+pub fn replace_running_binary(exe: str, fresh: str, probe: str) needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
     let bytes = std.sys.Fs.read(fresh) ?? fail UpdateError { message: "Failed reading the new binary" }
+    let staged = staged_path(exe) ?? fail UpdateError { message: "Cannot resolve current executable path" }
+    std.sys.Fs.remove(staged) ?? ()
+    if (try write_file(staged, bytes, 493)) is .Err(_) {
+        std.sys.Fs.remove(staged) ?? ()
+        fail UpdateError { message: "Failed copying new binary beside app" }
+    }
+    if !starts(staged, probe) {
+        std.sys.Fs.remove(staged) ?? ()
+        fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
+    }
     if std.os.target() is .Windows {
         let backup = "$exe.old"
         std.sys.Fs.remove(backup) ?? ()
-        std.sys.Fs.rename(exe, backup) ?? fail UpdateError { message: "Failed backing up current gearapp.exe" }
-        if (try write_file(exe, bytes, 493)) is .Err(_) {
-            std.sys.Fs.remove(exe) ?? ()
+        if (try std.sys.Fs.rename(exe, backup)) is .Err(_) {
+            std.sys.Fs.remove(staged) ?? ()
+            fail UpdateError { message: "Failed backing up current gearapp.exe" }
+        }
+        if (try std.sys.Fs.rename(staged, exe)) is .Err(_) {
             std.sys.Fs.rename(backup, exe) ?? ()
+            std.sys.Fs.remove(staged) ?? ()
             fail UpdateError { message: "Failed installing new gearapp.exe" }
         }
         return
     }
-    let staged = std.path.with_extension(exe, "new") ?? fail UpdateError { message: "Cannot resolve current executable path" }
-    std.sys.Fs.remove(staged) ?? ()
-    write_file(staged, bytes, 493) ?? fail UpdateError { message: "Failed copying new binary beside app" }
     if (try std.sys.Fs.rename(staged, exe)) is .Err(_) {
         std.sys.Fs.remove(staged) ?? ()
         fail UpdateError { message: "Failed replacing executable" }
     }
 }
 
+/// `gearapp.new.exe` beside `gearapp.exe`: Windows runs only what ends in .exe.
+fn staged_path(exe: str) -> Option<str> {
+    try std.path.with_extension(exe, if std.os.target() is .Windows { "new.exe" } else { "new" })
+}
+
 /// Call first thing in `main`: removes what a previous update left behind.
 pub fn cleanup_old_binary() needs { std.sys.Fs, std.sys.Process } {
     let exe = std.sys.Process.self_path() ?? return
     std.sys.Fs.remove("$exe.old") ?? ()
+    if staged_path(exe) is .Some(staged) { std.sys.Fs.remove(staged) ?? () }
     if std.os.target() is .MacOs {
         if app_bundle_root(exe) is .Some(app) { std.sys.Fs.remove_tree("$app.old") ?? () }
     }
@@ -250,11 +279,15 @@ fn run_ok(argv: [str]) -> Option<str> needs { std.sys.Process } {
 fn validate_app_bundle(app: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
     let plist = "$app/Contents/Info.plist"
     if !(std.sys.Fs.exists(plist) ?? false) { fail UpdateError { message: "The macOS update contains an incomplete GearApp.app bundle" } }
-    let found = run_ok(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist]) ?? fail UpdateError { message: "The updated macOS app has an invalid Info.plist" }
+    let found = run_ok(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist.clone()]) ?? fail UpdateError { message: "The updated macOS app has an invalid Info.plist" }
     if found.trim() != version { fail UpdateError { message: "The macOS update bundle is v${found.trim()}, expected v$version" } }
+    // Starting the program inside the bundle, as an update does, skips this check of macOS.
+    let wanted = run_ok(["/usr/bin/plutil", "-extract", "LSMinimumSystemVersion", "raw", "-o", "-", plist]) ?? ""
+    let system = run_ok(["/usr/bin/sw_vers", "-productVersion"]) ?? ""
+    if is_newer_version(wanted.trim(), system.trim()) { fail UpdateError { message: "GearApp v$version needs macOS ${wanted.trim()} or newer" } }
 }
 
-fn replace_app_bundle(app: str, fresh: str) needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+fn replace_app_bundle(app: str, fresh: str, probe: str) needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
     let staged = std.path.join(std.path.parent(app) ?? "/", "GearApp.app.new")
     let backup = "$app.old"
     std.sys.Fs.remove_tree(staged) ?? ()
@@ -263,6 +296,10 @@ fn replace_app_bundle(app: str, fresh: str) needs { std.sys.Fs, std.sys.Process 
         fail UpdateError { message: "Failed staging updated GearApp.app bundle" }
     }
     let _ = run_ok(["/usr/bin/xattr", "-dr", "com.apple.quarantine", staged.clone()])
+    if !starts("$staged/Contents/MacOS/gearapp", probe) {
+        std.sys.Fs.remove_tree(staged) ?? ()
+        fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
+    }
     std.sys.Fs.remove_tree(backup) ?? ()
     std.sys.Fs.rename(app, backup) ?? fail UpdateError { message: "Failed backing up existing GearApp.app" }
     if (try std.sys.Fs.rename(staged, app)) is .Err(_) {

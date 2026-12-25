@@ -14,6 +14,8 @@ extern service Crypto {
 extern service Vault {
     // Fills the key a packaged app carries, and returns 0 when it carries none.
     fn key(@ptr mut out: [u8]) -> i32 = "gearapp_vault_key"
+    // Copies a model the program itself carries; its size, or 0.
+    fn model(slug: [u8], mut out: [u8]) -> i64 = "gearapp_vault_model"
 }
 
 fn model_slug(name: str) -> str {
@@ -96,6 +98,13 @@ fn model_key(roots: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     ""
 }
 
+fn own_model(slug: str) -> Vec<u8> needs { Vault } {
+    let out = Vec.filled<u8>(2097152, 0)
+    let size = Vault.model(std.bytes.of_str(slug), mut out)
+    if size <= 0 { return [] }
+    out[..size.to_u64()].to_vec()
+}
+
 fn read_model(roots: Vec<str>, slug: str) -> Vec<u8> needs { std.sys.Fs } {
     for root in roots {
         for path in ["$root/assets/models/$slug.gm3d.enc", "$root/Resources/models/$slug.gm3d.enc"] {
@@ -110,7 +119,8 @@ fn read_model(roots: Vec<str>, slug: str) -> Vec<u8> needs { std.sys.Fs } {
 fn load_model(slug: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Crypto, Vault } {
     if slug.is_empty() { return [] }
     let roots = model_roots()
-    let envelope = read_model(roots, slug)
+    let envelope = own_model(slug)
+    if envelope.is_empty() { envelope = read_model(roots, slug) }
     if !signed_model(envelope, slug) { return [] }
     let master = Vec.filled<u8>(32, 0)
     defer Crypto.wipe(mut master)

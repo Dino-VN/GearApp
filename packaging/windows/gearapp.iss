@@ -3,7 +3,7 @@
 ; can safely replace gearapp.exe without requiring UAC elevation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #define MyAppVersion "2.0.0"
 #endif
 
 ; build-setup.ps1 -Trial: another app to Windows, so it can be tried beside an installed GearApp.
@@ -61,8 +61,13 @@ Name: "startup"; Description: "Launch GearApp automatically at Windows startup (
 
 [Files]
 Source: "..\..\dist\windows\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "..\..\dist\windows\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "..\..\assets\models\*.gm3d.enc"; DestDir: "{app}\assets\models"; Flags: ignoreversion
+
+; What installers before 2.0.0 put beside gearapp.exe is inside it now.
+[InstallDelete]
+Type: files; Name: "{app}\vcruntime140.dll"
+Type: files; Name: "{app}\assets\models\*.gm3d.enc"
+Type: dirifempty; Name: "{app}\assets\models"
+Type: dirifempty; Name: "{app}\assets"
 
 #ifndef Trial
 [Icons]
