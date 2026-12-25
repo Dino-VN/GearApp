@@ -32,6 +32,19 @@ try() { # name, seconds, demo or empty, clicks
     sleep 2
     screencapture -x "$OUT/$1-$n.png"
   done
+  # The panel opening and closing, and hiding a device in it, as a film.
+  if [ -n "$3" ]; then
+    screencapture -x -v -V 11 "$OUT/$1.mov" &
+    local film=$!
+    sleep 3
+    for at in item item item "panel 116 33" "panel 116 33" "panel 196 455"; do
+      # shellcheck disable=SC2086
+      "$WORK/click" "$pid" $at >/dev/null || echo "smoke: could not click $at"
+      sleep 1
+    done
+    screencapture -x "$OUT/$1-hidden.png"
+    wait "$film" || echo "smoke: no film"
+  fi
   if kill -0 "$pid" 2>/dev/null; then
     echo "$1: running, $(($(ps -o rss= -p "$pid") / 1024)) MB resident"
     footprint "$pid" 2>/dev/null | grep -m1 -i footprint

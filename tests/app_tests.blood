@@ -165,13 +165,13 @@ test "closing hides in the tray, and the tray brings the window back" {
 
 test "the tray lists every device and opens the chosen one" {
     let s = State { tray: true, demo: true, selected: "m", snapshot: Snapshot { devices: [mouse("m"), mouse("n")] } }
-    assert tray_text(State {}).split("\n").len() == 11
+    assert tray_text(State {}).split("\n").len() == 14
     s.snapshot.devices[0].n.insert("active_dpi_index", 1)
     s.snapshot.devices[1].name = "ATK\tF2"
     s.snapshot.devices[1].online = false
     let lines = tray_text(s).split("\n")
-    assert lines.len() == 13 && lines[7] == "1" && lines[11].starts_with("m\t3\t50\tATK F1\t") && lines[11].contains("800 DPI")
-    assert lines[12].split("\t").len() == 5 && lines[12].starts_with("m\t0\t50\t")
+    assert lines.len() == 16 && lines[7] == "1" && lines[14].starts_with("m\t3\t50\tATK F1\t") && lines[14].contains("800 DPI")
+    assert lines[15].split("\t").len() == 5 && lines[15].starts_with("m\t0\t50\t")
     assert lines[1].starts_with("ATK F1 · 50%\r")
     set_pref(mut s, .TaskbarBattery, false)
     assert tray_text(s).split("\n")[7] == "0"

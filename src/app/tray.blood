@@ -46,7 +46,7 @@ const TRAY_SETTINGS: u64 = 8
 const TRAY_DEVICE: u64 = 256
 /// A device was dragged: from the place in the byte at bit 16 to before the one in the byte at bit 24.
 const TRAY_MOVED: u64 = 4294967296
-/// The device in the byte at bit 16 goes behind the "more" button of the taskbar or comes back.
+/// The device in the byte at bit 16 goes behind the "more" button of the taskbar, or into the hidden part of the panel on macOS, or comes back.
 const TRAY_PINNED: u64 = 8589934592
 
 /// The battery as the menu shows it: a sleeping device keeps its last level.
@@ -110,7 +110,7 @@ fn strip_switch(s: State) -> str {
 fn tray_text(s: State) -> str {
     let empty = tr(s, if s.snapshot.scanning { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào" }, if s.snapshot.scanning { "Scanning for devices…" } else { "No devices found" })
     let lines: Vec<str> = []
-    for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar")] { lines.push(line.replace("\n", " ")) }
+    for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar"), tr(s, "Đã ẩn", "Hidden"), tr(s, "Ẩn", "Hide"), tr(s, "Hiện lại", "Show again")] { lines.push(line.replace("\n", " ")) }
     for d in arranged(s) {
         let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(d.id) { 8 } else { 0 })
         let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d)]

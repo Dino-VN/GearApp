@@ -1,11 +1,15 @@
 // The item in the menu bar of macOS, and the glass panel that grows out of it.
 //
-// The item shows a symbol and the level of every device. A click turns it into the panel: a ring per device and three
-// buttons, on the liquid glass of macOS 26 or the blurred material of older versions. A right click opens a menu. Rings
-// can be dragged into another order.
+// The item shows a symbol and the level of every device. On a click the symbols drop out of the menu bar and land in the
+// rings of the panel, which grows below them on the liquid glass of macOS 26 or the blurred material of older versions;
+// closing goes the same way back. A right click opens a menu. Rings can be dragged into another order. The small button
+// of a ring, a right click or dragging it below the others hides a device: it leaves the menu bar and waits in a part of
+// the panel that opens with a click.
 //
 // Same interface as tray_win.c. Everything runs on the main thread: Blood's event loop delivers the events and timers.
 #import <Cocoa/Cocoa.h>
+#import <CoreImage/CoreImage.h>
+#import <QuartzCore/QuartzCore.h>
 #include <malloc/malloc.h>
 #include <math.h>
 #include <stdbool.h>
@@ -14,11 +18,11 @@
 
 enum { ACT_OPEN = 1, ACT_RESCAN = 2, ACT_QUIT = 4, ACT_SETTINGS = 8 };
 #define ACT_DEVICE 256ull       // Times the place of a device, counted from 1.
-#define ACT_PIN    (1ull << 33) // The device in the byte at bit 16 leaves the menu bar or comes back.
+#define ACT_PIN    (1ull << 33) // The device in the byte at bit 16 is hidden or comes back.
 #define ACT_MOVE   (1ull << 32) // From the place in the byte at bit 16 to before the one in the byte at bit 24.
-enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABELS };
+enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABEL_HIDDEN, LABEL_HIDE, LABEL_SHOW, LABELS };
 
-static const CGFloat PAD = 18, RING = 92, CELL = 142, FOOT = 34;
+static const CGFloat PAD = 18, RING = 92, CELL = 142, FOOT = 34, FOLD = 30, IN_ITEM = 12.5;
 static const NSUInteger COLUMNS = 3, MOST = 8, IN_BAR = 4;
 
 typedef struct { CGFloat at, to, speed; } Spring;
@@ -26,27 +30,37 @@ typedef struct { CGFloat at, to, speed; } Spring;
 static BOOL calm(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // Returns whether it still moves.
-static bool step(Spring *s, CGFloat dt, CGFloat near, CGFloat drag) {
+static bool pull(Spring *s, CGFloat dt, CGFloat near, CGFloat force, CGFloat drag) {
     if (calm()) *s = (Spring){ s->to, s->to, 0 };
     for (int i = 0; i < 4; i++) {
-        s->speed += ((s->to - s->at) * 220 - s->speed * drag) * dt / 4;
+        s->speed += ((s->to - s->at) * force - s->speed * drag) * dt / 4;
         s->at += s->speed * dt / 4;
     }
     if (fabs(s->to - s->at) < near && fabs(s->speed) < near * 12) *s = (Spring){ s->to, s->to, 0 };
     return s->at != s->to;
 }
 
+static bool step(Spring *s, CGFloat dt, CGFloat near, CGFloat drag) { return pull(s, dt, near, 220, drag); }
+
+static Spring still(CGFloat at) { return (Spring){ at, at, 0 }; }
+
 static CGFloat unit(CGFloat v) { return fmin(fmax(v, 0), 1); }
+static CGFloat mix(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; }
 
 @interface GearDevice : NSObject
 @property BOOL keyboard, selected, online, charging, hidden;
 @property NSInteger battery;  // Percent, -1 when unknown.
 @property(copy) NSString *name, *detail;
+@property CGFloat spot;  // The middle of its symbol in the image of the item, -1 without one.
 - (NSString *)symbol;
+- (CGFloat)size;  // Of the symbol in the ring.
+- (CGFloat)lift;  // From the middle of the ring up to the symbol.
 - (BOOL)low;
 @end
 @implementation GearDevice
 - (NSString *)symbol { return self.keyboard ? @"keyboard" : @"computermouse"; }
+- (CGFloat)size { return self.battery >= 0 ? 19 : 24; }
+- (CGFloat)lift { return self.battery >= 0 ? 13 : 0; }
 - (BOOL)low { return self.battery >= 0 && self.battery <= 20 && !self.charging; }
 @end
 
@@ -59,7 +73,7 @@ static CGFloat unit(CGFloat v) { return fmin(fmax(v, 0), 1); }
 - (void)choose:(uint64_t)action;
 - (void)close;
 - (void)dragged:(NSView *)ring by:(CGFloat)x and:(CGFloat)y done:(BOOL)done;
-- (void)pinned:(NSView *)ring;
+- (void)hide:(NSView *)ring;
 - (void)take:(NSString *)text;
 - (void)remove;
 - (BOOL)owns:(NSWindow *)w;
@@ -72,7 +86,7 @@ static NSImage *symbol(NSString *name, CGFloat size, NSFontWeight weight) {
 }
 
 // Draws a symbol around `middle` in one colour.
-static void draw_symbol(NSString *name, CGFloat size, NSPoint middle, NSColor *color) {
+static void draw_scaled(NSString *name, CGFloat size, CGFloat scale, NSPoint middle, NSColor *color) {
     NSImage *image = symbol(name, size, NSFontWeightMedium);
     if (!image) return;
     NSSize s = image.size;
@@ -82,8 +96,11 @@ static void draw_symbol(NSString *name, CGFloat size, NSPoint middle, NSColor *c
         NSRectFillUsingOperation(r, NSCompositingOperationSourceAtop);
         return YES;
     }];
-    [tinted drawInRect:NSMakeRect(middle.x - s.width / 2, middle.y - s.height / 2, s.width, s.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    NSSize to = { s.width * scale, s.height * scale };
+    [tinted drawInRect:NSMakeRect(middle.x - to.width / 2, middle.y - to.height / 2, to.width, to.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
 }
+
+static void draw_symbol(NSString *name, CGFloat size, NSPoint middle, NSColor *color) { draw_scaled(name, size, 1, middle, color); }
 
 static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
     NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
@@ -96,8 +113,9 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
 
 @interface GearRing : NSButton
 @property(strong) GearDevice *device;
-@property Spring level, x, y;
+@property Spring level, x, y, seen;
 @property BOOL hovered, held;
+@property BOOL away;  // Its symbol is on the way from or to the menu bar.
 @end
 @implementation GearRing
 - (BOOL)isFlipped { return YES; }
@@ -109,8 +127,15 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
 }
 - (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; self.needsDisplay = YES; }
+// The small button that hides the device or brings it back.
+- (NSRect)eye { return NSMakeRect(self.bounds.size.width - 34, 6, 26, 26); }
 // A click opens the device, a longer way moves it.
 - (void)mouseDown:(NSEvent *)event {
+    if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.eye)) {
+        NSEvent *up = [self.window nextEventMatchingMask:NSEventMaskLeftMouseUp];
+        if (up && NSPointInRect([self convertPoint:up.locationInWindow fromView:nil], self.eye)) [g_tray hide:self];
+        return;
+    }
     NSPoint from = event.locationInWindow, origin = self.frame.origin;
     self.held = NO;
     for (;;) {
@@ -129,7 +154,7 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
         [self performClick:nil];
     }
 }
-- (void)rightMouseDown:(NSEvent *)event { (void)event; [g_tray pinned:self]; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; [g_tray hide:self]; }
 - (void)drawFocusRingMask { NSRectFill(self.focusRingMaskBounds); }
 - (NSRect)focusRingMaskBounds { return NSInsetRect(self.bounds, 4, 2); }
 - (void)drawRect:(NSRect)dirty {
@@ -158,13 +183,16 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
         [tint set];
         [arc stroke];
     }
-    BOOL known = d.battery >= 0;
-    draw_symbol(d.symbol, known ? 19 : 24, NSMakePoint(c.x, c.y - (known ? 13 : 0)), ink);
-    if (known) {
+    if (!self.away) draw_symbol(d.symbol, d.size, NSMakePoint(c.x, c.y - d.lift), ink);
+    if (d.battery >= 0) {
         NSString *level = [NSString stringWithFormat:@"%ld%%", lround(unit(self.level.at / 100) * 100)];
         draw_text(level, [NSFont monospacedDigitSystemFontOfSize:18 weight:NSFontWeightSemibold], tint, NSMakeRect(c.x - 40, c.y - 1, 80, 23));
     }
-    if (d.hidden) draw_symbol(@"pin.slash", 10, NSMakePoint(NSMaxX(b) - 16, 14), ink);
+    if (self.hovered && !self.held) {
+        [[NSColor.labelColor colorWithAlphaComponent:0.12] set];
+        [[NSBezierPath bezierPathWithOvalInRect:self.eye] fill];
+        draw_symbol(d.hidden ? @"eye" : @"eye.slash", 11, NSMakePoint(NSMidX(self.eye), NSMidY(self.eye)), NSColor.labelColor);
+    }
     if (d.charging) draw_symbol(@"bolt.fill", 9, NSMakePoint(c.x, c.y + 27), tint);
     draw_text(d.name, [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium], ink, NSMakeRect(4, 8 + RING + 6, b.size.width - 8, 17));
     draw_text(d.detail, [NSFont systemFontOfSize:11.5], [NSColor.labelColor colorWithAlphaComponent:0.7 * dim], NSMakeRect(4, 8 + RING + 22, b.size.width - 8, 16));
@@ -173,6 +201,7 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
 
 @interface GearPill : NSButton
 @property BOOL hovered;
+@property(copy) NSString *mark;  // A symbol behind the title; such a button has no ground of its own.
 @end
 @implementation GearPill
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
@@ -183,21 +212,43 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
 }
 - (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; self.needsDisplay = YES; }
-- (void)drawFocusRingMask { [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:FOOT / 2 yRadius:FOOT / 2] fill]; }
+- (void)drawFocusRingMask { [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:self.bounds.size.height / 2 yRadius:self.bounds.size.height / 2] fill]; }
 - (NSRect)focusRingMaskBounds { return self.bounds; }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    [[NSColor.labelColor colorWithAlphaComponent:self.highlighted ? 0.24 : self.hovered ? 0.18 : 0.11] set];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:FOOT / 2 yRadius:FOOT / 2] fill];
-    draw_text(self.title, [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold], NSColor.labelColor, NSMakeRect(6, (FOOT - 17) / 2, self.bounds.size.width - 12, 17));
+    NSRect b = self.bounds;
+    CGFloat ground = self.highlighted ? 0.24 : self.hovered ? 0.18 : 0.11, high = b.size.height;
+    if (self.mark) ground -= 0.11;
+    [[NSColor.labelColor colorWithAlphaComponent:ground] set];
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:high / 2 yRadius:high / 2] fill];
+    NSFont *font = [NSFont systemFontOfSize:self.mark ? 11.5 : 12.5 weight:self.mark ? NSFontWeightMedium : NSFontWeightSemibold];
+    NSColor *ink = self.mark ? [NSColor.labelColor colorWithAlphaComponent:0.7] : NSColor.labelColor;
+    CGFloat aside = self.mark ? 14 : 0;
+    draw_text(self.title, font, ink, NSMakeRect(6, floor((high - 17) / 2) + (self.mark ? 1 : 0), b.size.width - 12 - aside, 17));
+    if (!self.mark) return;
+    CGFloat text = [self.title sizeWithAttributes:@{ NSFontAttributeName: font }].width;
+    draw_symbol(self.mark, 9, NSMakePoint((b.size.width - aside + text) / 2 + 10, high / 2), ink);
 }
 - (BOOL)isFlipped { return YES; }
 @end
 
 @interface GearHolder : NSView
+@property(copy) NSString *note;  // Said when there is no device.
 @end
 @implementation GearHolder
 - (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    if (self.note) draw_text(self.note, [NSFont systemFontOfSize:12.5], [NSColor.labelColor colorWithAlphaComponent:0.7], NSMakeRect(PAD, 32, self.bounds.size.width - 2 * PAD, 17));
+}
+@end
+
+// The symbols between the menu bar and their rings, over both.
+@interface GearFlight : NSView
+@property(copy) void (^draw)(void);
+@end
+@implementation GearFlight
+- (void)drawRect:(NSRect)dirty { (void)dirty; if (self.draw) self.draw(); }
 @end
 
 @interface GearPanel : NSPanel
@@ -215,9 +266,15 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
     GearHolder *_holder, *_inside;
     NSMutableArray<GearRing *> *_rings;
     NSMutableArray<GearPill *> *_pills;
+    GearPill *_fold;   // Opens the part with the hidden devices.
+    NSWindow *_sky;    // Holds the symbols on their way.
     NSTimer *_timer;
     id _outside;
-    Spring _grow, _wide;
+    Spring _grow, _wide;           // How far the panel is open, and the width of the item.
+    Spring _broad, _tall, _below;  // The size of the panel, and where the hidden devices begin.
+    CGFloat _face;                 // The width of the image in the item.
+    BOOL _single;                  // It is the icon of the app, without levels.
+    BOOL _all;                     // The hidden devices show too.
     NSTimeInterval _last, _closed, _settle;
     NSUInteger _from;  // Where the dragged ring was in `devices`.
     BOOL _dragging;
@@ -250,6 +307,8 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
 // ---- The item
 
 static NSImage *app_icon(void) {
+    static NSImage *kept;
+    if (kept) return kept;
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:44 pixelsHigh:44 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:176 bitsPerPixel:32];
     unsigned char *to = rep.bitmapData;
     for (int i = 0; i < 44 * 44; i++) {
@@ -258,41 +317,52 @@ static NSImage *app_icon(void) {
     }
     NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(18, 18)];
     [image addRepresentation:rep];
-    image.template = YES;
-    return image;
+    return kept = image;
 }
 
-// A symbol and a number per device, as one image that takes the colour of the menu bar.
-- (NSImage *)levels {
+// A symbol and a number per device, as one image that takes the colour of the menu bar. While the panel is open the
+// symbols are in there, and an arrow takes their place.
+- (NSImage *)face {
     NSFont *font = [NSFont monospacedDigitSystemFontOfSize:12.5 weight:NSFontWeightMedium];
     NSDictionary *how = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor };
     NSMutableArray<GearDevice *> *shown = [NSMutableArray array];
-    if ([[self label:LABEL_STRIP] isEqualToString:@"1"]) {
-        for (GearDevice *d in self.devices) if (d.battery >= 0 && !d.hidden && shown.count < IN_BAR) [shown addObject:d];
+    BOOL levels = [[self label:LABEL_STRIP] isEqualToString:@"1"];
+    for (GearDevice *d in self.devices) {
+        d.spot = -1;
+        if (levels && d.battery >= 0 && !d.hidden && shown.count < IN_BAR) [shown addObject:d];
     }
-    if (shown.count == 0) return app_icon();
     CGFloat width = 0;
     for (GearDevice *d in shown) {
-        NSImage *sign = symbol(d.symbol, 12.5, NSFontWeightMedium);
+        NSImage *sign = symbol(d.symbol, IN_ITEM, NSFontWeightMedium);
+        d.spot = width + sign.size.width / 2;
         width += sign.size.width + 3 + (d.charging ? 9 : 0) + ceil([[NSString stringWithFormat:@"%ld", (long)d.battery] sizeWithAttributes:how].width) + 9;
     }
-    width -= 9;
+    width = shown.count ? width - 9 : 18;
+    // Without levels all symbols come out of the one icon.
+    _single = shown.count == 0;
+    if (_single) for (GearDevice *d in self.devices) if (!d.hidden) d.spot = width / 2;
+    _face = width;
+    CGFloat t = unit(_grow.at), rest = unit(1 - t * 4), arrow = unit((t - 0.5) / 0.4);
+    BOOL home = _grow.at <= 0 && _grow.to <= 0;
     NSImage *image = [NSImage imageWithSize:NSMakeSize(width, 18) flipped:NO drawingHandler:^BOOL(NSRect r) {
         (void)r;
+        if (arrow > 0) draw_symbol(@"chevron.up", 10, NSMakePoint(width / 2, 9), [NSColor.blackColor colorWithAlphaComponent:arrow]);
+        if (rest <= 0) return YES;
+        if (shown.count == 0) [app_icon() drawInRect:NSMakeRect(0, 0, 18, 18) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:rest];
         CGFloat x = 0;
         for (GearDevice *d in shown) {
             CGFloat dim = d.online ? 1 : 0.5;
-            NSImage *sign = symbol(d.symbol, 12.5, NSFontWeightMedium);
+            NSImage *sign = symbol(d.symbol, IN_ITEM, NSFontWeightMedium);
             NSSize s = sign.size;
-            [sign drawInRect:NSMakeRect(x, (18 - s.height) / 2, s.width, s.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:dim];
+            if (home) [sign drawInRect:NSMakeRect(x, (18 - s.height) / 2, s.width, s.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:dim];
             x += s.width + 3;
             if (d.charging) {
                 NSImage *bolt = symbol(@"bolt.fill", 8, NSFontWeightMedium);
-                [bolt drawInRect:NSMakeRect(x, (18 - bolt.size.height) / 2, bolt.size.width, bolt.size.height)];
+                [bolt drawInRect:NSMakeRect(x, (18 - bolt.size.height) / 2, bolt.size.width, bolt.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:rest];
                 x += 9;
             }
             NSString *level = [NSString stringWithFormat:@"%ld", (long)d.battery];
-            NSDictionary *ink = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: [NSColor.blackColor colorWithAlphaComponent:dim] };
+            NSDictionary *ink = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: [NSColor.blackColor colorWithAlphaComponent:dim * rest] };
             NSSize size = [level sizeWithAttributes:ink];
             [level drawAtPoint:NSMakePoint(x, (18 - size.height) / 2) withAttributes:ink];
             x += ceil(size.width) + 9;
@@ -305,12 +375,11 @@ static NSImage *app_icon(void) {
 
 - (void)showItem {
     NSStatusBarButton *b = self.item.button;
-    NSImage *image = [self levels];
-    b.image = image;
+    b.image = [self face];
     b.toolTip = [[self label:LABEL_TIP] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     b.accessibilityLabel = b.toolTip;
-    _wide.to = ceil(image.size.width) + 14;
-    if (_wide.at == 0) _wide = (Spring){ _wide.to, _wide.to, 0 };
+    _wide.to = ceil(_face) + 14;
+    if (_wide.at == 0) _wide = still(_wide.to);
     self.item.length = fmax(_wide.at, 24);
     [self run];
 }
@@ -343,32 +412,63 @@ static NSImage *app_icon(void) {
 
 // ---- The panel
 
-- (NSUInteger)columns { return MAX(1, MIN(self.devices.count, COLUMNS)); }
-
-- (NSSize)size {
-    NSUInteger rows = (self.devices.count + COLUMNS - 1) / COLUMNS;
-    return NSMakeSize([self columns] == 3 ? 392 : 312, 14 + (rows ? rows * CELL : 48) + 10 + FOOT + PAD);
+- (NSUInteger)count:(BOOL)hidden {
+    NSUInteger n = 0;
+    for (GearDevice *d in self.devices) n += d.hidden == hidden;
+    return n;
 }
 
+- (NSUInteger)columns { return MAX(1, MIN(MAX([self count:NO], _all ? [self count:YES] : 0), COLUMNS)); }
+
+// Where the devices on show end.
+- (CGFloat)below {
+    if (self.devices.count == 0) return 14 + 48;
+    return 14 + ([self count:NO] + COLUMNS - 1) / COLUMNS * CELL;
+}
+
+- (NSSize)size {
+    NSUInteger hidden = [self count:YES];
+    CGFloat more = (hidden ? FOLD : 0) + (_all ? (hidden + COLUMNS - 1) / COLUMNS * CELL : 0);
+    return NSMakeSize([self columns] == 3 ? 392 : 312, [self below] + more + 10 + FOOT + PAD);
+}
+
+// The place of a ring among those on show or, below them, among the hidden ones.
 - (NSRect)placeOf:(NSUInteger)i {
-    CGFloat cell = ([self size].width - 2 * PAD) / [self columns];
-    NSUInteger row = i / COLUMNS, in_row = MIN(self.devices.count - row * COLUMNS, COLUMNS);
-    CGFloat shift = ([self columns] - in_row) * cell / 2;
-    return NSMakeRect(PAD + shift + cell * (i % COLUMNS), 14 + row * CELL, cell, CELL);
+    BOOL hidden = _rings[i].device.hidden;
+    CGFloat width = [self size].width - 2 * PAD, cell = width / [self columns];
+    if (hidden && !_all) return NSMakeRect(PAD + (width - cell) / 2, [self below] + (FOLD - CELL) / 2, cell, CELL);
+    NSUInteger n = 0, count = [self count:hidden];
+    for (NSUInteger k = 0; k < i; k++) n += _rings[k].device.hidden == hidden;
+    NSUInteger row = n / COLUMNS, in_row = MIN(count - MIN(count, row * COLUMNS), COLUMNS);
+    CGFloat shift = ([self columns] - (CGFloat)in_row) * cell / 2;
+    return NSMakeRect(PAD + shift + cell * (n % COLUMNS), (hidden ? [self below] + FOLD : 14) + row * CELL, cell, CELL);
+}
+
+static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
+    NSWindow *w = [[kind alloc] initWithContentRect:NSMakeRect(0, 0, 10, 10) styleMask:NSWindowStyleMaskBorderless | style backing:NSBackingStoreBuffered defer:YES];
+    w.level = level;
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.releasedWhenClosed = NO;
+    w.animationBehavior = NSWindowAnimationBehaviorNone;
+    w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+    return w;
 }
 
 - (void)makePanel {
-    _panel = [[GearPanel alloc] initWithContentRect:NSMakeRect(0, 0, 10, 10) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:YES];
+    _panel = (GearPanel *)bare(GearPanel.class, NSWindowStyleMaskNonactivatingPanel, NSPopUpMenuWindowLevel);
     _panel.title = @"GearApp";
-    _panel.level = NSPopUpMenuWindowLevel;
-    _panel.opaque = NO;
-    _panel.backgroundColor = NSColor.clearColor;
     _panel.hasShadow = YES;
-    _panel.releasedWhenClosed = NO;
     _panel.hidesOnDeactivate = NO;
-    _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
     _panel.delegate = self;
+    _sky = bare(NSWindow.class, 0, NSPopUpMenuWindowLevel + 1);
+    _sky.hasShadow = NO;
+    _sky.ignoresMouseEvents = YES;
+    GearFlight *flight = [GearFlight new];
+    flight.draw = ^{ [g_tray drawFlight]; };
+    _sky.contentView = flight;
     _holder = [GearHolder new];
+    _holder.wantsLayer = YES;
     _inside = [GearHolder new];
     _inside.wantsLayer = YES;
     [_holder addSubview:_inside];
@@ -392,31 +492,59 @@ static NSImage *app_icon(void) {
     _panel.contentView = _glass;
     _rings = [NSMutableArray array];
     _pills = [NSMutableArray array];
+    _fold = [self pill:@selector(folded:)];
+}
+
+- (GearPill *)pill:(SEL)action {
+    GearPill *pill = [[GearPill alloc] initWithFrame:NSZeroRect];
+    pill.bordered = NO;
+    pill.target = self;
+    pill.action = action;
+    [_inside addSubview:pill];
+    return pill;
+}
+
+- (void)folded:(id)sender {
+    (void)sender;
+    _all = !_all;
+    [self fill];
+    [self run];
 }
 
 - (void)roundTo:(CGFloat)radius {
-    if ([_glass isKindOfClass:NSVisualEffectView.class]) _glass.layer.cornerRadius = radius;
-    else [_glass setValue:@(radius) forKey:@"cornerRadius"];
+    if (![_glass isKindOfClass:NSVisualEffectView.class]) {
+        [_glass setValue:@(radius) forKey:@"cornerRadius"];
+        return;
+    }
+    _glass.layer.cornerRadius = radius;
+    // The shadow of the window follows this one.
+    NSVisualEffectView *blur = (NSVisualEffectView *)_glass;
+    CGFloat r = round(radius);
+    if (blur.maskImage && blur.maskImage.capInsets.left == r) return;
+    NSImage *mask = [NSImage imageWithSize:NSMakeSize(2 * r + 1, 2 * r + 1) flipped:NO drawingHandler:^BOOL(NSRect b) {
+        [NSColor.blackColor set];
+        [[NSBezierPath bezierPathWithRoundedRect:b xRadius:r yRadius:r] fill];
+        return YES;
+    }];
+    mask.capInsets = NSEdgeInsetsMake(r, r, r, r);
+    mask.resizingMode = NSImageResizingModeStretch;
+    blur.maskImage = mask;
 }
 
 // Gives the panel the devices and labels of now. Rings that stay keep their level and place.
 - (void)fill {
-    NSSize size = [self size];
-    _inside.frame = NSMakeRect(_inside.frame.origin.x, 0, size.width, size.height);
+    NSUInteger had = _rings.count;
     while (_rings.count > self.devices.count) {
         [_rings.lastObject removeFromSuperview];
         [_rings removeLastObject];
     }
     for (NSUInteger i = 0; i < self.devices.count; i++) {
-        NSRect at = [self placeOf:i];
         GearDevice *d = self.devices[i];
         if (i == _rings.count) {
-            GearRing *ring = [[GearRing alloc] initWithFrame:at];
+            GearRing *ring = [[GearRing alloc] initWithFrame:NSZeroRect];
             ring.bordered = NO;
             ring.target = self;
             ring.action = @selector(ringChosen:);
-            ring.x = (Spring){ at.origin.x, at.origin.x, 0 };
-            ring.y = (Spring){ at.origin.y, at.origin.y, 0 };
             [_inside addSubview:ring];
             [_rings addObject:ring];
         }
@@ -427,32 +555,51 @@ static NSImage *app_icon(void) {
         ring.device = d;
         ring.title = d.name;
         ring.accessibilityLabel = d.battery >= 0 ? [NSString stringWithFormat:@"%@, %ld%%, %@", d.name, (long)d.battery, d.detail] : [NSString stringWithFormat:@"%@, %@", d.name, d.detail];
+        __weak GearRing *it = ring;
+        ring.accessibilityCustomActions = @[ [[NSAccessibilityCustomAction alloc] initWithName:[self label:d.hidden ? LABEL_SHOW : LABEL_HIDE] handler:^BOOL {
+            [g_tray hide:it];
+            return YES;
+        }] ];
         ring.needsDisplay = YES;
     }
+    NSUInteger hidden = [self count:YES];
+    if (!hidden) _all = NO;
     [self aim];
+    for (NSUInteger i = had; i < _rings.count; i++) [self settle:_rings[i]];
+    _inside.note = self.devices.count ? nil : [self label:LABEL_EMPTY];
+    _inside.needsDisplay = YES;
+    _fold.hidden = hidden == 0;
+    _fold.title = [NSString stringWithFormat:@"%@ · %lu", [self label:LABEL_HIDDEN], (unsigned long)hidden];
+    _fold.mark = _all ? @"chevron.up" : @"chevron.down";
+    _fold.needsDisplay = YES;
     NSUInteger labels[] = { LABEL_OPEN, LABEL_RESCAN_SHORT, LABEL_SETTINGS };
     NSInteger actions[] = { ACT_OPEN, ACT_RESCAN, ACT_SETTINGS };
-    CGFloat each = (size.width - 2 * PAD - 16) / 3;
     for (NSUInteger i = 0; i < 3; i++) {
-        if (i == _pills.count) {
-            GearPill *pill = [[GearPill alloc] initWithFrame:NSZeroRect];
-            pill.bordered = NO;
-            pill.target = self;
-            pill.action = @selector(pillChosen:);
-            pill.tag = actions[i];
-            [_inside addSubview:pill];
-            [_pills addObject:pill];
-        }
+        if (i == _pills.count) [_pills addObject:[self pill:@selector(pillChosen:)]];
+        _pills[i].tag = actions[i];
         _pills[i].title = [self label:labels[i]];
-        _pills[i].frame = NSMakeRect(PAD + (each + 8) * i, size.height - PAD - FOOT, each, FOOT);
         _pills[i].needsDisplay = YES;
     }
 }
 
-// Rings glide to their places.
+// Puts a ring where it is going.
+- (void)settle:(GearRing *)ring {
+    ring.x = still(ring.x.to);
+    ring.y = still(ring.y.to);
+    ring.seen = still(ring.seen.to);
+}
+
+// Rings glide to their places, and the panel to its size.
 - (void)aim {
+    NSSize size = [self size];
+    _broad.to = size.width;
+    _tall.to = size.height;
+    _below.to = [self below];
     for (NSUInteger i = 0; i < _rings.count; i++) {
         GearRing *ring = _rings[i];
+        Spring seen = ring.seen;
+        seen.to = !ring.device.hidden || _all;
+        ring.seen = seen;
         if (ring.held) continue;
         NSRect at = [self placeOf:i];
         Spring x = ring.x, y = ring.y;
@@ -476,15 +623,22 @@ static NSImage *app_icon(void) {
     }
     if (done) {
         _dragging = NO;
+        // Dropped among the hidden ones or back among the others. The place in its own part no longer counts.
+        if ((ring.y.at + CELL / 2 > [self below]) != ring.device.hidden) {
+            [_rings removeObjectAtIndex:i];
+            [_rings insertObject:ring atIndex:_from];
+            [self hide:ring];
+            return;
+        }
         // The app sends the new order in a moment; what it sent before that is old.
         _settle = NSProcessInfo.processInfo.systemUptime + 0.6;
         if (i != _from) [self choose:ACT_MOVE | (uint64_t)_from << 16 | (uint64_t)(i > _from ? i + 1 : i) << 24];
     } else {
-        ring.x = (Spring){ x, x, 0 };
-        ring.y = (Spring){ y, y, 0 };
+        ring.x = still(x);
+        ring.y = still(y);
         NSPoint middle = { x + ring.frame.size.width / 2, y + CELL / 2 };
         for (NSUInteger k = 0; k < _rings.count; k++) {
-            if (k == i || !NSPointInRect(middle, [self placeOf:k])) continue;
+            if (k == i || _rings[k].device.hidden != ring.device.hidden || !NSPointInRect(middle, [self placeOf:k])) continue;
             [_rings removeObjectAtIndex:i];
             [_rings insertObject:ring atIndex:k];
             break;
@@ -494,10 +648,15 @@ static NSImage *app_icon(void) {
     [self run];
 }
 
-// A right click on a ring takes the device out of the menu bar or puts it back.
-- (void)pinned:(NSView *)ring {
+// Hides the device of a ring or brings it back.
+- (void)hide:(NSView *)ring {
     NSUInteger i = [_rings indexOfObject:(GearRing *)ring];
-    if (i != NSNotFound) [self choose:ACT_PIN | (uint64_t)i << 16];
+    if (i == NSNotFound) return;
+    [self choose:ACT_PIN | (uint64_t)i << 16];
+    // The app says the same in a moment.
+    self.devices[i].hidden = !self.devices[i].hidden;
+    [self showItem];
+    [self fill];
 }
 
 - (void)ringChosen:(GearRing *)ring {
@@ -513,13 +672,22 @@ static NSImage *app_icon(void) {
 
 - (void)open {
     if (!_panel) [self makePanel];
-    if (_grow.at <= 0) {
-        for (GearRing *ring in _rings) ring.level = (Spring){ 0, 0, 0 };
-    }
+    BOOL fresh = _grow.at <= 0;
+    if (fresh) _all = NO;
     [self fill];
+    if (fresh) {
+        for (GearRing *ring in _rings) {
+            [self settle:ring];
+            ring.level = (Spring){ 0, ring.level.to, 0 };
+        }
+        _broad = still(_broad.to);
+        _tall = still(_tall.to);
+        _below = still(_below.to);
+    }
     _grow.to = 1;
     [self place];
     [_panel makeKeyAndOrderFront:nil];
+    [_sky orderFrontRegardless];
     if (!_outside) {
         _outside = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *e) {
             (void)e;
@@ -540,22 +708,79 @@ static NSImage *app_icon(void) {
 
 - (void)windowDidResignKey:(NSNotification *)n { (void)n; [self close]; }
 
-// Between the item in the menu bar and the open panel below it.
-- (void)place {
+// Where the item is, and the open panel below it.
+- (NSRect)itemRect {
     NSStatusBarButton *b = self.item.button;
-    if (!b.window || !_panel) return;
-    NSRect from = [b.window convertRectToScreen:[b convertRect:b.bounds toView:nil]];
-    NSRect screen = (b.window.screen ?: NSScreen.mainScreen).visibleFrame;
-    NSSize size = [self size];
-    CGFloat x = fmin(fmax(NSMidX(from) - size.width / 2, NSMinX(screen) + 10), NSMaxX(screen) - 10 - size.width), top = fmin(NSMinY(from), NSMaxY(screen)) - 8;
-    CGFloat t = fmax(_grow.at, 0), w = fmax(from.size.width + (size.width - from.size.width) * t, 8), h = fmax(from.size.height + (size.height - from.size.height) * t, 8);
-    CGFloat left = from.origin.x + (x - from.origin.x) * t, upper = NSMaxY(from) + (top - NSMaxY(from)) * t;
-    [_panel setFrame:NSMakeRect(left, upper - h, w, h) display:NO];
-    [self roundTo:fmin(11 + 17 * unit(t), fmin(w, h) / 2)];
-    _inside.frame = NSMakeRect((w - size.width) / 2, 0, size.width, size.height);
-    _inside.alphaValue = unit((t - 0.35) / 0.5);
-    _panel.alphaValue = _grow.to > 0 ? unit(t * 6) : unit(t * 3);
+    return [b.window convertRectToScreen:[b convertRect:b.bounds toView:nil]];
+}
+
+- (NSRect)panelRect {
+    NSRect from = [self itemRect], screen = (self.item.button.window.screen ?: NSScreen.mainScreen).visibleFrame;
+    CGFloat w = _broad.at, h = _tall.at;
+    CGFloat x = fmin(fmax(NSMidX(from) - w / 2, NSMinX(screen) + 10), NSMaxX(screen) - 10 - w);
+    return NSMakeRect(x, fmin(NSMinY(from), NSMaxY(screen)) - 8 - h, w, h);
+}
+
+// The panel grows as a whole from below the item, its upper edge stays.
+- (void)place {
+    if (!self.item.button.window || !_panel) return;
+    NSRect full = [self panelRect], from = [self itemRect];
+    CGFloat t = unit(_grow.at), s = mix(0.14, 1, t), w = full.size.width, h = full.size.height;
+    CGFloat middle = mix(NSMidX(from), NSMidX(full), t);
+    [_panel setFrame:NSMakeRect(middle - w * s / 2, NSMaxY(full) - h * s, w * s, h * s) display:NO];
+    [self roundTo:28 * s];
+    // The content keeps its size and is scaled as a picture, around the middle of what holds it.
+    NSSize room = _panel.frame.size;
+    _holder.frame = NSMakeRect(0, 0, room.width, room.height);
+    _inside.frame = NSMakeRect((room.width - w) / 2, (room.height - h) / 2, w, h);
+    CGPoint pivot = _holder.layer.anchorPoint;
+    _holder.layer.sublayerTransform = CATransform3DScale(CATransform3DMakeTranslation((1 - s) * (0.5 - pivot.x) * room.width, (1 - s) * (0.5 - pivot.y) * room.height, 0), s, s, 1);
+    _inside.contentFilters = t < 0.97 ? @[ [CIFilter filterWithName:@"CIGaussianBlur" keysAndValues:kCIInputRadiusKey, @(8 * (1 - t)), nil] ] : @[];
+    _inside.alphaValue = unit((t - 0.1) / 0.6);
+    _panel.alphaValue = unit(t / 0.6);
     [_panel invalidateShadow];
+
+    CGFloat each = (w - 2 * PAD - 16) / 3;
+    for (NSUInteger i = 0; i < _pills.count; i++) _pills[i].frame = NSMakeRect(PAD + (each + 8) * i, h - PAD - FOOT, each, FOOT);
+    _fold.frame = NSMakeRect((w - 150) / 2, _below.at + 3, 150, FOLD - 6);
+
+    BOOL moves = _grow.to <= 0 || _grow.at < 1;
+    for (GearRing *ring in _rings) {
+        BOOL away = moves && ring.device.spot >= 0;
+        if (ring.away != away) ring.needsDisplay = YES;
+        ring.away = away;
+    }
+    if (moves) {
+        [_sky setFrame:NSInsetRect(NSUnionRect(full, from), -30, 0) display:NO];
+        _sky.contentView.needsDisplay = YES;
+    } else {
+        [_sky orderOut:nil];
+    }
+    NSStatusBarButton *b = self.item.button;
+    BOOL lit = _grow.to > 0 || t > 0.1;
+    if (b.highlighted != lit) [b highlight:lit];
+}
+
+static NSColor *seen_as(NSColor *color, NSAppearance *how) {
+    __block NSColor *out = color;
+    [how performAsCurrentDrawingAppearance:^{ out = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: color; }];
+    return out;
+}
+
+- (void)drawFlight {
+    NSRect full = [self panelRect], from = [self itemRect];
+    NSPoint zero = _sky.frame.origin;
+    CGFloat t = unit(_grow.at);
+    NSColor *bar = seen_as(NSColor.labelColor, self.item.button.effectiveAppearance), *panel = seen_as(NSColor.labelColor, _panel.effectiveAppearance);
+    NSColor *ink = [bar blendedColorWithFraction:t ofColor:panel] ?: panel;
+    for (GearRing *ring in _rings) {
+        GearDevice *d = ring.device;
+        if (!ring.away || d.spot < 0) continue;
+        NSPoint start = { NSMidX(from) - _face / 2 + d.spot, NSMidY(from) };
+        NSPoint end = { full.origin.x + ring.x.at + ring.frame.size.width / 2, NSMaxY(full) - (ring.y.at + 8 + RING / 2 - d.lift) };
+        CGFloat alpha = (d.online ? 1 : 0.5) * (_single ? unit(t * 5) : 1);
+        draw_scaled(d.symbol, d.size, mix(IN_ITEM / d.size, 1, t), NSMakePoint(mix(start.x, end.x, t) - zero.x, mix(start.y, end.y, t) - zero.y), [ink colorWithAlphaComponent:ink.alphaComponent * alpha]);
+    }
 }
 
 // ---- Motion
@@ -576,25 +801,37 @@ static NSImage *app_icon(void) {
     CGFloat length = fmax(round(_wide.at), 24);
     if (self.item.length != length) self.item.length = length;
     if (_panel && (_grow.to > 0 || _grow.at > 0)) {
-        more |= step(&_grow, dt, 0.002, _grow.to > 0 ? 21 : 30);
+        // Quick from the first moment, then easing out without swinging over: 12 and 16 per second.
+        CGFloat was = _grow.at;
+        more |= _grow.to > 0 ? pull(&_grow, dt, 0.002, 720, 72) : pull(&_grow, dt, 0.002, 960, 76);
+        more |= step(&_broad, dt, 0.3, 26);
+        more |= step(&_tall, dt, 0.3, 26);
+        more |= step(&_below, dt, 0.3, 26);
         for (GearRing *ring in _rings) {
-            Spring level = ring.level, x = ring.x, y = ring.y;
-            CGFloat was = level.at;
+            Spring level = ring.level, x = ring.x, y = ring.y, seen = ring.seen;
+            CGFloat before = level.at;
             more |= step(&level, dt * 0.6, 0.3, 30);
             more |= step(&x, dt, 0.3, 23);
             more |= step(&y, dt, 0.3, 23);
+            more |= step(&seen, dt, 0.01, 30);
             ring.level = level;
             ring.x = x;
             ring.y = y;
+            ring.seen = seen;
             [ring setFrameOrigin:NSMakePoint(x.at, y.at)];
-            if (level.at != was) ring.needsDisplay = YES;
+            ring.alphaValue = unit(seen.at);
+            ring.hidden = seen.at <= 0.01;
+            if (level.at != before) ring.needsDisplay = YES;
         }
-        if (_grow.to == 0 && _grow.at <= 0.02) {
-            _grow = (Spring){ 0, 0, 0 };
+        if (_grow.to == 0 && _grow.at <= 0.004) {
+            _grow = still(0);
             [_panel orderOut:nil];
+            [_sky orderOut:nil];
+            [self.item.button highlight:NO];
         } else {
             [self place];
         }
+        if (_grow.at != was) self.item.button.image = [self face];
     }
     if (!more) {
         [_timer invalidate];
@@ -629,6 +866,7 @@ static NSImage *app_icon(void) {
     if (_panel && _grow.to > 0) {
         [self fill];
         [self place];
+        [self run];
     }
 }
 
@@ -639,11 +877,12 @@ static NSImage *app_icon(void) {
     _outside = nil;
     _panel.delegate = nil;
     [_panel orderOut:nil];
+    [_sky orderOut:nil];
     [NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     [NSStatusBar.systemStatusBar removeStatusItem:self.item];
 }
 
-- (BOOL)owns:(NSWindow *)w { return w == _panel || w == self.item.button.window; }
+- (BOOL)owns:(NSWindow *)w { return w == _panel || w == _sky || w == self.item.button.window; }
 @end
 
 // ---- The red, yellow and green button

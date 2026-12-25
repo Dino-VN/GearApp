@@ -137,7 +137,7 @@ fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
 fn battery_row(s: State, p: Palette, mut v: ui.View<Msg>) {
     let row = match std.os.target() {
         .Windows => PrefRow { label: tr(s, "Hiện pin trên thanh tác vụ", "Battery on the taskbar"), hint: tr(s, "Kéo để sắp xếp, thả vào ··· để giấu bớt. Bấm ··· để xem tất cả.", "Drag to arrange, drop on ··· to put away. Click ··· to see all.") }
-        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Bấm vào biểu tượng để xem tất cả thiết bị.", "Click the icon to see every device.") }
+        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Bấm vào biểu tượng để xem tất cả thiết bị, rê chuột lên một thiết bị để ẩn nó.", "Click the icon to see every device; point at one to hide it.") }
         _ => return
     }
     pref_row(mut v, "taskbar", row, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }

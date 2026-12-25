@@ -13,4 +13,8 @@ run() {
 export -f run
 # These two need no C library and take long to compile.
 suite() { case "$1" in tests/keyboard_tests.blood|src/devices/usb_tests.blood) echo "$1 vm" ;; *) echo "$1 native" ;; esac; }
-for f in tests/*_tests.blood $(find src -name '*_tests.blood'); do suite "$f"; done | xargs -P 3 -I{} bash -c 'run {}'
+FAILED=0
+# The first one alone: started together on a new checkout they trip over each other setting up .blood.
+run tests/i18n_tests.blood native || FAILED=1
+for f in tests/*_tests.blood $(find src -name '*_tests.blood'); do [ "$f" = tests/i18n_tests.blood ] || suite "$f"; done | xargs -P 3 -I{} bash -c 'run {}' || FAILED=1
+exit "$FAILED"

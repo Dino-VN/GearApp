@@ -23,7 +23,7 @@
 enum { ACT_OPEN = 1, ACT_RESCAN = 2, ACT_QUIT = 4, ACT_SETTINGS = 8, ACT_UNPIN = 16, ACT_DEVICE = 0x100 };
 #define ACT_MOVE (1ull << 32)
 #define ACT_PIN  (1ull << 33)
-enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABELS };
+enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABEL_HIDDEN, LABEL_HIDE, LABEL_SHOW, LABELS };
 
 typedef struct {
     bool    keyboard, selected, online, charging, hidden;
@@ -434,7 +434,7 @@ static void update_strip(void) {
 
 // `text` holds one entry per line: theme (0 light, 1 dark), tooltip (its lines end with a carriage
 // return), the labels Open, Rescan, Settings and Quit, the note without devices, whether the taskbar
-// shows the batteries (1, and 2 more on its left side), a short Rescan, the name of the "more" button and the label Unpin. Each further line is a device: kind (m or k), flags (1 selected, 2 awake, 4 charging, 8 only in the panel), battery or nothing, name and details,
+// shows the batteries (1, and 2 more on its left side), a short Rescan, the name of the "more" button and the labels Unpin, Hidden, Hide and Show, the last three for macOS. Each further line is a device: kind (m or k), flags (1 selected, 2 awake, 4 charging, 8 only in the panel), battery or nothing, name and details,
 // with tabs in between. Creates the icon when there is none. Returns whether it is there; at login the
 // taskbar may need a moment, so call again.
 int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
