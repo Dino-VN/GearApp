@@ -1,9 +1,10 @@
-// The panel above the taskbar, made like the quick settings of the Windows it runs on: a tile per device, and below them
+// The panel beside the taskbar, made like the quick settings of the Windows it runs on: a tile per device, and below them
 // a bar that opens the app, looks for devices again and opens the settings.
 //
 // Windows 11: round corners, glass, names under the tiles, a gap to the taskbar. Windows 10: flat and square, names
-// inside the tiles, directly on the taskbar. Both rise out of the taskbar and sink back into it. Devices can be dragged
-// into another order. The pin of a tile, or dragging it down onto the taskbar, brings a device there or takes it away.
+// inside the tiles, directly on the taskbar. Both come out of the taskbar, on
+// whichever side of the screen it is, and go back into it. Devices can be dragged
+// into another order. The pin of a tile, or dragging it onto the taskbar, brings a device there or takes it away.
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -14,14 +15,16 @@
 #define COLUMNS 3
 
 typedef struct { float x, y, w, h; } Box;
+typedef enum { BELOW, ABOVE, BESIDE_LEFT, BESIDE_RIGHT } Side;  // Where the taskbar is, seen from the panel.
 
 static struct {
     HWND      hwnd, bar;
     StripItem items[STRIP_MAX];
     StripText text;
-    int       count, dpi, hover, bottom;
+    int       count, dpi, hover;
+    Side      side;
     float     lit[STRIP_MAX + ACTIONS];
-    RECT      from;
+    RECT      from, bar_at;
     bool      light, calm, glass, moved, pressed, open;
     float     rise, began, turn;  // How far it is out, where this move began, and how much of the move is done.
     COLORREF  accent;
@@ -132,7 +135,8 @@ static void drag_to(float x, float y) {
         g_panel.held = g_panel.hover = k;
     }
     // On the taskbar a device that is only here can be dropped.
-    bool over_bar = y > (float)full_h() && g_panel.items[g_panel.held].hidden && g_panel.items[g_panel.held].battery >= 0;
+    bool out = g_panel.side == BELOW ? y > (float)full_h() : g_panel.side == ABOVE ? y < 0 : g_panel.side == BESIDE_LEFT ? x < 0 : x > (float)full_w();
+    bool over_bar = out && g_panel.items[g_panel.held].hidden && g_panel.items[g_panel.held].battery >= 0;
     if (over_bar != g_panel.over_bar) strip_invite(over_bar);
     g_panel.over_bar = over_bar;
     Box b = place(g_panel.held);
@@ -406,7 +410,7 @@ static void set_look(void) {
     g_panel.accent = accent_color(g_panel.light);
 }
 
-void panel_toggle(RECT from, int screen_bottom) {
+void panel_toggle(RECT from, RECT bar) {
     if (g_panel.hwnd) {
         if (g_panel.open) { leave(); return; }
     } else {
@@ -426,7 +430,12 @@ void panel_toggle(RECT from, int screen_bottom) {
     }
     g_panel.from = from;
     g_panel.bar = FindWindowW(L"Shell_TrayWnd", NULL);
-    g_panel.bottom = screen_bottom;
+    g_panel.bar_at = bar;
+    MONITORINFO m = { .cbSize = sizeof m };
+    GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &m);
+    bool tall = bar.bottom - bar.top > bar.right - bar.left;
+    if (tall) g_panel.side = bar.left + bar.right < m.rcMonitor.left + m.rcMonitor.right ? BESIDE_LEFT : BESIDE_RIGHT;
+    else g_panel.side = bar.top + bar.bottom < m.rcMonitor.top + m.rcMonitor.bottom ? ABOVE : BELOW;
     go(true);
     for (int i = 0; i < g_panel.count; i++) g_panel.level[i].to = (float)max(g_panel.items[i].battery, 0);
     g_panel.moved = true;
@@ -485,9 +494,16 @@ bool panel_step(float dt) {
     // It keeps its size and comes from behind the taskbar.
     int gap = flat_windows() ? 0 : px(12), w = full_w(), h = full_h();
     // At the end of the taskbar its button is on.
-    bool left = f.left + f.right < m.rcMonitor.left + m.rcMonitor.right;
+    bool left = f.left + f.right < m.rcMonitor.left + m.rcMonitor.right, high = f.top + f.bottom < m.rcMonitor.top + m.rcMonitor.bottom;
     int x = left ? (int)m.rcMonitor.left + gap : (int)m.rcMonitor.right - gap - w;
-    int y = g_panel.bottom - (int)lroundf((float)(h + gap) * g_panel.rise);
+    int y = high ? (int)m.rcMonitor.top + gap : (int)m.rcMonitor.bottom - gap - h;
+    RECT b = g_panel.bar_at;
+    switch (g_panel.side) {
+        case BELOW: y = (int)b.top - (int)lroundf((float)(h + gap) * g_panel.rise); break;
+        case ABOVE: y = (int)b.bottom - h + (int)lroundf((float)(h + gap) * g_panel.rise); break;
+        case BESIDE_LEFT: x = (int)b.right - w + (int)lroundf((float)(w + gap) * g_panel.rise); break;
+        case BESIDE_RIGHT: x = (int)b.left - (int)lroundf((float)(w + gap) * g_panel.rise); break;
+    }
     // The picture is ready before the window moves, so both reach the screen in the same frame.
     Canvas c;
     if (canvas_open(&c, w, h)) {

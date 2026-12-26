@@ -31,7 +31,7 @@ void strip_close(void);
 typedef enum { PANEL_OPEN, PANEL_RESCAN, PANEL_SETTINGS } PanelAction;
 
 // The panel lives on the thread of the strip, which calls all of these.
-void panel_toggle(RECT from, int screen_bottom);
+void panel_toggle(RECT from, RECT bar);
 void panel_show(const StripItem *items, int count, const StripText *text, bool light, bool calm, int dpi);
 bool panel_step(float dt);  // Draws one frame. Returns whether there is more to come.
 bool panel_moving(void);

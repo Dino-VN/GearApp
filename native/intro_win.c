@@ -130,7 +130,7 @@ int32_t gearapp_intro_spot(int32_t what, int32_t *out, uint64_t len) {
     RECT r = m.rcWork;
     if (what == 1) {
         HWND strip = own_window(L"GearAppStrip");
-        if (!strip || !IsWindowVisible(strip) || !GetWindowRect(strip, &r) || r.right - r.left < 8) {
+        if (!strip || !IsWindowVisible(strip) || !GetWindowRect(strip, &r) || max(r.right - r.left, r.bottom - r.top) < 8) {
             if (!strip_place(MulDiv(200, (int)GetDpiForSystem(), 96), &r)) return 0;
         }
     } else if (what == 2) {

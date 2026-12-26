@@ -1,5 +1,9 @@
 // The battery strip on the taskbar: an icon and a level per device, left of the notification area, or on the left
-// side of the taskbar: beside the weather when the app buttons are in the middle, else right after them.
+// side of the taskbar: beside the weather when the app buttons are in the middle, else right after them. When Windows
+// puts the weather next to the notification area, the strip goes in front of it.
+//
+// On a taskbar at the side of the screen the devices stand below each other. All lengths and places here are along the
+// taskbar, so "left" means up there; along(), turned() and draw() are where that becomes x and y.
 //
 // Windows has no interface for this, so the strip is a window that the taskbar owns: it stays right above
 // it and ends with it. Windows then ties the input of both threads together, so the strip has a thread of
@@ -28,7 +32,9 @@
 #define ROOM_MS 10000u
 
 // The free parts of the taskbar, on the screen: where the last app button ends, and the first gap from the left.
-typedef struct { bool known; LONG apps_end, gap_from, gap_to; } Room;
+// `tray` is where the notification area begins, and `weather` how far in front of that the weather does, 0 when it is
+// elsewhere. `from` and `to` are the ends of the taskbar this was measured on.
+typedef struct { bool known, tall; LONG apps_end, gap_from, gap_to, tray, weather, from, to; } Room;
 
 static struct {
     SRWLOCK   lock;
@@ -60,7 +66,7 @@ static struct {
     int           count;
     Spring        right;
     float         anchor;  // The end of the strip that stays: the right one, or on the left side the left one.
-    bool          left, placed;
+    bool          left, tall, placed;
     int           hover;  // A slot, or -1.
     bool          pressed;
     // Dragging: the slot held or -1, where the pointer went down and how far that was from the slot.
@@ -75,6 +81,13 @@ static struct {
 } g_now;
 
 static int px(int n) { return MulDiv(n, g_now.dpi, 96); }
+
+// The same with x and y exchanged when the taskbar is at the side of the screen.
+static RECT turned(RECT r, bool tall) { return tall ? (RECT){ r.top, r.left, r.bottom, r.right } : r; }
+
+static int along(POINT p) { return g_now.tall ? p.y : p.x; }
+
+static bool is_tall(RECT bar) { return bar.bottom - bar.top > bar.right - bar.left; }
 
 static bool light_taskbar(void) {
     DWORD on = 0, size = sizeof on;
@@ -98,13 +111,14 @@ static void drop_fonts(void) {
 static void make_fonts(void) {
     if (g_now.words) return;
     const wchar_t *signs = sign_face();
-    g_now.words = soft_font(px(12), FW_NORMAL, word_face());
+    g_now.words = soft_font(px(g_now.tall ? 11 : 12), FW_NORMAL, word_face());
     g_now.signs = soft_font(px(16), FW_NORMAL, signs);
     g_now.bolts = soft_font(px(10), FW_NORMAL, signs);
 }
 
 static int item_width(HDC dc, const StripItem *d) {
     if (d->more) return px(32);
+    if (g_now.tall) return px(44);
     wchar_t level[8];
     wsprintfW(level, L"%d%%", d->battery);
     return px(8 + 16 + 5) + width(dc, g_now.words, level) + px(8) + (d->charging ? px(12) : 0);
@@ -137,8 +151,8 @@ static void arrange(void) {
 static void draw(void) {
     float extent = 1;
     for (int i = 0; i < g_now.count; i++) extent = fmaxf(extent, g_now.slots[i].edge.at);
-    int w = (int)ceilf(extent) + px(2), h = g_now.h;
-    g_now.w = w;
+    int size = (int)ceilf(extent) + px(2), w = g_now.tall ? g_now.h : size, h = g_now.tall ? size : g_now.h;
+    g_now.w = size;
     make_fonts();
     Canvas c;
     if (canvas_open(&c, w, h)) {
@@ -153,16 +167,31 @@ static void draw(void) {
             COLORREF plain = g_now.light ? RGB(0x1b, 0x1b, 0x1b) : RGB(255, 255, 255);
             COLORREF color = d->battery <= 20 && !d->charging ? (g_now.light ? RGB(0xc4, 0x2b, 0x1c) : RGB(0xff, 0x99, 0xa4)) : plain;
             bool down = i == g_now.hover && g_now.pressed;
-            float left = (float)w - s->edge.at;
-            if (flat_windows()) fill_box(&c, left, 0, left + s->wide.at, (float)h, 0, plain, (down ? 45 : 26) * s->lit * unit(s->seen.at));
-            else light_box(&c, left + (float)px(1), (float)px(4), left + s->wide.at - (float)px(1), (float)(h - px(4)), (float)px(4), g_now.light, down, s->lit * unit(s->seen.at));
+            float left = (float)size - s->edge.at, in = flat_windows() ? 0 : (float)px(1), off = flat_windows() ? 0 : (float)px(4);
+            float x0 = left + in, x1 = left + s->wide.at - in, y0 = off, y1 = (float)g_now.h - off;
+            if (g_now.tall) { x0 = off; x1 = (float)w - off; y0 = left + in; y1 = left + s->wide.at - in; }
+            if (flat_windows()) fill_box(&c, x0, y0, x1, y1, 0, plain, (down ? 45 : 26) * s->lit * unit(s->seen.at));
+            else light_box(&c, x0, y0, x1, y1, (float)px(4), g_now.light, down, s->lit * unit(s->seen.at));
             int alpha = (int)((d->online ? 255 : 120) * unit(s->seen.at) * (down ? 0.75f : 1)), x = (int)lroundf(left) + px(8);
             const wchar_t *sign = d->more ? SIGN_MORE : d->keyboard ? SIGN_KEYBOARD : SIGN_MOUSE;
+            float beat = g_now.calm ? 1 : 0.65f + 0.35f * cosf((float)(GetTickCount64() % 1600) * 6.2831853f / 1600);
+            if (g_now.tall) {
+                int top = (int)lroundf(left), end = top + (int)lroundf(s->wide.at);
+                write_text(&c, g_now.signs, sign, d->more ? (RECT){ 0, top, w, end } : (RECT){ 0, top + px(5), w, top + px(23) }, color, alpha, DT_CENTER | DT_NOCLIP);
+                if (d->more) continue;
+                wchar_t level[8];
+                wsprintfW(level, L"%d%%", min(max((int)lroundf(s->level.at), 0), 100));
+                HDC dc = CreateCompatibleDC(NULL);
+                int bolt = d->charging ? px(10) : 0, from = (w - width(dc, g_now.words, level) - bolt) / 2;
+                DeleteDC(dc);
+                if (bolt) write_text(&c, g_now.bolts, SIGN_BOLT, (RECT){ from, top + px(23), from + bolt, top + px(39) }, color, (int)((float)alpha * beat), DT_LEFT | DT_NOCLIP);
+                write_text(&c, g_now.words, level, (RECT){ from + bolt, top + px(23), w, top + px(39) }, color, alpha, DT_LEFT | DT_NOCLIP);
+                continue;
+            }
             write_text(&c, g_now.signs, sign, (RECT){ x, 0, x + px(18), h }, color, alpha, DT_LEFT | DT_NOCLIP);
             if (d->more) continue;
             x += px(16 + 5);
             if (d->charging) {
-                float beat = g_now.calm ? 1 : 0.65f + 0.35f * cosf((float)(GetTickCount64() % 1600) * 6.2831853f / 1600);
                 write_text(&c, g_now.bolts, SIGN_BOLT, (RECT){ x, 0, x + px(12), h }, color, (int)((float)alpha * beat), DT_LEFT | DT_NOCLIP);
                 x += px(12);
             }
@@ -171,11 +200,12 @@ static void draw(void) {
             write_text(&c, g_now.words, level, (RECT){ x, 0, x + px(40), h }, color, alpha, DT_LEFT | DT_NOCLIP);
         }
         POINT from = { 0, 0 };
-        SIZE size = { w, h };
+        SIZE whole = { w, h };
+        int start = (int)lroundf(g_now.right.at) - size;
         BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
         // The place goes first: the right end must not wobble when the width changes.
-        SetWindowPos(g_now.hwnd, NULL, (int)lroundf(g_now.right.at) - w, g_now.y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | (g_now.covered ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
-        UpdateLayeredWindow(g_now.hwnd, NULL, NULL, &size, c.front, &from, 0, &blend, ULW_ALPHA);
+        SetWindowPos(g_now.hwnd, NULL, g_now.tall ? g_now.y : start, g_now.tall ? start : g_now.y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | (g_now.covered ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+        UpdateLayeredWindow(g_now.hwnd, NULL, NULL, &whole, c.front, &from, 0, &blend, ULW_ALPHA);
     }
     canvas_close(&c);
 }
@@ -196,7 +226,7 @@ static void tooltips(void) {
         else wsprintfW(line, L"%s \x00b7 %d%%", s->item.name, s->item.battery);
         int x = g_now.w - (int)s->edge.at;
         t.uId = (UINT_PTR)g_now.tools++;
-        t.rect = (RECT){ x, 0, x + (int)s->wide.at, g_now.h };
+        t.rect = turned((RECT){ x, 0, x + (int)s->wide.at, g_now.h }, g_now.tall);
         t.lpszText = line;
         SendMessageW(g_now.tips, TTM_ADDTOOLW, 0, (LPARAM)&t);
     }
@@ -344,14 +374,15 @@ static LRESULT CALLBACK strip_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     POINT at = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
     switch (msg) {
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_SETTINGCHANGE: SetEvent(g_strip.measure); break;
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT t = { .cbSize = sizeof t, .dwFlags = TME_LEAVE, .hwndTrack = h };
             TrackMouseEvent(&t);
             if (g_now.held >= 0) {
                 ClientToScreen(h, &at);
-                drag_to(at.x);
+                drag_to(along(at));
             } else {
-                hover(slot_at(at.x));
+                hover(slot_at(along(at)));
             }
             return 0;
         }
@@ -361,16 +392,16 @@ static LRESULT CALLBACK strip_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CAPTURECHANGED: let_go(false); return 0;
         case WM_LBUTTONDOWN:
             g_now.pressed = g_now.moved = true;
-            g_now.held = slot_at(at.x);
+            g_now.held = slot_at(along(at));
             if (g_now.held < 0) return 0;
-            g_now.held_at = (float)at.x - ((float)g_now.w - g_now.slots[g_now.held].edge.at);
+            g_now.held_at = (float)along(at) - ((float)g_now.w - g_now.slots[g_now.held].edge.at);
             if (g_now.slots[g_now.held].item.more) g_now.held = -1;
             else SetCapture(h);
             ClientToScreen(h, &at);
-            g_now.down_x = at.x;
+            g_now.down_x = along(at);
             return 0;
         case WM_LBUTTONUP: {
-            int i = slot_at(at.x);
+            int i = slot_at(along(at));
             bool dragged = g_now.dragging;
             let_go(true);
             if (GetCapture() == h) ReleaseCapture();
@@ -382,16 +413,17 @@ static LRESULT CALLBACK strip_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT from, bar;
                 GetWindowRect(h, &from);
                 GetWindowRect(g_now.bar, &bar);
+                from = turned(from, g_now.tall);
                 from.left += g_now.w - (int)s->edge.to;
                 from.right = from.left + (int)s->wide.to;
-                panel_toggle(from, bar.top);
+                panel_toggle(turned(from, g_now.tall), bar);
             } else {
                 strip_tell(at, WM_LBUTTONUP, s->item.device);
             }
             return 0;
         }
         case WM_RBUTTONUP: {
-            int i = slot_at(at.x);
+            int i = slot_at(along(at));
             if (g_now.held >= 0) return 0;
             ClientToScreen(h, &at);
             strip_tell(at, WM_CONTEXTMENU, i >= 0 && !g_now.slots[i].item.more ? g_now.slots[i].item.device + 1 : 0);
@@ -409,6 +441,8 @@ static LRESULT CALLBACK strip_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static void CALLBACK taskbar_moved(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object, LONG child, DWORD thread, DWORD time) {
     (void)hook; (void)child; (void)thread; (void)time;
     if (event == EVENT_SYSTEM_FOREGROUND || (object == OBJID_WINDOW && (h == g_now.notify || h == g_now.bar))) SetEvent(g_strip.wake);
+    // The app buttons and the weather moved too: another alignment, or the notification area has more icons.
+    if (object == OBJID_WINDOW && event != EVENT_SYSTEM_FOREGROUND && g_now.bar && IsChild(g_now.bar, h)) SetEvent(g_strip.measure);
 }
 
 static void drop(void) {
@@ -476,12 +510,12 @@ static void take_items(const StripItem *items, int count) {
 }
 
 // Whether something else is on the screen where the taskbar should be: a full screen app, or nothing while the taskbar
-// hides itself. A menu or tooltip covers only a part, so one free place is enough.
-static bool taskbar_covered(HWND bar, RECT b, RECT n) {
+// hides itself. A menu or tooltip covers only a part, so one free place is enough. `b` and `n` are turned.
+static bool taskbar_covered(HWND bar, RECT b, RECT n, bool tall) {
     if (!IsWindowVisible(bar)) return true;
     LONG y = (b.top + b.bottom) / 2, places[] = { b.left + 4, n.left + 4, (n.left + n.right) / 2, n.right - 4 };
     for (int i = 0; i < 4; i++) {
-        POINT p = { places[i], y };
+        POINT p = { tall ? y : places[i], tall ? places[i] : y };
         HWND top = GetAncestor(WindowFromPoint(p), GA_ROOT);
         if (top == bar) return false;
         // The first start lies over the taskbar and shows this strip through a hole.
@@ -549,15 +583,30 @@ static void refresh(void) {
     ReleaseSRWLockShared(&g_strip.lock);
     HWND bar = FindWindowW(L"Shell_TrayWnd", NULL), notify = bar ? FindWindowExW(bar, NULL, L"TrayNotifyWnd", NULL) : NULL;
     RECT b, n;
-    // A taskbar on the side of the screen (Windows 10) has no room for text.
-    if (!notify || !GetWindowRect(bar, &b) || !GetWindowRect(notify, &n) || b.bottom - b.top > b.right - b.left) {
+    if (!notify || !GetWindowRect(bar, &b) || !GetWindowRect(notify, &n)) {
         drop();
         return;
     }
+    bool tall = is_tall(b);
+    b = turned(b, tall);
+    n = turned(n, tall);
+    // The taskbar went to another side of the screen, or the screen changed.
+    if (room.known && (room.tall != tall || room.from != b.left || room.to != b.right)) {
+        drop();
+        SetEvent(g_strip.measure);
+        return;
+    }
+    if (tall) {
+        if (room.tray) n.left = room.tray;
+        n.right = b.right;
+        n.top = b.top;
+        n.bottom = b.bottom;
+    }
     if (g_now.bar && (g_now.bar != bar || g_now.notify != notify || !IsWindow(g_now.hwnd))) drop();
     for (int i = 0; i < given; i++) if (all[i].battery >= 0) count++;
-    // On the left its place must be known first.
-    if (!g_now.hwnd && (count == 0 || (side == STRIP_LEFT && !measured) || !make(bar, notify))) return;
+    // Its place must be known first.
+    if (!g_now.hwnd && (count == 0 || !measured || !make(bar, notify))) return;
+    g_now.tall = tall;
     if (count == 0 && g_now.count == 0) {
         drop();
         return;
@@ -574,8 +623,9 @@ static void refresh(void) {
     int gap = room.known ? (int)room.gap_to - (int)room.gap_from - px(12) : 0;
     // Without room for one device there, it stays beside the clock.
     bool left = side == STRIP_LEFT && gap >= px(72), turned = !first && left != g_now.left;
-    float anchor = left ? (float)(room.gap_from + px(6)) : (float)n.left;
-    count = choose_items(all, given, &text, left ? gap : room.known ? max((int)n.left - (int)room.apps_end - px(6), 0) : -1, left, items);
+    LONG end = n.left - room.weather;
+    float anchor = left ? (float)(room.gap_from + px(6)) : (float)end;
+    count = choose_items(all, given, &text, left ? gap : room.known ? max((int)end - (int)room.apps_end - px(6), 0) : -1, left, items);
     lie_on(bar);
     int live = 0;
     bool same = true;
@@ -587,7 +637,7 @@ static void refresh(void) {
     // While one is dragged, and until the app has the new order, the order here counts.
     same = (same && live == count) || g_now.dragging || GetTickCount64() < g_now.settle;
     panel_show(all, given, &text, light, g_now.calm, dpi);
-    bool covered = taskbar_covered(bar, b, n), uncovered = g_now.covered && !covered;
+    bool covered = taskbar_covered(bar, b, n, tall), uncovered = g_now.covered && !covered;
     if (covered != g_now.covered) {
         g_now.covered = covered;
         if (covered) {
@@ -630,6 +680,13 @@ static Room find_room(IUIAutomation *ui, IUIAutomationCondition *buttons, IUIAut
     Room room = { 0 };
     int kept = 0;
     if (!notify || !GetWindowRect(bar, &b) || !GetWindowRect(notify, &n) || FAILED(IUIAutomation_ElementFromHandle(ui, bar, &root)) || !root) return room;
+    room.tall = is_tall(b);
+    b = turned(b, room.tall);
+    n = turned(n, room.tall);
+    room.from = b.left;
+    room.to = b.right;
+    RECT weather = { 0 };
+    LONG tray = b.right;
     if (SUCCEEDED(IUIAutomationElement_FindAllBuildCache(root, TreeScope_Descendants, buttons, wanted, &found)) && found) {
         int count = 0;
         IUIAutomationElementArray_get_Length(found, &count);
@@ -637,17 +694,38 @@ static Room find_room(IUIAutomation *ui, IUIAutomationCondition *buttons, IUIAut
             IUIAutomationElement *e = NULL;
             RECT r = { 0 };
             if (FAILED(IUIAutomationElementArray_GetElement(found, i, &e)) || !e) continue;
-            if (SUCCEEDED(IUIAutomationElement_get_CachedBoundingRectangle(e, &r)) && r.right > r.left && r.left < n.left) taken[kept++] = r;
+            if (SUCCEEDED(IUIAutomationElement_get_CachedBoundingRectangle(e, &r)) && r.right > r.left && r.bottom > r.top) {
+                BSTR class = NULL, id = NULL;
+                IUIAutomationElement_get_CachedClassName(e, &class);
+                IUIAutomationElement_get_CachedAutomationId(e, &id);
+                r = turned(r, room.tall);
+                if (class && !wcsncmp(class, L"SystemTray.", 11)) tray = min(tray, r.left);
+                else if (id && !lstrcmpW(id, L"WidgetsButton")) weather = r;
+                else taken[kept++] = r;
+                SysFreeString(class);
+                SysFreeString(id);
+            }
             IUIAutomationElement_Release(e);
         }
         IUIAutomationElementArray_Release(found);
     }
     IUIAutomationElement_Release(root);
     if (!kept) return room;
+    // At the side the window of the notification area does not tell where Windows 11 draws it.
+    if (room.tall && tray < b.right) n.left = tray;
+    room.tray = n.left;
+    int buttons_kept = 0;
+    for (int i = 0; i < kept; i++) if (taken[i].left < n.left) taken[buttons_kept++] = taken[i];
+    kept = buttons_kept;
     room.known = true;
+    room.apps_end = b.left;
+    int close = MulDiv(24, (int)GetDpiForWindow(bar), 96);
+    bool in_front = weather.right > weather.left && weather.left < n.left && weather.right >= n.left - close;
+    if (in_front) room.weather = n.left - weather.left;
     for (int i = 0; i < kept; i++) room.apps_end = max(room.apps_end, min(taken[i].right, n.left));
     // From the left edge over every button that follows closely, to the first one that does not.
-    int close = MulDiv(24, (int)GetDpiForWindow(bar), 96);
+    if (weather.right > weather.left && weather.left < n.left && kept < (int)ARRAYSIZE(taken)) taken[kept++] = weather;
+    if (!in_front && weather.right > weather.left) room.apps_end = max(room.apps_end, min(weather.right, n.left));
     room.gap_from = b.left;
     for (bool more = true; more;) {
         more = false;
@@ -673,6 +751,8 @@ static DWORD WINAPI room_thread(void *unused) {
     if (SUCCEEDED(CoCreateInstance(&CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER, &IID_IUIAutomation, (void **)&ui)) &&
         SUCCEEDED(IUIAutomation_CreatePropertyCondition(ui, UIA_ControlTypePropertyId, kind, &buttons)) && SUCCEEDED(IUIAutomation_CreateCacheRequest(ui, &wanted))) {
         IUIAutomationCacheRequest_AddProperty(wanted, UIA_BoundingRectanglePropertyId);
+        IUIAutomationCacheRequest_AddProperty(wanted, UIA_ClassNamePropertyId);
+        IUIAutomationCacheRequest_AddProperty(wanted, UIA_AutomationIdPropertyId);
         int tries = 0;
         do {
             Room room = find_room(ui, buttons, wanted);
@@ -680,8 +760,9 @@ static DWORD WINAPI room_thread(void *unused) {
             // Now and then the taskbar does not answer: then the last answer holds, and it is asked again soon.
             bool known = room.known;
             if (!known) room = g_strip.room;
+            bool elsewhere = room.tall != g_strip.room.tall || room.tray != g_strip.room.tray || room.weather != g_strip.room.weather || room.from != g_strip.room.from || room.to != g_strip.room.to;
             tries++;
-            bool enough = known || tries >= 4, news = (enough && !g_strip.measured) || room.known != g_strip.room.known || room.apps_end != g_strip.room.apps_end || room.gap_from != g_strip.room.gap_from || room.gap_to != g_strip.room.gap_to;
+            bool enough = known || tries >= 4, news = (enough && !g_strip.measured) || elsewhere || room.known != g_strip.room.known || room.apps_end != g_strip.room.apps_end || room.gap_from != g_strip.room.gap_from || room.gap_to != g_strip.room.gap_to;
             g_strip.room = room;
             g_strip.measured |= enough;
             ReleaseSRWLockExclusive(&g_strip.lock);
@@ -784,8 +865,12 @@ bool strip_place(int wide, RECT *out) {
     HWND bar = FindWindowW(L"Shell_TrayWnd", NULL), notify = bar ? FindWindowExW(bar, NULL, L"TrayNotifyWnd", NULL) : NULL;
     RECT b, n;
     if (!notify || !GetWindowRect(bar, &b) || !GetWindowRect(notify, &n)) return false;
-    LONG from = side == STRIP_LEFT && room.known ? room.gap_from : side == STRIP_LEFT ? b.left : n.left - wide;
-    *out = (RECT){ from, n.top, from + wide, n.bottom };
+    bool tall = is_tall(b);
+    b = turned(b, tall);
+    n = turned(n, tall);
+    if (room.tall != tall) room = (Room){ 0 };
+    LONG end = (tall && room.tray ? room.tray : n.left) - room.weather, from = side == STRIP_LEFT && room.known ? room.gap_from : side == STRIP_LEFT ? b.left : end - wide;
+    *out = turned((RECT){ from, b.top, from + wide, b.bottom }, tall);
     return true;
 }
 
