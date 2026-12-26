@@ -843,6 +843,15 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
     if (!more) {
         [_timer invalidate];
         _timer = nil;
+        // The glass of macOS 26 and later takes its last shape a moment after it is told, so the shadow is one of
+        // before, with corners that stick out.
+        NSPanel *panel = _panel;
+        for (int i = 1; i <= 3; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 80 * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                [panel displayIfNeeded];
+                [panel invalidateShadow];
+            });
+        }
     }
 }
 
