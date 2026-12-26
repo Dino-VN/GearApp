@@ -12,6 +12,6 @@ Package {
         common: Link { c_sources: ["native/vault.c"], libs: ["sodium"] }
         linux: Link { libs: ["hidapi-hidraw", "xcb"] }
         windows: Link { c_sources: ["native/usb_win.c", "native/titlebar_win.c", "native/tray_win.c", "native/strip_win.c", "native/panel_win.c", "native/instance_win.c", "native/intro_win.c"], c_flags: ["-std=c23"], libs: ["hidapi", "cfgmgr32", "bcrypt", "advapi32", "comctl32", "user32", "shell32", "gdi32", "dwmapi", "uxtheme", "ole32", "uuid"] }
-        macos: Link { c_sources: ["native/tray_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "CoreImage", "IOKit", "QuartzCore"], libs: ["hidapi"] }
+        macos: Link { c_sources: ["native/tray_mac.m", "native/stat_mac.c"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "CoreImage", "IOKit", "QuartzCore"], libs: ["hidapi"] }
     } }
 }
