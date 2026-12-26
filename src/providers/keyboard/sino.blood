@@ -114,6 +114,9 @@ fn sino_next(mut l: SinoLink, ms: i32) -> Vec<u8> needs { KbPort } {
 
 fn sino_push(mut l: SinoLink, packet: [u8]) -> bool needs { KbPort } {
     if KbPort.write(l.h, packet) > 0 { return true }
+    // A receiver that was just plugged in or is busy can refuse a packet.
+    KbPort.wait(30)
+    if KbPort.write(l.h, packet) > 0 { return true }
     l.dead = true
     false
 }
@@ -256,11 +259,27 @@ fn sino_reach(mut l: SinoLink) -> u64 needs { KbPort } {
     if r.is_empty() { 2 } else if r[5] == 0 { 0 } else { 1 }
 }
 
+/// Asks an AULA keyboard for its ID until it answers: one lost packet says nothing about it.
+/// Gives up at once when the receiver says that the keyboard sleeps. Returns the ID and the last `sino_reach`.
+fn sino_ask(mut l: SinoLink) -> (u64, u64) needs { KbPort } {
+    let reach = 2u64
+    for turn in 0..5u64 {
+        if turn > 0 { KbPort.wait(60 * turn.to_i64()) }
+        let id = sino_id(mut l)
+        if id != 0 { return (id, 1) }
+        if l.dead { break }
+        reach = sino_reach(mut l)
+        // Without any answer it most likely sleeps, or is no AULA.
+        if l.dead || reach == 0 || (reach == 2 && turn > 0) { break }
+    }
+    (0, reach)
+}
+
 /// The model a silent AULA receiver most likely belongs to, by its name.
 fn sino_guess(product: str) -> u64 {
     let name = product.lower()
     for (part, id) in [("f99 pro", 0x030000000158u64), ("f99pro", 0x030000000158), ("f99", 0x0300000000a4), ("f87 pro", 0x0300000003e3), ("f87pro", 0x0300000003e3)
-        ("f87", 0x03000000008f), ("f68", SINO_F68), ("f75", 0x0300000000cd), ("aula", 0x0300000000cd)] { if name.contains(part) { return id } }
+        ("f87", 0x03000000008f), ("h108", 0x03000000037c), ("f68", SINO_F68), ("f75", 0x0300000000cd), ("aula", 0x0300000000cd)] { if name.contains(part) { return id } }
     0
 }
 
@@ -273,9 +292,13 @@ fn sino_probe(h: u64, mut d: Device, demos: Snapshot, known: bool = false) -> bo
     let product = txt(d, "product_name")
     if vid == 0x5ac && !sino_not_apple(product) { return false }
     let f68 = vid == 0x258a && (pid is 0x150 | 0x19d)
-    let id = sino_id(mut l)
+    // Only AULA receivers know the question about the link; before the model is known that can be either of these two.
+    let aula = l.dongle && (vid == 0x3554 || f68)
+    let (id, reach) = if aula && !f68 { sino_ask(mut l) } else { (sino_id(mut l), 2u64) }
     let model = sino_model(id)
-    if id != 0 && model.name.is_empty() {
+    // This receiver speaks one protocol, so a keyboard the app does not know can be shown, but is never written to.
+    let foreign = vid == 0x3554 && id >> 40 == 3 && model.name.is_empty()
+    if id != 0 && model.name.is_empty() && !foreign {
         if !f68 { return false }
         id = SINO_F68
         model = sino_model(id)
@@ -284,14 +307,13 @@ fn sino_probe(h: u64, mut d: Device, demos: Snapshot, known: bool = false) -> bo
     if id != 0 && vid == 0x5ac && !(id is 0x030000000135 | 0x030000000077) { return false }
     if id != 0 && !l.dongle && model.rid != l.rid { return false }
     let awake = id != 0
-    // Only AULA receivers know this question; before the model is known that can be either of these two.
-    if l.dongle && !l.dead && (if awake { !sino_mchose(model) } else { vid == 0x3554 || f68 }) {
-        let reach = sino_reach(mut l)
-        if awake { awake = reach != 0 } else if reach == 1 {
-            if !f68 { return false }
+    if l.dongle && !l.dead && (if awake { !sino_mchose(model) && !foreign } else { aula }) {
+        if awake || f68 { reach = sino_reach(mut l) }
+        if awake { awake = reach != 0 } else if reach == 1 && f68 {
             id = SINO_F68
             awake = true
-        } else if reach == 0 { model = sino_model(sino_guess(product)) }
+        // Linked but without an ID it is listed too, and every poll asks again.
+        } else if reach != 2 { model = sino_model(sino_guess(product)) }
     }
     if l.dead { return false }
     if f68 && model.name.is_empty() {
@@ -302,7 +324,7 @@ fn sino_probe(h: u64, mut d: Device, demos: Snapshot, known: bool = false) -> bo
     if nameless {
         // A receiver whose keyboard sleeps and did not say which one it is.
         if !l.dongle || (vid == 0x5ac && !known) { return false }
-        model = SinoModel { name: if vid == 0x3554 && !product.lower().contains("mchose") { "AULA / MCHOSE" } else { "MCHOSE" }, proto: "MchoseG75Pro" }
+        model = SinoModel { name: if foreign { "2.4G Keyboard (${hex_text(id, 12)})" } else if vid == 0x3554 && !product.lower().contains("mchose") { "AULA / MCHOSE" } else { "MCHOSE" }, proto: "MchoseG75Pro" }
     }
     let mchose = sino_mchose(model)
     let base = if mchose { "MchoseG75Pro" } else if model.proto.starts_with("AulaF99") { "AulaF99" } else { "AulaF75" }
@@ -329,6 +351,7 @@ fn sino_probe(h: u64, mut d: Device, demos: Snapshot, known: bool = false) -> bo
         d.t.insert("layout", "")
         d.n.insert("supports_keymap", 0)
         d.n.insert("supports_per_key_rgb", 0)
+        if foreign { d.n.insert("supports_rgb_color", 0); d.n.insert("unread", 0) }
     }
     l.mchose = mchose
     if awake { sino_events(mut l, mut d) }
@@ -357,6 +380,7 @@ fn sino_defaults(mut d: Device, model: SinoModel) {
     for (key, value) in [("bt_idle_secs", idle), ("rf24_idle_secs", idle), ("bt_deep_secs", 0), ("rf24_deep_secs", 0)] { d.n.insert("sleep.$key", value) }
     // Knobs and keys without a HID code of their own.
     let special: Vec<(u64, str)> = match model.layout {
+        "H108" => [(102, "[3,0,146,1]"), (108, "[3,0,226,0]"), (114, "[3,0,234,0]"), (120, "[3,0,233,0]")]
         "G87" => [(99, "[3,0,226,0]")]
         "G87_V2" => [(102, "[3,0,226,0]")]
         "G98_V2" => [(87, "[3,0,226,0]"), (85, "[3,0,146,1]")]
@@ -439,8 +463,8 @@ fn sino_read_block(mut d: Device, spec: SinoModel, b: [u8], tab: [u8]) {
 /// Reads every setting; what cannot be read keeps its last value. `false` when the keyboard went away.
 fn sino_load(h: u64, mut d: Device) -> bool needs { KbPort } {
     let l = sino_open(h, d)
-    let id = sino_id(mut l)
     let f68 = num(d, "psd") == SINO_F68 && num(d, "vendor_id") == 0x258a
+    let (id, _) = if l.dongle && !l.mchose && !f68 { sino_ask(mut l) } else { (sino_id(mut l), 2u64) }
     if id != num(d, "psd") && !f68 { return false }
     let spec = sino_model(num(d, "psd"))
     if spec.name.is_empty() { return false }
@@ -487,7 +511,8 @@ fn sino_poll(h: u64, mut d: Device) -> bool needs { KbPort } {
     let awake = id != 0
     if !l.mchose {
         let reach = sino_reach(mut l)
-        if reach == 0 { awake = false } else if f68 { awake = awake || reach == 1 }
+        // Linked is enough: a lost answer does not mean that it sleeps.
+        if reach == 0 { awake = false } else if reach == 1 && id == 0 { awake = true; id = psd }
     }
     if !awake {
         d.online = false

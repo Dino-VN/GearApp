@@ -36,6 +36,13 @@ fn kb_help(topic: u64) -> Option<Msg> { .Some(help_msg(topic)) }
 fn keyboard_panel(s: State, d: Device, mut v: ui.View<Msg>) {
     let p = pal(s)
     let w = panel_width(mut v)
+    if d.rows.is_empty() {
+        // Nothing can be changed before the model is known.
+        kb_group(mut v, "nameless", p) { mut v =>
+            kb_hint(mut v, "t", if d.online { tr(s, "Chỉ xem được pin. Hãy gửi mã trong tên thiết bị cho nhà phát triển để thêm mẫu này.", "Only the battery is shown. Send the code in the device name to the developer to get this model added.") } else { tr(s, "Chưa biết mẫu bàn phím nên chưa chỉnh được.", "Settings appear once the model is known.") }, 12.5, w, p)
+        }
+        return
+    }
     match active_tool(s, d) {
         .Keymap => kb_mapping(s, d, w, p, mut v)
         .Hall => kb_hall(s, d, w, p, mut v)

@@ -254,6 +254,32 @@ fn kb_add(mut out: Vec<Device>, move d: Device, charging: Vec<u64>, old: Vec<Dev
     out.push(move settled)
 }
 
+/// Puts back what is still plugged in but gave no answer to this scan, and the settings of mice that
+/// fell asleep since they were read. `silent` lists the interfaces that did not answer.
+fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
+    for i in 0..found.len() {
+        if found[i].kind != "mouse" || found[i].online || !flag(found[i], "unread") || txt(found[i], "usb_kind") == "Shark" { continue }
+        for past in old {
+            if past.id != found[i].id || !mouse_was_read(past) || num(past, "mouse_id") != num(found[i], "mouse_id") { continue }
+            let kept = past.clone()
+            for key in ["usb_path", "protocol"] { kept.t.insert(key.clone(), txt(found[i], key)) }
+            for key in ["usage", "usage_page"] { kept.n.insert(key.clone(), num(found[i], key)) }
+            mouse_set_sleeping(mut kept)
+            mouse_describe(mut kept)
+            found[i] = move kept
+            break
+        }
+    }
+    for past in old {
+        if !silent.contains(past.id) { continue }
+        let there = false
+        for d in found {
+            if d.id == past.id || (past.kind == "keyboard" && d.kind == "keyboard" && !flag(d, "is_dongle") && kb_same_brand(d, past)) { there = true }
+        }
+        if !there && (past.kind == "mouse" || flag(past, "is_dongle")) { found.push(past.clone()) }
+    }
+}
+
 /// `old` devices keep the settings already read; `[]` reads everything again.
 fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.Unsafe, std.sys.Clock } {
     let result = Snapshot {}
@@ -265,6 +291,7 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     let opened = Set.new<u64>()
     let blocked: Vec<u64> = []
     let charging: Vec<u64> = []
+    let silent: Vec<str> = []
     for target in usb_targets(head) {
         if seen.contains(target.key) { continue }
         if target.role.kind == "SharkEar" { continue }
@@ -281,6 +308,7 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
         let h = usb_open(target.info)
         if h == 0 {
             blocked.push(usb_id)
+            silent.push(target.key.clone())
             continue
         }
         defer Usb.close(h)
@@ -293,11 +321,13 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
                 d.id = target.key.clone()
                 d.n.insert("is_demo", 0)
                 kb_add(mut devices, move d, charging, old)
-            } else if target.info.page == 0xffff {
-                charging.push(target.info.vid.to_u64())
+            } else {
+                silent.push(target.key.clone())
+                if target.info.page == 0xffff { charging.push(target.info.vid.to_u64()) }
             }
         } else {
             provide { MousePort.Hid } { scan_mouse(h, target, mut devices) }
+            if devices.len() == before { silent.push(target.key.clone()) }
         }
         if devices.len() > before || target.role.kind == "HID++" { let _new = seen.insert(target.key.clone()) }
         if devices.len() > before { let _new = opened.insert(usb_id) }
@@ -306,7 +336,8 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
         if opened.contains(usb_id) { continue }
         result.notice = "HID · ${hex_text(usb_id / 65536, 4)}:${hex_text(usb_id % 65536, 4)} · Không thể mở thiết bị"
     }
-    result.devices = mouse_merge_links(shark_drop_silent(move devices))
+    scan_keep(mut devices, silent, old)
+    result.devices = mouse_merge_links(shark_drop_silent(move devices), old)
     move result
 }
 

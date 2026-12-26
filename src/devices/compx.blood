@@ -105,8 +105,21 @@ fn compx_identify(mut d: Device, id: u64) {
     mouse_set_model(mut d, spec)
 }
 
+/// The receiver's word on the link: 1 awake, anything else asleep, empty without an answer.
+/// A single "asleep" can be a hiccup of the radio, so it has to be said three times.
+fn compx_online(h: u64) -> Vec<u8> needs { MousePort } {
+    let r = compx_query(h, 3)
+    for _ in 0..2u64 {
+        if r.is_empty() || r[0] == 1 { break }
+        MousePort.wait(80)
+        let again = compx_query(h, 3)
+        if !again.is_empty() { r = move again }
+    }
+    move r
+}
+
 fn compx_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
-    let online = compx_query(h, 3)
+    let online = compx_online(h)
     let info = compx(h, 1, 0, 8, [0x12, 0x34, 0x56, 0x78])
     if online.is_empty() && info.is_empty() { return false }
     mouse_defaults(mut d)
@@ -130,7 +143,8 @@ fn compx_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
         if serial != "00.00.00.00" { d.t.insert("serial", move serial) }
     }
     compx_read_battery(h, mut d)
-    compx_read_profile(h, mut d)
+    // Without its settings it counts as asleep, and the next poll tries again.
+    if !compx_read_profile(h, mut d) { mouse_set_sleeping(mut d) }
     true
 }
 
@@ -142,12 +156,11 @@ fn compx_read_battery(h: u64, mut d: Device) needs { MousePort } {
     if mbe(r, 2) > 0 { d.n.insert("voltage_mv", mbe(r, 2)) } else { let _none = d.n.remove("voltage_mv") }
 }
 
-// Everything the active onboard profile owns.
-fn compx_read_profile(h: u64, mut d: Device) needs { MousePort } {
+// Everything the active onboard profile owns. `false` when the DPI stages could not be read.
+fn compx_read_profile(h: u64, mut d: Device) -> bool needs { MousePort } {
     let profile = compx_query(h, 14)
     if !profile.is_empty() { d.n.insert("profile_index", std.num.min(mval(profile, 0), 3)) }
-    compx_read_report(h, mut d)
-    compx_read_stages(h, mut d)
+    if !compx_read_report(h, mut d) || !compx_read_stages(h, mut d) { return false }
     let motion = compx_read(h, 169, 10)
     if !motion.is_empty() {
         d.n.insert("debounce_ms", mval(motion, 0))
@@ -178,23 +191,26 @@ fn compx_read_profile(h: u64, mut d: Device) needs { MousePort } {
         if !far.is_empty() { d.n.insert("long_range_mode", mflag(far[0] != 0)) }
     }
     compx_read_buttons(h, mut d)
+    true
 }
 
-fn compx_read_report(h: u64, mut d: Device) needs { MousePort } {
+fn compx_read_report(h: u64, mut d: Device) -> bool needs { MousePort } {
     let r = compx_read(h, 0, 10)
-    if r.is_empty() { return }
+    if r.is_empty() { return false }
     let count = std.num.clamp(mval(r, 2), 1, 8)
     d.n.insert("polling_rate_hz", compx_rate_hz(mval(r, 0)))
     d.n.insert("dpi_count", count)
     d.n.insert("active_dpi_index", std.num.min(mval(r, 4), count - 1))
+    true
 }
 
-fn compx_read_stages(h: u64, mut d: Device) needs { MousePort } {
+fn compx_read_stages(h: u64, mut d: Device) -> bool needs { MousePort } {
     let sensor = txt(d, "sensor_kind")
     let count = num(d, "dpi_count")
     for pair in 0..(count + 1) / 2 {
         let colors = compx_read(h, 44 + pair * 8, 8)
         let values: Vec<u8> = if sensor == "Paw3955Master" { [] } else { compx_read(h, 12 + pair * 8, 8) }
+        if sensor != "Paw3955Master" && values.is_empty() { return false }
         for side in 0..2u64 {
             let k = pair * 2 + side
             let at = side * 4
@@ -204,12 +220,14 @@ fn compx_read_stages(h: u64, mut d: Device) needs { MousePort } {
             }
             if sensor == "Paw3955Master" {
                 let record = compx_read(h, 6912 + k * 6, 6)
-                if !record.is_empty() { d.n.insert("dpi_$k", compx_decode_3955(record)) }
+                if record.is_empty() { return false }
+                d.n.insert("dpi_$k", compx_decode_3955(record))
             } else if !values.is_empty() {
                 d.n.insert("dpi_$k", compx_decode_axis(sensor, mval(values, at), mval(values, at + 2) % 16, false))
             }
         }
     }
+    true
 }
 
 fn compx_read_buttons(h: u64, mut d: Device) needs { MousePort } {
@@ -435,18 +453,22 @@ fn compx_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePor
 }
 
 fn compx_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
-    let online = compx_query(h, 3)
+    let online = compx_online(h)
     if !online.is_empty() && online[0] != 1 && !flag(d, "is_wired") {
         mouse_set_sleeping(mut d)
         return true
     }
-    if !d.online { return compx_probe(h, mut d) }
+    if !d.online {
+        // No answer changes nothing: unplugging shows in the list of devices.
+        let _answered = mouse_usb_probe(h, mut d)
+        return true
+    }
     compx_read_battery(h, mut d)
     let profile = compx_query(h, 14)
     if !profile.is_empty() && std.num.min(mval(profile, 0), 3) != num(d, "profile_index") {
-        compx_read_profile(h, mut d)
+        let _read = compx_read_profile(h, mut d)
     } else {
-        compx_read_report(h, mut d)
+        let _read = compx_read_report(h, mut d)
     }
     true
 }

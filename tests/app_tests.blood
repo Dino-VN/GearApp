@@ -119,6 +119,9 @@ test "demo edits stay local and a real device ends the demo" {
     assert num(s.snapshot.devices[0], "dpi_0") == 450 && core.outbox.is_empty()
     core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 2 * MS)
     assert !s.demo && s.selected == "m" && s.toast.is_empty()
+    // The same mouse on its cable is no news, and stays selected.
+    core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("cable")] } }, 2 * MS)
+    assert s.selected == "cable" && s.toast.is_empty()
     core.on_hid(mut s, .Devices { snapshot: Snapshot {} }, 3 * MS)
     assert s.toast == "Đã ngắt kết nối ATK F1" || s.toast.contains("ATK F1")
     assert s.snapshot.devices.is_empty() && s.selected.is_empty()

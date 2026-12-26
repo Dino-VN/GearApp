@@ -222,13 +222,16 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     let added = ""
     for old in core.real.devices {
         if has_device(snapshot.devices, old.id) { continue }
-        if gone.is_empty() { gone = device_title(old) }
+        // From its receiver to its cable it is still the same mouse.
+        let moved = has_same_mouse(snapshot.devices, old)
+        if moved && s.selected == old.id { for d in snapshot.devices { if mouse_merge_key(d) == mouse_merge_key(old) { s.selected = d.id.clone() } } }
+        if gone.is_empty() && !moved { gone = device_title(old) }
         core.writes.forget(old.id)
         core.alerts.forget(old.id)
         let _ = core.dpi.remove(old.id)
         if s.live_device == old.id { s.live_device = "" }
     }
-    for d in snapshot.devices { if added.is_empty() && !has_device(core.real.devices, d.id) { added = device_title(d) } }
+    for d in snapshot.devices { if added.is_empty() && !has_device(core.real.devices, d.id) && !has_same_mouse(core.real.devices, d) { added = device_title(d) } }
     if core.scanned && !(gone.is_empty() && added.is_empty()) {
         s.toast_connected = gone.is_empty()
         s.toast = if gone.is_empty() { tf(s, "notify.device_connected", [("device", added.clone())]) } else { tf(s, "notify.device_disconnected", [("device", gone.clone())]) }

@@ -24,6 +24,8 @@ struct FakeSino {
     parts: Vec<u8> = []
     /// Command, layer and data of every completed write.
     writes: Vec<(u8, u8, Vec<u8>)> = []
+    /// Questions for the ID that get lost on the air.
+    mute: u64 = 0
     /// Length bytes of the last packet of each receiver write.
     lengths: Vec<u8> = []
     bad: u64 = 0
@@ -84,6 +86,7 @@ priv layer FakeSinoKb(state: u64): KbPort {
             return 20
         }
         if !k.awake { return 20 }
+        if cmd == 5 && k.mute > 0 { k.mute -= 1; return 20 }
         if cmd == 5 {
             k.queue.push(sino_frame(5, 1, 0, 6, k.psd))
             k.queue.push(sino_frame(10, 1, 0, 3, [5, k.battery, k.flags]))
@@ -155,6 +158,12 @@ priv fn fake_sino(id: u64, dongle: bool) -> FakeSino {
     move k
 }
 
+priv fn fake_mute(state: u64, count: u64) {
+    let k = std.hot.box_take<FakeSino>(state)
+    k.mute = count
+    std.hot.box_put<FakeSino>(state, move k)
+}
+
 priv fn sino_unit(vid: u64, pid: u64, page: u64, product: str) -> Device {
     let d = Device { id: "test" }
     for (key, value) in [("vendor_id", vid), ("product_id", pid), ("usb_pid", pid), ("usage_page", page), ("usage", 2)] { d.n.insert(key.clone(), value) }
@@ -187,7 +196,7 @@ test "AULA and MCHOSE interfaces and names" {
 }
 
 test "every AULA and MCHOSE model has its keys" {
-    for (id, count) in [("F87", 87u64), ("F99_PRO", 100), ("F68", 67), ("G75_V2", 81), ("G87", 88), ("G87_V2", 88), ("G98", 99), ("G98_PRO", 99), ("G98_V2", 101), ("GX87", 88), ("K87", 87), ("KX75", 81), ("X75", 82), ("X75_V2", 83), ("Z75", 80)] {
+    for (id, count) in [("F87", 87u64), ("H108", 108), ("F99_PRO", 100), ("F68", 67), ("G75_V2", 81), ("G87", 88), ("G87_V2", 88), ("G98", 99), ("G98_PRO", 99), ("G98_V2", 101), ("GX87", 88), ("K87", 87), ("KX75", 81), ("X75", 82), ("X75_V2", 83), ("Z75", 80)] {
         let (label, keys) = sino_layout(id)
         let rows = sino_rows(keys)
         let slots = Set.new<u64>()
@@ -336,6 +345,43 @@ test "a sleeping keyboard is listed and identified when it wakes" {
     std.hot.box_drop<FakeSino>(state)
 }
 
+test "an AULA F75 is found although its first answers get lost" {
+    let k = fake_sino(0x0300000000cd, true)
+    k.mute = 3
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+        assert sino_probe(1, mut d, demo_devices()) && d.name == "AULA F75" && d.online && d.connection == "2.4G 1K"
+        fake_mute(state, 2)
+        assert sino_load(1, mut d) && !flag(d, "unread")
+        // One lost answer does not put it to sleep.
+        fake_mute(state, 1)
+        assert sino_run(mut d, "PollStatus", "{}") && d.online && !flag(d, "unread")
+        // Linked without ever saying its ID: listed, and found by a later poll.
+        fake_mute(state, 6)
+        let late = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+        assert sino_probe(1, mut late, demo_devices()) && late.name == "AULA / MCHOSE" && !late.online
+        assert sino_run(mut late, "PollStatus", "{}") && !late.online
+        assert !sino_run(mut late, "PollStatus", "{}")
+        assert sino_probe(1, mut late, demo_devices()) && late.name == "AULA F75" && late.online
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "AULA models by the IDs of their maker" {
+    for (id, name, keys) in [(0x03000000010bu64, "AULA F87 Pro", 87u64), (0x0300000000a9, "AULA F87 Pro", 87), (0x03000000037c, "AULA H108", 108)] {
+        let state = std.hot.box_new<FakeSino>(fake_sino(id, true))
+        provide { FakeSinoKb(state) } {
+            let d = sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver")
+            assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d) && d.name == name && d.online
+            let total = 0u64
+            for row in d.rows { total += row.len() }
+            assert total == keys && sino_run(mut d, "KbSetKeyBinding", BIND_B)
+        }
+        std.hot.box_drop<FakeSino>(state)
+    }
+}
+
 test "nothing is sent to a keyboard by Apple, and unknown hardware is left alone" {
     let state = std.hot.box_new<FakeSino>(fake_sino(0x030000000135, true))
     provide { FakeSinoKb(state) } {
@@ -354,8 +400,16 @@ test "nothing is sent to a keyboard by Apple, and unknown hardware is left alone
         k = std.hot.box_take<FakeSino>(state)
         k.psd = [3, 0, 0, 0, 9, 9]
         std.hot.box_put<FakeSino>(state, move k)
+        // Behind the receiver both brands use it is shown with its ID, but nothing can be changed.
         d = sino_unit(0x3554, 0xfa09, 0xff02, "")
+        assert sino_probe(1, mut d, demo_devices()) && d.online && d.name == "2.4G Keyboard (030000000909)" && num(d, "battery") == 80 && !flag(d, "unread")
+        assert !flag(d, "supports_keymap") && !flag(d, "supports_rgb_color") && !sino_run(mut d, "KbSetRgb", LIGHT_ON) && !sino_run(mut d, "KbFactoryReset", "{}")
+        assert sino_run(mut d, "PollStatus", "{}") && d.online
+        d = sino_unit(0x41e4, 0x2001, 0xff02, "")
         assert !sino_probe(1, mut d, demo_devices())
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.writes.is_empty() && !k.reset
+        std.hot.box_put<FakeSino>(state, move k)
     }
     std.hot.box_drop<FakeSino>(state)
 }

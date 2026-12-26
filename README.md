@@ -88,7 +88,7 @@ Khi dùng không dây, chuột đang ngủ không trả lời. Di chuyển chu�
 
 #### AULA
 
-- F68, F75, F75 Pro, F87, F87 Pro, F99, F99 Pro và S75 Pro
+- F68, F75, F75 Pro, F87, F87 Pro, F99, F99 Pro, H108 và S75 Pro
 
 #### MCHOSE
 

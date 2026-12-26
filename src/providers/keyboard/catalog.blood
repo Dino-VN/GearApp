@@ -83,7 +83,8 @@ fn sino_model(id: u64) -> SinoModel {
         0x0a0000000009 => SinoModel { name: "MCHOSE Z75S", proto: "MchoseRid9", layout: "Z75", mac: 4, on: 1, bright: 4, rid: 9, slots: 96, size: 512, footer: "03000000013201", locked: [6, 10, 23, 29, 41, 47, 53, 71, 75, 76, 77, 84, 85, 86, 87, 94] }
         0x0300000000cd | 0x0300000000c6 | 0x0300000000e1 | 0x030000000191 | 0x0300000003c2 | 0x030000000366 => SinoModel { name: "AULA F75", proto: "AulaF75", bright: 9 }
         0x03000000008f => SinoModel { name: "AULA F87", proto: "AulaF87", layout: "F87" }
-        0x0300000003e3 | 0x03000000000b => SinoModel { name: "AULA F87 Pro", proto: "AulaF87", layout: "F87" }
+        0x03000000010b | 0x0300000000a9 | 0x0300000003e3 => SinoModel { name: "AULA F87 Pro", proto: "AulaF87", layout: "F87" }
+        0x03000000037c => SinoModel { name: "AULA H108", proto: "AulaF87", layout: "H108" }
         0x0300000000a4 | 0x03000000009a | 0x0300000003c3 => SinoModel { name: "AULA F99", proto: "AulaF99" }
         0x030000000158 => SinoModel { name: "AULA F99 Pro", proto: "AulaF99Pro", layout: "F99_PRO" }
         0x0600000000b6 => SinoModel { name: "AULA F68", proto: "AulaF68", layout: "F68" }

@@ -6,7 +6,7 @@ fn keyboard_stage(s: State, d: Device, mut v: ui.View<Msg>, stage_w: f32) {
     if d.rows.is_empty() {
         // A receiver whose keyboard has not said yet which one it is.
         v.col("keyboard", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            say(mut v, "asleep", tr(s, "Bàn phím đang ngủ. Nhấn một phím để GearApp nhận ra mẫu.", "The keyboard is asleep. Press a key so GearApp can identify it."), 13.0, F_SEMI, p.sub)
+            say(mut v, "asleep", if d.online { tr(s, "GearApp chưa hỗ trợ mẫu bàn phím này.", "GearApp does not support this keyboard yet.") } else { tr(s, "Bàn phím đang ngủ. Nhấn một phím để GearApp nhận ra mẫu.", "The keyboard is asleep. Press a key so GearApp can identify it.") }, 13.0, F_SEMI, p.sub)
         }
         return
     }

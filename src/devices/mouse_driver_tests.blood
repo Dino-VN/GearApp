@@ -12,19 +12,26 @@ struct FakeMouse {
     // Every frame that changes the mouse, in order.
     writes: Vec<Vec<u8>> = []
     awake: bool = true
+    // Answers "asleep" that often although it is awake.
+    hiccups: u64 = 0
+    // Answers nothing but the link question.
+    mute: bool = false
     write_at: u64 = 0
     profile: u8 = 0
     stage: u8 = 1
 }
 
 priv fn fake_compx(mut m: FakeMouse, q: [u8]) {
+    if m.mute && q[1] != 3 { return }
+    let up = m.awake && m.hiccups == 0
+    if q[1] == 3 && m.hiccups > 0 { m.hiccups -= 1 }
     let r = Vec.filled<u8>(17, 0)
     for i in 0..6u64 { r[i] = q[i] }
     let addr = mbe(q, 3)
     let len = mval(q, 5)
     let payload: Vec<u8> = match q[1] {
         1 => [0, 0, 0, 0, 1, 8, 5]
-        3 => [if m.awake { 1 } else { 0 }]
+        3 => [if up { 1 } else { 0 }]
         4 => [86, 1, 0x0f, 0xf0]
         8 => m.memory.slice(addr, addr + 10)
         14 => [m.profile]
@@ -301,7 +308,8 @@ test "sleeping mice stay listed, refuse writes and wake up on poll" {
         assert mouse_usb_probe(1, mut d)
         assert !d.online
         assert d.name == "ATK F1 Ultimate 2.0"
-        assert d.connection == "Sleeping"
+        // The factory values are not shown as if they came from the mouse.
+        assert d.connection == "Sleeping" && flag(d, "unread") && tools_for(d) == [Tool.Test]
         assert !mouse_usb_send(1, mut d, "SetMotionSync", r#"{"enabled":true}"#)
         assert take_writes(state).is_empty()
         let m = std.hot.box_take<FakeMouse>(state)
@@ -309,9 +317,57 @@ test "sleeping mice stay listed, refuse writes and wake up on poll" {
         std.hot.box_put<FakeMouse>(state, move m)
         assert mouse_usb_send(1, mut d, "PollStatus", "{}")
         assert d.online
-        assert num(d, "battery") == 86
+        assert num(d, "battery") == 86 && !flag(d, "unread") && num(d, "dpi_3") == 42000
+        // One wrong word about the link does not put it to sleep.
+        let set = std.hot.box_take<FakeMouse>(state)
+        set.hiccups = 2
+        std.hot.box_put<FakeMouse>(state, move set)
+        assert mouse_usb_send(1, mut d, "PollStatus", "{}") && d.online
+        // Asleep it keeps what was read, also when everything is read again.
+        set = std.hot.box_take<FakeMouse>(state)
+        set.awake = false
+        std.hot.box_put<FakeMouse>(state, move set)
+        assert mouse_usb_send(1, mut d, "RefreshDevice", "{}") && !d.online && !flag(d, "unread") && num(d, "dpi_3") == 42000
+        // Linked, but its settings cannot be read.
+        set = std.hot.box_take<FakeMouse>(state)
+        set.awake = true
+        set.mute = true
+        std.hot.box_put<FakeMouse>(state, move set)
+        let fresh = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut fresh) && !fresh.online && flag(fresh, "unread")
+        assert mouse_usb_send(1, mut fresh, "PollStatus", "{}") && !fresh.online && flag(fresh, "unread")
+        set = std.hot.box_take<FakeMouse>(state)
+        set.mute = false
+        std.hot.box_put<FakeMouse>(state, move set)
+        assert mouse_usb_send(1, mut fresh, "PollStatus", "{}") && fresh.online && !flag(fresh, "unread")
     }
     std.hot.box_drop<FakeMouse>(state)
+}
+
+priv fn scanned(id: str, read: bool, online: bool) -> Device {
+    let d = Device { id: id.clone(), kind: "mouse", online, name: "VXE R1SE+" }
+    d.t.insert("usb_kind", "COMPX")
+    for (key, value) in [("mouse_id", 0x21fu64), ("dpi_count", 4), ("dpi_0", if read { 450 } else { 400 }), ("unread", if read { 0 } else { 1 })] { d.n.insert(key.clone(), value) }
+    move d
+}
+
+test "a scan without an answer does not lose a mouse that is plugged in" {
+    let old: Vec<Device> = [scanned("a", true, true)]
+    let found: Vec<Device> = []
+    scan_keep(mut found, ["a"], old)
+    assert found.len() == 1 && found[0].online && num(found[0], "dpi_0") == 450
+    // Unplugged: gone.
+    found = []
+    scan_keep(mut found, [], old)
+    assert found.is_empty()
+    // Asleep: its settings stay.
+    found = [scanned("a", false, false)]
+    scan_keep(mut found, [], old)
+    assert found.len() == 1 && !found[0].online && num(found[0], "dpi_0") == 450 && !flag(found[0], "unread")
+    // The second interface of the receiver does not take its place.
+    let both = mouse_merge_links([scanned("b", true, true), scanned("a", true, true)], old)
+    assert both.len() == 1 && both[0].id == "a"
+    assert has_same_mouse(both, scanned("c", true, true)) && !has_same_mouse([], both[0])
 }
 
 test "reports a mouse sends by itself are told from replies" {

@@ -67,7 +67,7 @@ fn board_look(d: Device) -> (u32, Caps, bool) {
     let layout = txt(d, "layout")
     if layout.starts_with("60%") { return (0x393f45, .Fun60, false) }
     if proto.starts_with("Aula") {
-        let wide = proto == "AulaF99" || proto == "AulaF99Pro"
+        let wide = proto == "AulaF99" || proto == "AulaF99Pro" || layout.starts_with("100%")
         let knob = layout.contains("Knob") || proto.contains("S75")
         return if wide { (0x3a495c, .AulaWide, knob) } else { (0x4b5c6e, .Aula, knob) }
     }

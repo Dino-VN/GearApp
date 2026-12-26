@@ -248,7 +248,8 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             if current != seen {
                 // The other interfaces of the same device need a moment to appear.
                 std.time.sleep(std.time.millis(SETTLE_MS))
-                rescan = true
+                // A list that is whole again a moment later was only read at a bad time.
+                rescan = usb_topology() != seen
             }
         }
         if !rescan && std.sys.Clock.now() >= next_status {
