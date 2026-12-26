@@ -23,6 +23,11 @@ shareable extern service Usb {
     fn free(head: u64) = "hid_free_enumeration"
     fn open(path: u64) -> u64 = "hid_open_path"
     fn close(h: u64) = "hid_close"
+    // Windows only, see native/usb_win.c.
+    fn mark() -> u64 = "gearapp_usb_mark"
+    fn idle() -> u64 = "gearapp_usb_idle"
+    // macOS only: seconds without any input (kind 0xffffffff) in this session (state 0).
+    fn mac_idle(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
     fn info(h: u64) -> u64 = "hid_get_device_info"
     fn write(h: u64, b: [u8]) -> i32 = "hid_write"
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "hid_read_timeout"
@@ -37,6 +42,10 @@ shareable extern service Usb {
     // macOS only: shows the question of the system, unless it was answered before.
     fn ask_to_listen(kind: u32) -> bool = "IOHIDRequestAccess"
 }
+
+/// How often the settings of an Attack Shark mouse are read again, and how long nobody may have used it before.
+const SHARK_REVIEW: u64 = 600000 * MS
+const SHARK_IDLE_MS: u64 = 3000
 
 /// `Snapshot.notice` when macOS keeps the app from devices that have keys: receivers and most mice do.
 const NEEDS_ACCESS: str = "needs-access"
@@ -135,7 +144,18 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
     move found
 }
 
-// Changes whenever a supported device is plugged or unplugged. Opens nothing and sends nothing.
+/// Changes when any HID device comes or goes, without a word to the devices. 0 where only `usb_topology` can tell.
+fn usb_mark() -> u64 needs { Usb } { if std.os.windows() { Usb.mark() } else { 0 } }
+
+/// Milliseconds since the mouse or the keyboard was last used. 0 where the system does not tell.
+fn usb_idle() -> u64 needs { Usb } {
+    if std.os.windows() { return Usb.idle() }
+    if std.os.target() is .MacOs { return (std.num.clamp(Usb.mac_idle(0, 0xffffffff), 0.0, 1000000.0) * 1000.0).to_u64() }
+    0
+}
+
+// Changes whenever a supported device is plugged or unplugged. On Windows this reads the names of all
+// devices over USB, so there it is only called after `usb_mark` changed.
 fn usb_topology() -> str needs { Usb, std.Unsafe } {
     let head = Usb.enumerate(0, 0)
     if head == 0 { return "" }
@@ -455,7 +475,9 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
     let path = txt(d, "usb_path")
     if flag(d, "is_demo") || path.is_empty() { return false }
     let kind = txt(d, "usb_kind")
-    if kind == "Shark" && op == "PollStatus" { return true }
+    // Reading holds up the pointer, so an awake mouse is only read again from time to time while nobody uses it.
+    let review = kind == "Shark" && op == "PollStatus"
+    if review && (!d.online || flag(d, "unread") || std.sys.Clock.now() < num(d, "shark_read_at") + SHARK_REVIEW || usb_idle() < SHARK_IDLE_MS) { return true }
     if !d.online && kind == "keyboard" && !(op is "PollStatus" | "SyncDeviceOnOpen") { return false }
     let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
     if head == 0 { return false }
@@ -468,9 +490,12 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
         defer Usb.close(h)
         if kind == "keyboard" { return kb_usb_send(h, mut d, op, args) }
         if kind == "Shark" {
-            let ear = usb_open_ear(d)
+            let ear = 0u64
+            for other in usb_targets(head) { if ear == 0 && other.role.kind == "SharkEar" && usb_text(other.info.serial) == txt(d, "serial") { ear = usb_open(other.info) } }
             defer { if ear != 0 { Usb.close(ear) } }
-            return provide { MousePort.Hid } { shark_send(h, ear, mut d, op, args) }
+            let done = provide { MousePort.Hid } { shark_send(h, ear, mut d, if review { "Review" } else { op }, args) }
+            if done && (review || op == "RefreshDevice") && !flag(d, "unread") { d.n.insert("shark_read_at", std.sys.Clock.now()) }
+            return done || review
         }
         return provide { MousePort.Hid } { mouse_usb_send(h, mut d, op, args) }
     }

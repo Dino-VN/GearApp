@@ -109,22 +109,36 @@ fn shark_ask(h: u64, id: u8, wired: bool) -> Vec<u8> needs { MousePort } {
 // Windows wants room for the longest report of the interface, elsewhere the length goes to the mouse.
 fn shark_room(size: u64) -> u64 { if std.os.windows() { 132 } else { size } }
 
+// The settings reports as the mouse has them, kept with the device. Asking for one takes half a second
+// over the air and holds up the pointer, so edits start from these instead.
+fn shark_keep(mut d: Device, b: Vec<u8>) { if !b.is_empty() { d.t.insert("shark_report_${b[0]}", std.text.join([hex_text(x.to_u64(), 2) for x in b], "")) } }
+
+fn shark_kept(d: Device, id: u8) -> Vec<u8> {
+    let b = std.enc.hex_decode_vec(txt(d, "shark_report_$id")) ?? []
+    if b.len() != shark_length(id) { return [] }
+    move b
+}
+
+@derive(Copy, Eq)
+enum SharkWrite { Failed, Confirmed, Compared }
+
 /// Writes one report. The mouse confirms it on the second interface `m`; without a confirmation
-/// (cables do not always send one) the report is read back and compared.
-fn shark_put(h: u64, m: u64, b: Vec<u8>, wired: bool) -> bool needs { MousePort } {
+/// (cables do not always send one) the report is read back and compared, but not on a mouse known as `mute`.
+fn shark_put(h: u64, m: u64, b: Vec<u8>, wired: bool, mute: bool) -> SharkWrite needs { MousePort } {
     let end = if shark_sum_at(b[0]) > 0 { shark_sum_at(b[0]) } else { 5 }
     let reply = Vec.filled<u8>(64, 0)
     // The radio starts again for a new polling rate; a second write would interrupt that.
     for _try in 0..(if b[0] == SHARK_RATE { 1u64 } else { 3u64 }) {
         for _old in 0..64u64 { if m == 0 || MousePort.read(m, mut reply, 0) <= 0 { break } }
-        if !shark_set(h, b) { return false }
+        if !shark_set(h, b) { return .Failed }
+        if mute { return .Compared }
         let left = if m == 0 { 0u64 } else if wired { 4u64 } else { 12u64 }
         let refused = false
         while left > 0 {
             let count = MousePort.read(m, mut reply, 60)
             if count < 0 { break }
             if count < 4 || reply[0] != 3 || reply[2] != 0x50 { left -= 1; continue }
-            if reply[3] == 0 { return true }
+            if reply[3] == 0 { return .Confirmed }
             refused = true
             break
         }
@@ -133,9 +147,9 @@ fn shark_put(h: u64, m: u64, b: Vec<u8>, wired: bool) -> bool needs { MousePort 
         if now.len() < end { continue }
         let same = true
         for i in 3..end { if now[i] != b[i] { same = false } }
-        if same { return true }
+        if same { return .Compared }
     }
-    false
+    .Failed
 }
 
 // The PAW3311 wants its own code for each 50 DPI; above 10,000 the same codes count two or four times.
@@ -310,6 +324,36 @@ fn shark_drop_silent(move devices: Vec<Device>) -> Vec<Device> {
     move out
 }
 
+fn shark_read_keys(mut d: Device, keys: Vec<u8>) {
+    for slot in mouse_slot_list(d) {
+        let at = shark_key_at(d, slot)
+        d.t.insert("binding_$slot", mouse_bind_text(shark_bind(keys[at..at + 3])))
+    }
+}
+
+/// Reads one report again, the next one each time, as another program may have changed the mouse.
+/// `true` when that was the last of them.
+fn shark_review(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let turn = num(d, "shark_turn") % 4
+    let id = [SHARK_RATE, SHARK_DPI, SHARK_LIGHT, SHARK_KEYS][turn]
+    d.n.insert("shark_turn", (turn + 1) % 4)
+    // What could not be read at first stays hidden.
+    let hidden = match id { SHARK_DPI => txt(d, "shark_layout").is_empty(), SHARK_LIGHT => flag(d, "no_debounce"), SHARK_KEYS => txt(d, "mouse_slots").is_empty(), _ => num(d, "polling_rate_hz") == 0 }
+    if hidden { return turn == 3 }
+    let b = shark_ask(h, id, flag(d, "is_wired"))
+    if b.is_empty() { return turn == 3 }
+    if id == SHARK_RATE { d.n.insert("polling_rate_hz", compx_rate_hz(mval(b, 3))) }
+    if id == SHARK_DPI {
+        if shark_layout(num(d, "shark_model"), b) != txt(d, "shark_layout") { d.n.insert("unread", 1); return true }
+        shark_read_stages(mut d, b)
+    }
+    if id == SHARK_LIGHT { shark_read_light(mut d, b) }
+    if id == SHARK_KEYS { shark_read_keys(mut d, b) }
+    if id != SHARK_RATE { shark_keep(mut d, b) }
+    mouse_describe(mut d)
+    turn == 3
+}
+
 /// Reads everything. `false` when the mouse did not answer.
 fn shark_read(h: u64, mut d: Device) -> bool needs { MousePort } {
     let wired = flag(d, "is_wired")
@@ -345,11 +389,12 @@ fn shark_read(h: u64, mut d: Device) -> bool needs { MousePort } {
     d.n.insert("supports_mouse_sleep", mflag(!light.is_empty()))
     shark_identify(mut d)
     if !light.is_empty() { shark_read_light(mut d, light) }
+    for id in [SHARK_DPI, SHARK_LIGHT, SHARK_KEYS] { let _old = d.t.remove("shark_report_$id") }
+    shark_keep(mut d, stages)
+    shark_keep(mut d, light)
+    shark_keep(mut d, keys)
     if keys.is_empty() { d.t.insert("mouse_slots", "") }
-    for slot in mouse_slot_list(d) {
-        let at = shark_key_at(d, slot)
-        d.t.insert("binding_$slot", mouse_bind_text(shark_bind(keys[at..at + 3])))
-    }
+    shark_read_keys(mut d, keys)
     if !version.is_empty() { d.t.insert("firmware", "${hex_text(mval(version, 2), 1)}.${hex_text(mval(version, 3), 2)}") }
     d.online = true
     let _done = d.n.remove("unread")
@@ -390,7 +435,11 @@ fn shark_hear(mut d: Device, b: [u8]) -> bool {
             d.n.insert("battery", level)
             d.n.insert("charging", mflag(a == 3))
         }
-        0x10 => if a >= 1 && a <= 8 && (num(d, "stage_mask") >> (a - 1)) % 2 == 1 { d.n.insert("active_dpi_index", shark_stage_index(num(d, "stage_mask"), a - 1)) }
+        0x10 => if a >= 1 && a <= 8 && (num(d, "stage_mask") >> (a - 1)) % 2 == 1 {
+            d.n.insert("active_dpi_index", shark_stage_index(num(d, "stage_mask"), a - 1))
+            let kept = shark_kept(d, SHARK_DPI)
+            if !kept.is_empty() { kept[24] = b[3]; shark_seal(mut kept); shark_keep(mut d, kept) }
+        }
         0x20 => if a is 1 | 2 | 4 | 8 { d.n.insert("polling_rate_hz", compx_rate_hz(a)) }
         _ => {}
     }
@@ -461,6 +510,7 @@ fn shark_round(mut a: MouseArgs, op: str) {
 }
 
 fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs { MousePort } {
+    if op == "Review" { return shark_review(h, mut d) }
     // Battery, sleep and what the buttons change arrive by themselves.
     if op == "PollStatus" || (op == "SyncDeviceOnOpen" && !flag(d, "unread")) || (op is "SyncDeviceOnOpen" | "RefreshDevice" && !d.online) { return true }
     if op is "SyncDeviceOnOpen" | "RefreshDevice" { return shark_read(h, mut d) }
@@ -473,12 +523,25 @@ fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs {
         let code = compx_rate_code(request.hz)
         frame = [SHARK_RATE, 9, 1, mbyte(code), mbyte(255 - code), 0, 0, 0, 0]
     } else {
-        // Every edit starts from what the mouse has now, so that everything else survives.
-        let old = shark_ask(h, if op == "SetButtonBinding" { SHARK_KEYS } else if op is "SetSleep" | "SetDebounceMs" | "SetDpiLed" { SHARK_LIGHT } else { SHARK_DPI }, wired)
+        // Every edit starts from what the mouse has, so that everything else survives.
+        let id = if op == "SetButtonBinding" { SHARK_KEYS } else if op is "SetSleep" | "SetDebounceMs" | "SetDpiLed" { SHARK_LIGHT } else { SHARK_DPI }
+        let old = shark_kept(d, id)
+        if old.is_empty() { old = shark_ask(h, id, wired) }
         if old.is_empty() { return false }
         frame = shark_edit(d, op, request, move old)
     }
-    if frame.is_empty() || !shark_put(h, m, frame, wired) { return false }
+    if frame.is_empty() { return false }
+    match shark_put(h, m, frame, wired, num(d, "shark_mute") > 1) {
+        .Failed => {
+            // Read anew before the next edit.
+            let _old = d.t.remove("shark_report_${frame[0]}")
+            return false
+        }
+        .Confirmed => d.n.insert("shark_mute", 0)
+        // Twice stored without a confirmation: this one never sends them.
+        .Compared => d.n.insert("shark_mute", num(d, "shark_mute") + 1)
+    }
+    if frame[0] != SHARK_RATE { shark_keep(mut d, frame) }
     mouse_apply(mut d, op, request)
     true
 }

@@ -96,6 +96,14 @@ priv fn writes_of(state: u64) -> Vec<Vec<u8>> {
     move writes
 }
 
+// Nothing was asked and nothing waited for since both were set to 0.
+priv fn idle_of(state: u64) -> bool {
+    let m = std.hot.box_take<FakeShark>(state)
+    let idle = m.waited == 0 && m.asked == 0
+    std.hot.box_put<FakeShark>(state, move m)
+    idle
+}
+
 priv fn found(pid: u64) -> Device {
     let d = Device { id: "test", kind: "mouse", online: true }
     d.t.insert("usb_kind", "Shark")
@@ -182,6 +190,12 @@ test "Attack Shark X11 wakes up, is read and written" {
 
         // Changes made on the mouse.
         assert shark_hear(mut d, [3, 0x55, 0x10, 4, 0]) && num(d, "active_dpi_index") == 3
+        // An edit asks for nothing and waits for nothing, and leaves alone what the mouse changed.
+        change(state) { mut m => { m.waited = 0; m.asked = 0 } }
+        assert shark_send(1, 2, mut d, "SetStageDpi", "{\"stage_index\":1,\"dpi\":1650}")
+        let quick = writes_of(state)
+        assert quick.len() == 1 && quick[0][24] == 4 && !shark_accept(4, quick[0], 56).is_empty()
+        assert idle_of(state)
         assert shark_hear(mut d, [3, 0x55, 0x20, 8, 0]) && num(d, "polling_rate_hz") == 125
         assert shark_hear(mut d, [3, 0x55, 0x40, 3, 85]) && flag(d, "charging")
         assert !shark_hear(mut d, [3, 0x55, 0x40, 3, 85]) && !shark_hear(mut d, [1, 0, 0, 0, 0])
@@ -237,6 +251,10 @@ test "Attack Shark mice of the shared model byte are told apart by their setting
         assert shark_send(1, 2, mut d, "SetActiveDpiStage", "{\"stage_index\":4}")
         assert writes_of(state).len() == 1 && num(d, "active_dpi_index") == 4
         assert shark_send(1, 2, mut d, "SetPollingRate", "{\"hz\":250}") && writes_of(state).len() == 1
+        // By now it is known to confirm nothing.
+        change(state) { mut m => { m.waited = 0; m.asked = 0 } }
+        assert shark_send(1, 2, mut d, "SetActiveDpiStage", "{\"stage_index\":0}") && writes_of(state).len() == 1
+        assert idle_of(state)
     }
     std.hot.box_drop<FakeShark>(state)
 
@@ -269,16 +287,27 @@ test "Attack Shark mouse that sleeps, refuses or answers nonsense is not harmed"
         assert !shark_send(1, 2, mut d, "SetRippleControl", "{\"enabled\":true}") && writes_of(state).is_empty() && num(d, "ripple_control") == 0
         change(state) { mut m => { m.refuse = 0; m.awake = false } }
         assert !shark_send(1, 2, mut d, "SetRippleControl", "{\"enabled\":true}")
+        // Changed by another program: noticed one report at a time.
+        change(state) { mut m => { m.awake = true; let r = m.reports[0].clone(); r[8] = 0x25; shark_seal(mut r); m.reports[0] = move r; m.reports[3] = hex("06 09 01 02 fd 00 00 00 00") } }
+        d.n.insert("shark_turn", 0)
+        assert !shark_review(1, mut d) && num(d, "polling_rate_hz") == 500 && num(d, "dpi_0") == 800
+        assert !shark_review(1, mut d) && num(d, "dpi_0") == 1600 && shark_kept(d, 4)[8] == 0x25
+        assert !shark_review(1, mut d) && shark_review(1, mut d) && num(d, "shark_turn") == 0
+        // Asleep it changes nothing.
+        change(state) { mut m => m.awake = false }
+        let same = d.clone()
+        assert !shark_review(1, mut d) && num(d, "dpi_0") == num(same, "dpi_0") && shark_kept(d, 4) == shark_kept(same, 4)
         // Another mouse on the same receiver is read again.
         change(state) { mut m => m.awake = true }
         assert shark_hear(mut d, [3, 0x24, 0x40, 1, 5]) && flag(d, "unread") && d.name == "Attack Shark V6"
         // Stages in a form nobody described: shown nowhere, written never.
-        change(state) { mut m => { m.reports[0][49] = 7; shark_seal(mut m.reports[0]) } }
+        change(state) { mut m => { let r = m.reports[0].clone(); r[49] = 7; shark_seal(mut r); m.reports[0] = move r } }
         assert shark_send(1, 2, mut d, "RefreshDevice", "{}")
         assert num(d, "dpi_count") == 0 && txt(d, "shark_layout").is_empty() && !flag(d, "has_dpi_led") && mouse_supports(d, "SetSleep")
         assert !shark_send(1, 2, mut d, "SetRippleControl", "{\"enabled\":true}") && writes_of(state).is_empty()
         // A damaged report counts as none.
         change(state) { mut m => m.reports[1][9] = 40 }
+        let _kept = d.t.remove("shark_report_5")
         assert !shark_send(1, 2, mut d, "SetDebounceMs", "{\"ms\":4}") && writes_of(state).is_empty()
         assert shark_hear(mut d, [3, 0x24, 0x40, 0, 0]) && !d.online
     }

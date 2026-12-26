@@ -58,6 +58,8 @@ fn write_delay(op: str) -> u64 {
         "KbSetGlobalActuation" | "KbSetGlobalRapidTrigger" | "KbSetGlobalDeadzone" => 220 * MS
         "KbSetKeyMagnetism" | "KbSetRgb" | "KbSetPerKeyRgb" => 220 * MS
         "SetProfile" => 160 * MS
+        // One click, not a slider.
+        "SetActiveDpiStage" => 40 * MS
         _ => 140 * MS
     }
 }

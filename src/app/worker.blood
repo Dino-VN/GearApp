@@ -155,6 +155,7 @@ fn cheap_to_wake(d: Device) -> bool { flag(d, "is_dongle") && txt(d, "proto") is
 fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEvent>) needs { Usb, std.Unsafe, std.sys.Clock } {
     let templates = demo_devices()
     let _ = events.send(.Scanning)
+    let mark = usb_mark()
     let seen = usb_topology()
     let snapshot = scan_devices(templates, [])
     let live = LiveTravel {}
@@ -259,8 +260,11 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
             // Allowed in the meantime.
             if snapshot.notice == NEEDS_ACCESS && usb_allowed() { rescan = true }
-            let current = usb_topology()
-            if current != seen {
+            let now_mark = usb_mark()
+            let still = now_mark != 0 && now_mark == mark
+            // What came may not answer yet.
+            if now_mark != mark { mark = now_mark; retries = 0; next_retry = std.sys.Clock.now() + RETRY_WAIT }
+            if !still && usb_topology() != seen {
                 // The other interfaces of the same device need a moment to appear.
                 std.time.sleep(std.time.millis(SETTLE_MS))
                 // A list that is whole again a moment later was only read at a bad time.
