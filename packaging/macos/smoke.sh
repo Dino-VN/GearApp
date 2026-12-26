@@ -67,6 +67,9 @@ try() { # name, seconds, demo or empty, clicks
   tail -20 "$log"
 }
 
+# What an update asks of the new version before it replaces the old one.
+"$WORK/GearApp.app/Contents/MacOS/gearapp" --probe || { echo "probe: ended with $?"; FAILED=1; }
+
 # What a tester is asked to run: it has to end by itself and leave its answer.
 rm -f /tmp/gearapp-check.txt
 open -n -W "$WORK/GearApp.app" --args --check & sleep 15

@@ -52,3 +52,47 @@ test "install verifies the checksum and starts the new program before touching t
         for e in std.sys.Fs.list(dir)? { assert !e.name.contains("new") }
     }
 }
+
+test "the output of a program is read" {
+    provide { std.sys.Host } {
+        let tar = if std.os.target() is .Windows { "C:\\Windows\\System32\\tar.exe" } else { "/usr/bin/tar" }
+        assert (run_ok([tar, "--version"]) ?? "").contains("tar")
+    }
+}
+
+/// A bundle whose program ends well only when it is asked to prove that it starts.
+fn pack_bundle(dir: str, version: str, oldest: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let app = "$dir/pkg/GearApp.app"
+    std.sys.Fs.remove_tree("$dir/pkg") ?? ()
+    std.sys.Fs.make_dir_all("$app/Contents/MacOS")?
+    std.sys.write_text("$app/Contents/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>$version</string><key>LSMinimumSystemVersion</key><string>$oldest</string></dict></plist>\n")?
+    write_file("$app/Contents/MacOS/gearapp", std.bytes.of_str("#!/bin/sh\n# $version\n[ \"$$1\" = $PROBE ]\n"), 0o755)?
+    let _ = run_ok(["/usr/bin/tar", "-czf", "$dir/a.tar.gz", "-C", "$dir/pkg", "GearApp.app"])
+    std.sys.Fs.read("$dir/a.tar.gz")?
+}
+
+@target(os: "macos")
+test "an update replaces the whole bundle" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-bundle")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path().clone()
+        let exe = "$dir/GearApp.app/Contents/MacOS/gearapp"
+        std.sys.Fs.make_dir_all("$dir/GearApp.app/Contents/MacOS")?
+        std.sys.write_text(exe, "old program")?
+        let release = ReleaseInfo { version: "9.0.0", asset_name: .Some("GearApp-macos-arm64.tar.gz") }
+        // Another version than the release says, and one for a later macOS.
+        for wrong in [("8.0.0", "12.0"), ("9.0.0", "99.0")] {
+            let archive = pack_bundle(dir, wrong.0, wrong.1)?
+            release.asset_sha256 = .Some(sha256_hex(archive))
+            assert (try install_archive(archive, release, exe, dir)) is .Err(_)
+            assert std.sys.Fs.read_text(exe)? == "old program"
+        }
+        let archive = pack_bundle(dir, "9.0.0", "12.0")?
+        release.asset_sha256 = .Some(sha256_hex(archive))
+        install_archive(archive, release, exe, dir)?
+        assert std.sys.Fs.read_text(exe)?.contains("# 9.0.0")
+        assert starts(exe, PROBE)
+        for e in std.sys.Fs.list(dir)? { assert !e.name.ends_with(".new") && !e.name.ends_with(".old") }
+    }
+}

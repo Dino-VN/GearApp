@@ -271,8 +271,12 @@ fn find_app_bundle(dir: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
+/// What the program wrote, when it ended well.
 fn run_ok(argv: [str]) -> Option<str> needs { std.sys.Process } {
-    let out = std.sys.Process.run_status(std.sys.argv_command(argv.to_vec())) ?? return .None
+    let cmd = std.sys.argv_command(argv.to_vec())
+    // `argv_command` drops the output.
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run_status(cmd) ?? return .None
     if out.status is .Code(0) { .Some(out.stdout) } else { .None }
 }
 
