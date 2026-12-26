@@ -105,7 +105,13 @@ pub fn AppSettings.to_pretty(s: AppSettings) -> str fails { std.json.Bad } {
 /// Where nothing new may be made in the folder, the file itself may still be open to writing, as version 1 did it.
 fn write_settings(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     try { std.sys.Fs.write_atomic(path, text)? } catch {
-        std.sys.IoError { kind: .Denied, .. } => std.sys.write_text(path, text)?,
+        std.sys.IoError { kind: .Denied, .. } => {
+            // Every other way of writing a file makes a new one beside it first.
+            let fd = std.sys.Fs.open(path, .Truncate)?
+            let done = try std.sys.Fs.write_all(fd, text)
+            std.sys.close_quiet(move fd)
+            if done is .Err(e) { fail e }
+        },
         e => fail e,
     }
 }
