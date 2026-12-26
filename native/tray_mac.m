@@ -496,14 +496,7 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
         [blur addSubview:_holder];
         _glass = blur;
     }
-    // The glass casts a shadow of its own while the panel has the keyboard. Cut off here, or the window takes it for
-    // a part of its shape, with corners that stick out.
-    NSView *frame = [[NSView alloc] initWithFrame:_glass.frame];
-    frame.wantsLayer = YES;
-    frame.layer.masksToBounds = YES;
-    _glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [frame addSubview:_glass];
-    _panel.contentView = frame;
+    _panel.contentView = _glass;
     _rings = [NSMutableArray array];
     _pills = [NSMutableArray array];
     _fold = [self pill:@selector(folded:)];
@@ -526,7 +519,6 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
 }
 
 - (void)roundTo:(CGFloat)radius {
-    _panel.contentView.layer.cornerRadius = radius;
     if (![_glass isKindOfClass:NSVisualEffectView.class]) {
         [_glass setValue:@(radius) forKey:@"cornerRadius"];
         return;
