@@ -32,8 +32,9 @@ fn shape_of(slug: str) -> Shape {
         "g502-x" => .G502X
         "g502-hero" => .G502Hero
         "g403" => .G403
-        "attack-x11" | "attack-r1" | "attack-x3" | "attack-x6" => .Marked
-        _ => .X1
+        "" | "x1" | "x1-v2" | "x1-v2-standard" => .X1
+        // Also those that came out after this program.
+        _ => .Marked
     }
 }
 

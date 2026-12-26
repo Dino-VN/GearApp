@@ -3,7 +3,8 @@ namespace gearapp
 // The GM3D v1 publisher's public key. Only authenticated ciphertext is decrypted.
 const GM3D_PUBLISHER: str = "7b4baed1fa38fb9b5d584413c4946c6a96fdb97d401509bd02841cd3b8ed7aae"
 
-extern service Crypto {
+// Both only work on what they are given, so any thread may call them; `sodium_init` may run more than once.
+shareable extern service Crypto {
     fn init() -> i32 = "sodium_init"
     fn wipe(mut bytes: [u8]) = "sodium_memzero"
     fn verify(@ptr signature: [u8], message: [u8], @ptr key: [u8]) -> i32 = "crypto_sign_verify_detached"
@@ -11,7 +12,7 @@ extern service Crypto {
         sealed: [u8], aad: [u8], @ptr nonce: [u8], @ptr subkey: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
 }
 
-extern service Vault {
+shareable extern service Vault {
     // Fills the key a packaged app carries, and returns 0 when it carries none.
     fn key(@ptr mut out: [u8]) -> i32 = "gearapp_vault_key"
     // Copies a model the program itself carries; its size, or 0.
@@ -127,10 +128,12 @@ fn read_model(roots: Vec<str>, slug: str) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 // Verified, decrypted and inflated mesh bytes; empty when the key or the model is missing.
-fn load_model(slug: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Crypto, Vault } {
+// `kept`: a newer copy that was downloaded, if any.
+fn load_model(slug: str, kept: str = "") -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Crypto, Vault } {
     if slug.is_empty() { return [] }
     let roots = model_roots()
-    let envelope = own_model(slug)
+    let envelope: Vec<u8> = if kept.is_empty() { [] } else { std.sys.Fs.read(kept) ?? [] }
+    if !signed_model(envelope, slug) { envelope = own_model(slug) }
     if envelope.is_empty() { envelope = read_model(roots, slug) }
     if !signed_model(envelope, slug) { return [] }
     let master = Vec.filled<u8>(32, 0)

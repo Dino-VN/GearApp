@@ -12,3 +12,5 @@ jobs:
         run: sh scripts/install-blood.sh
       - name: Check Blood package
         run: blood check
+      - name: Check the list of 3D models
+        run: python3 scripts/gen-models.py --check

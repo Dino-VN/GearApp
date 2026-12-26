@@ -1,0 +1,16 @@
+{"models": [
+  {"slug": "a9", "sha256": "e58d79ba04bde97219f30e78b51303f493f3fd92f5f064ce16f7d31b5efd110e", "size": 199498, "app": "", "names": []},
+  {"slug": "attack-r1", "sha256": "a25fff52511082a014f4468d98aaf3d2c8227b009fb50fb5b6b0f280d85896aa", "size": 487521, "app": "", "names": []},
+  {"slug": "attack-x11", "sha256": "18e6425200a26eec66b7b0e0ef13cca0d70df67b8f4eeaa23cb0740c362e142f", "size": 472927, "app": "", "names": []},
+  {"slug": "attack-x3", "sha256": "654072668c916af3222035d596635e2917a9ffb5add5ea516cef51ccf34cf3b2", "size": 492927, "app": "", "names": []},
+  {"slug": "attack-x6", "sha256": "52db854146e8c9600cdae051800b1c94d20b200e05e60f94f718695f4b9468c1", "size": 488298, "app": "", "names": []},
+  {"slug": "f1-v3", "sha256": "ed60a18fd9e674d052226503c2a5c718ff3aaeca90c56b2a8833c72572b5b390", "size": 201442, "app": "", "names": []},
+  {"slug": "f1", "sha256": "ecb8c74e14d063691b8e2801cbe1a27b28af27aa7cc7f88b9d12b43cbf938ab8", "size": 201955, "app": "", "names": []},
+  {"slug": "g403", "sha256": "d145d82e2f98b4121951061b2836d113035e85089437046237391b7a93c7d116", "size": 451326, "app": "", "names": []},
+  {"slug": "g502-hero", "sha256": "c29a2ad303eafc66785adf75a709c31977999c7ce568dc789706aa8acb52fa58", "size": 788472, "app": "", "names": []},
+  {"slug": "g502-x", "sha256": "44a29811f8e42e2710a487124785dee4ad087e8ba6059dbd46c897678ee87495", "size": 763292, "app": "", "names": []},
+  {"slug": "r1", "sha256": "dc995d0f7213933c79316e5c99414106b7dfd2456f004dd1c019444c1d6488b5", "size": 200732, "app": "", "names": []},
+  {"slug": "x1-v2-standard", "sha256": "955a34f317cf21472d380306cd15eee0f6c52cd9facdf4688f9fc56cd071f51d", "size": 202640, "app": "", "names": []},
+  {"slug": "x1-v2", "sha256": "e2a29308b323c15c04e411187ccb546fc79863d91df20a1a97eac747ff6f1c06", "size": 202518, "app": "", "names": []},
+  {"slug": "x1", "sha256": "6b2c086c9d273efba58bfc40c96297a2f239ad7160edd488add559a29c2fb2fd", "size": 202438, "app": "", "names": []}
+]}

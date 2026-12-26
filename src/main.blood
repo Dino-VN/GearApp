@@ -42,7 +42,7 @@ fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
     }
 }
 
-fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>) -> (u8, bool) needs { ui.WindowHost, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
+fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>) -> (u8, bool) needs { ui.WindowHost, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
     let r = ui.app.Runner.open<u8, Msg>()
     defer r.close()
     defer close_tray()
@@ -66,6 +66,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         let changed = core.turn(mut s, now)
         while move hid.try_recv() is .Ok(event) { core.on_hid(mut s, move event, now); changed = true }
         while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
+        while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }
         while move photos.try_recv() is .Ok(photo) { take_photo(mut s, move photo); changed = true }
         core.check_updates_when_due(mut s, now)
         if !s.effects.is_empty() || !core.notices.is_empty() { core.run_effects(mut s, now); changed = true }
@@ -94,6 +95,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if s.sync_at == AT_NEXT_TURN { s.sync_at = std.num.max(s.now_ms, 1) }
         for at in [s.reload_at, s.scan_at, s.sync_at] { if turning(s, at) { gliding = true } }
         if moving || gliding { changed = true }
+        want_model(mut s)
+        for job in std.mem.take(mut s.library.jobs) { let _ = models.send(job.clone()) }
         refresh_model(mut s, mut r)
         want_photo(mut s)
         for name in std.mem.take(mut s.photo.asks) { let _ = names.send(name.clone()) }
@@ -129,7 +132,10 @@ pub fn main() -> u8 {
         let updates = std.sync.Channel.unbounded<UpdateEvent>()
         let names = std.sync.Channel.unbounded<str>()
         let photos = std.sync.Channel.unbounded<Photo>()
-        let kept_photos = photo_cache() ?? ""
+        let models = std.sync.Channel.unbounded<ModelJob>()
+        let news = std.sync.Channel.unbounded<ModelNews>()
+        let kept_photos = cache_folder("photos") ?? ""
+        let kept_models = cache_folder("models") ?? ""
         let code = 0u8
         let relaunch = false
         scope {
@@ -137,15 +143,18 @@ pub fn main() -> u8 {
             let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
             let update_task = fork { run_updater(jobs, updates) }
             let photo_task = fork { run_photos(names, photos, kept_photos) }
-            let result = run(o, guard, requests, hid, jobs, updates, names, photos)
+            let model_task = fork { run_models(models, news, kept_models) }
+            let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news)
             code = result.0
             relaunch = result.1
             requests.close()
             jobs.close()
             names.close()
+            models.close()
             hid_task.join_ok()
             update_task.join_ok()
             photo_task.join_ok()
+            model_task.join_ok()
         }
         std.sync.Channel.release(move requests)
         std.sync.Channel.release(move hid)
@@ -153,6 +162,8 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move updates)
         std.sync.Channel.release(move names)
         std.sync.Channel.release(move photos)
+        std.sync.Channel.release(move models)
+        std.sync.Channel.release(move news)
         guard.release()
         if relaunch { let _ = gearapp.process.relaunch(o.background) }
         code

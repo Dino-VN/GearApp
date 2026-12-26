@@ -1,0 +1,156 @@
+/// Newer 3D models than those inside the program, without an update of the program: a list in the
+/// repository names the hash of every model, and the one of the selected mouse is downloaded when
+/// its hash is another. Every model is signed, so neither the list nor the download has to be trusted.
+namespace gearapp
+
+const MODEL_SOURCE: str = "https://raw.githubusercontent.com/Dino-VN/GearApp/v2/assets/models/"
+const MODEL_MAX_BYTES: u64 = 2_097_152
+const MODEL_RETRY: u64 = 120_000
+
+/// `app`: the first version of GearApp that can show it, empty for all. `names`: mice, in small
+/// letters, that show it although the program does not know of it.
+@derive(std.Json, Eq)
+struct ModelEntry { slug: str, sha256: str, size: u64, app: str = "", names: Vec<str> = [] }
+
+@derive(std.Json, Eq)
+struct ModelIndex { models: Vec<ModelEntry> = [] }
+
+enum ModelJob { Check, Get { entry: ModelEntry } }
+
+/// `path` is empty when the program itself has the newest one.
+enum ModelNews { Index { index: ModelIndex }, Ready { slug: str, sha256: str, path: str }, Failed { slug: str } }
+
+struct KeptModel { sha256: str = "", path: str = "" }
+
+struct ModelLibrary {
+    index: ModelIndex = ModelIndex {}
+    kept: Map<str, KeptModel> = Map.new()
+    /// The model and hash asked for last.
+    asked: str = ""
+    failed: bool = false
+    retry_at: u64 = 0
+    jobs: Vec<ModelJob> = []
+}
+
+fn plain_word(s: str, extra: str) -> bool {
+    for c in std.bytes.of_str(s) { if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || (c == 45 && extra == "-")) { return false } }
+    !s.is_empty()
+}
+
+/// The entries this program can use; nothing in them can lead out of the folder of models.
+fn read_model_index(json: str, app: str) -> ModelIndex {
+    let raw = std.json.decode<ModelIndex>(json) ?? return ModelIndex {}
+    let out = ModelIndex {}
+    for e in raw.models {
+        if !plain_word(e.slug, "-") || e.slug.len() > 40 || e.sha256.len() != 64 || !plain_word(e.sha256, "") { continue }
+        if e.size == 0 || e.size > MODEL_MAX_BYTES || gearapp.updater.is_newer_version(e.app, app) { continue }
+        out.models.push(e.clone())
+    }
+    out
+}
+
+/// The model of a mouse, also of one that only the list knows.
+fn slug_for(index: ModelIndex, name: str) -> str {
+    let lower = std.text.lower(name)
+    for e in index.models { if e.names.contains(lower) { return e.slug.clone() } }
+    model_slug(name)
+}
+
+fn model_file(e: ModelEntry) -> str { "${e.slug}-${e.sha256[..16]}.gm3d.enc" }
+
+fn same_model(raw: [u8], e: ModelEntry) -> bool { raw.len() == e.size && gearapp.updater.sha256_hex(raw) == e.sha256 }
+
+fn model_fits(raw: [u8], e: ModelEntry) -> bool needs { Crypto } { same_model(raw, e) && signed_model(raw, e.slug) }
+
+/// Lists are kept for the version that got them: after an update the program may have newer models itself.
+fn index_file() -> str { "models-${gearapp.updater.CURRENT_VERSION}.json" }
+
+fn check_models(dir: str) -> Option<ModelIndex> needs { std.sys.Fs, std.sys.Process } {
+    let reply = gearapp.net.get(gearapp.net.Get { url: "${MODEL_SOURCE}models.json", max_bytes: 262_144, timeout_ms: 10_000 }) ?? return .None
+    if reply.status != 200 { return .None }
+    let text = std.text.from_utf8_lossy(reply.body)
+    let index = read_model_index(text, gearapp.updater.CURRENT_VERSION)
+    if index.models.is_empty() { return .None }
+    if !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir) ?? ()
+        std.sys.Fs.write_atomic(std.path.join(dir, index_file()), text) ?? ()
+        tidy_models(dir, index)
+    }
+    .Some(index)
+}
+
+/// Removes models and lists that were replaced.
+fn tidy_models(dir: str, index: ModelIndex) needs { std.sys.Fs } {
+    let keep: Vec<str> = [index_file()]
+    for e in index.models { keep.push(model_file(e)) }
+    for f in std.sys.Fs.list(dir) ?? [] {
+        let ours = f.name.ends_with(".gm3d.enc") || (f.name.starts_with("models-") && f.name.ends_with(".json"))
+        if ours && !keep.contains(f.name) { std.sys.Fs.remove(std.path.join(dir, f.name)) ?? () }
+    }
+}
+
+fn get_model(e: ModelEntry, dir: str) -> ModelNews needs { std.sys.Fs, std.sys.Process, Crypto, Vault } {
+    let own = own_model(e.slug)
+    if own.is_empty() {
+        let roots = model_roots()
+        own = read_model(roots, e.slug)
+        // Started from the source folder: what is worked on there counts.
+        for root in roots { if std.sys.Fs.exists("$root/assets/models/models.json") ?? false { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: "" } } }
+    }
+    if model_fits(own, e) { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: "" } }
+    if dir.is_empty() { return .Failed { slug: e.slug.clone() } }
+    let path = std.path.join(dir, model_file(e))
+    if !model_fits(std.sys.Fs.read(path) ?? [], e) {
+        let reply = gearapp.net.get(gearapp.net.Get { url: "$MODEL_SOURCE${e.slug}.gm3d.enc", max_bytes: MODEL_MAX_BYTES, timeout_ms: 30_000 }) ?? return .Failed { slug: e.slug.clone() }
+        // GitHub may still hand out the old file for some minutes after a change.
+        if reply.status != 200 || !model_fits(reply.body, e) { return .Failed { slug: e.slug.clone() } }
+        std.sys.Fs.make_dir_all(dir) ?? ()
+        std.sys.Fs.write_atomic(path, reply.body) ?? return .Failed { slug: e.slug.clone() }
+    }
+    .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path }
+}
+
+/// `dir`: the folder that keeps downloads, empty for none.
+fn run_models(jobs: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, dir: str) needs { std.sys.Fs, std.sys.Process, Crypto, Vault } {
+    if !dir.is_empty() {
+        let index = read_model_index(std.sys.Fs.read_text(std.path.join(dir, index_file())) ?? "", gearapp.updater.CURRENT_VERSION)
+        if !index.models.is_empty() { let _ = news.send(.Index { index }) }
+    }
+    loop {
+        let job = jobs.recv() ?? return
+        match job {
+            .Check => if check_models(dir) is .Some(index) { let _ = news.send(.Index { index }) }
+            .Get { entry } => { let _ = news.send(get_model(entry, dir)) }
+        }
+    }
+}
+
+/// Asks once for the model of the selected mouse when the list has another one, and again a while after a failure.
+fn want_model(mut s: State) {
+    if s.hidden || s.settings || !s.prefs.show_3d_models { return }
+    let .Some(index) = selected_mouse(s) else { return }
+    let slug = slug_for(s.library.index, s.snapshot.devices[index].name)
+    for e in s.library.index.models {
+        if e.slug != slug { continue }
+        if (s.library.kept.get(slug) ?? KeptModel {}).sha256 == e.sha256 { return }
+        let key = "$slug ${e.sha256}"
+        if s.library.asked == key && !(s.library.failed && s.now_ms >= s.library.retry_at) { return }
+        s.library.asked = key
+        s.library.failed = false
+        s.library.jobs.push(.Get { entry: e.clone() })
+        return
+    }
+}
+
+fn take_model(mut s: State, move news: ModelNews) {
+    match move news {
+        .Index { index } => s.library.index = index
+        .Failed { .. } => { s.library.failed = true; s.library.retry_at = s.now_ms + MODEL_RETRY }
+        .Ready { slug, sha256, path } => {
+            let before = s.library.kept.get(slug) ?? KeptModel {}
+            // Loaded again at the next turn.
+            if before.path != path && s.model.slug == slug { s.model.slug = "" }
+            s.library.kept.insert(slug, KeptModel { sha256, path })
+        }
+    }
+}

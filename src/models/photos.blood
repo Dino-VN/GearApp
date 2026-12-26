@@ -25,19 +25,20 @@ struct PhotoStage {
     arrived: Option<Photo> = .None
 }
 
-fn photo_cache() -> Option<str> needs { std.sys.Env } {
+/// The folder for downloads of one `kind`: "photos" or "models".
+fn cache_folder(kind: str) -> Option<str> needs { std.sys.Env } {
     match std.os.target() {
         .MacOs => {
             let home = std.sys.Env.var("HOME")?
-            .Some("$home/Library/Caches/GearApp/photos")
+            .Some("$home/Library/Caches/GearApp/$kind")
         }
         .Windows => {
             let local = std.sys.Env.var("LOCALAPPDATA")?
-            .Some("$local\\GearApp\\cache\\photos")
+            .Some("$local\\GearApp\\cache\\$kind")
         }
         .Linux | .Wasm => {
             let home = std.sys.Env.var("HOME")?
-            .Some("$home/.cache/gearapp/photos")
+            .Some("$home/.cache/gearapp/$kind")
         }
     }
 }
@@ -81,7 +82,7 @@ fn run_photos(names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, dir
 
 /// Whether the selected mouse turns in 3D, so that no photo is needed.
 fn shows_solid(s: State, d: Device) -> bool {
-    s.prefs.show_3d_models && s.model.slug == model_slug(d.name) && !s.model.mesh.vertices.is_empty()
+    s.prefs.show_3d_models && s.model.slug == slug_for(s.library.index, d.name) && !s.model.mesh.vertices.is_empty()
 }
 
 /// Asks for the photo of the selected mouse once, and again a while after a failure.

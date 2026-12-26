@@ -146,9 +146,9 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
     needs { Crypto, Vault, std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost } {
     if s.hidden || s.settings || !s.prefs.show_3d_models { return }
     let .Some(index) = selected_mouse(s) else { return }
-    let slug = model_slug(s.snapshot.devices[index].name)
+    let slug = slug_for(s.library.index, s.snapshot.devices[index].name)
     if slug != s.model.slug {
-        let raw = load_model(slug)
+        let raw = load_model(slug, (s.library.kept.get(slug) ?? KeptModel {}).path)
         defer Crypto.wipe(mut raw)
         s.model.mesh = gm_mesh(raw, slug)
         s.model.raster = Raster {}

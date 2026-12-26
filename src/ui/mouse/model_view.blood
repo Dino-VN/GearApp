@@ -18,7 +18,7 @@ fn shell_color(s: State, d: Device, fallback: u32 = 0x141414) -> u32 {
 // Fills its parent. `wide` is the roomy layout of large windows.
 fn model_stage(s: State, d: Device, wide: bool, mut v: ui.View<Msg>) {
     let p = pal(s)
-    let slug = model_slug(d.name)
+    let slug = slug_for(s.library.index, d.name)
     let loading = s.prefs.show_3d_models && s.model.slug != slug
     let solid = s.prefs.show_3d_models && !loading && !s.model.mesh.vertices.is_empty()
     let photo = !solid && !loading && !s.photo.wanted.is_empty() && s.photo.shown == s.photo.wanted
@@ -34,7 +34,7 @@ fn model_stage(s: State, d: Device, wide: bool, mut v: ui.View<Msg>) {
         }
         let hint = if solid || loading {
             tr(s, "Kéo để xoay 360° · Nhấp đúp để đặt lại · Chọn nút để gán", "Drag to rotate · Double-click to reset · Select a button to assign")
-        } else if s.prefs.show_3d_models || model_slug(d.name).is_empty() {
+        } else if s.prefs.show_3d_models || slug.is_empty() {
             if drawn { tr(s, "Xem trước 2D", "2D preview") } else { tr(s, "Ảnh sản phẩm", "Product photo") }
         } else {
             tr(s, "Mô hình 3D đang tắt trong Cài đặt", "3D model disabled in Settings")

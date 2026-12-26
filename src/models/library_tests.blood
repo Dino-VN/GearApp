@@ -1,0 +1,46 @@
+namespace gearapp
+
+priv fn index_line(sha: str, slug: str, more: str) -> str { "{\"slug\":\"$slug\",\"sha256\":\"$sha\",\"size\":9$more}" }
+
+test "the list of models gives newer ones, and nothing that harms" {
+    let sha = "e58d79ba04bde97219f30e78b51303f493f3fd92f5f064ce16f7d31b5efd110e"
+    let json = "{\"models\":[${index_line(sha, "a9", "")},${index_line(sha, "../a9", "")},${index_line(sha, "x1", ",\"app\":\"9.0.0\"")},${index_line(sha, "new-1", ",\"app\":\"2.1.0\",\"names\":[\"attack shark x8 pro\"]")}]}"
+    let index = read_model_index(json, "2.1.5")
+    assert [e.slug.clone() for e in index.models] == ["a9", "new-1"] && read_model_index("nonsense", "2.1.5").models.is_empty()
+    assert slug_for(index, "Attack Shark X8 Pro") == "new-1" && slug_for(index, "ATK A9") == "a9" && shape_of("new-1") == .Marked
+    assert model_file(index.models[0]) == "a9-e58d79ba04bde972.gm3d.enc"
+
+    let s = State { selected: "m", now_ms: 1000 }
+    s.snapshot.devices.push(Device { id: "m", name: "ATK A9", kind: "mouse" })
+    want_model(mut s)
+    assert s.library.jobs.is_empty()
+    take_model(mut s, .Index { index })
+    want_model(mut s)
+    want_model(mut s)
+    assert s.library.jobs.len() == 1
+    take_model(mut s, .Failed { slug: "a9" })
+    want_model(mut s)
+    assert s.library.jobs.len() == 1
+    s.now_ms += MODEL_RETRY
+    want_model(mut s)
+    assert s.library.jobs.len() == 2
+    // One that the program has already is not loaded again, a downloaded one is.
+    s.model.slug = "a9"
+    take_model(mut s, .Ready { slug: "a9", sha256: sha.clone(), path: "" })
+    want_model(mut s)
+    assert s.model.slug == "a9" && s.library.jobs.len() == 2
+    take_model(mut s, .Ready { slug: "a9", sha256: sha, path: "kept" })
+    assert s.model.slug.is_empty()
+}
+
+// The signature is not tested here: with libsodium in one test, those without the system find no DLL.
+test "the list has the hash of every model" {
+    provide { std.sys.Host } {
+        let index = read_model_index(std.sys.Fs.read_text("assets/models/models.json") ?? "", "99.0.0")
+        assert index.models.len() == 14
+        for e in index.models { assert same_model(std.sys.Fs.read("assets/models/${e.slug}.gm3d.enc") ?? [], e) }
+        let raw = std.sys.Fs.read("assets/models/a9.gm3d.enc") ?? []
+        raw[2000] = raw[2000] ^ 1
+        assert !same_model(raw, index.models[0])
+    }
+}

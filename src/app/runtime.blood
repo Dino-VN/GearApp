@@ -275,6 +275,7 @@ fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
     if manual { core.attempted_version = "" }
     s.update = .Checking
     core.jobs.push(.Check { manual })
+    s.library.jobs.push(.Check)
 }
 
 fn Core.install_update(mut core: Core, mut s: State) {
