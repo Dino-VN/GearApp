@@ -43,3 +43,14 @@ void gearapp_instance_release(void) {
 
 // Lets the running app `pid` come to the front. Only the program the user just started may allow that.
 void gearapp_instance_yield(uint64_t pid) { AllowSetForegroundWindow((DWORD)pid); }
+
+// Whether no process has the id `pid`. 0 when Windows does not tell.
+int32_t gearapp_instance_gone(uint64_t pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
+    // One that ended stays known while another program holds on to it.
+    DWORD code = STILL_ACTIVE;
+    GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    return code != STILL_ACTIVE;
+}

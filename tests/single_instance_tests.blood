@@ -54,3 +54,23 @@ test "tcp lock with a port file, as on Windows" {
         assert !std.sys.Fs.exists(path)?
     }
 }
+
+@target(os: "windows")
+test "the port of an app that is gone is not asked" {
+    provide { std.sys.Host, InstanceSys } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
+        defer std.r#test.TempDir.close(move t)?
+        let path = "${t.path()}/instance.port"
+        let other = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false })?
+        defer std.sys.Net.close_quiet(move other)
+        std.sys.Net.set_nonblocking(other, true)?
+        // Windows gives out multiples of 4 only.
+        std.sys.write_text(path, "${std.sys.Net.local_port(other)?}:4294967291-1")?
+        let .Primary { guard } = acquire_tcp(path, "SHOW", 0) else { assert false; return }
+        let asked = false
+        if (try std.sys.Net.accept(other)) is .Ok(fd) { asked = true; std.sys.Net.close_quiet(move fd) }
+        assert !asked
+        guard.release()
+        assert InstanceSys.gone(std.sys.Process.pid().to_u64()) == 0
+    }
+}

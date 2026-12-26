@@ -55,6 +55,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     let shown = false
     let rest = Rest {}
     let started = std.sys.Clock.now()
+    // The window opens hidden, so nothing ends the wait of the first turn: without this it takes some 2 s.
+    r.set_idle_wait_ms(1)
     while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
         if r.open_error_count() > 0 { return (2, false) }
         // The window opens hidden, so the native caption never shows.
