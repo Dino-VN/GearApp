@@ -32,7 +32,7 @@ fn shape_of(slug: str) -> Shape {
         "g502-x" => .G502X
         "g502-hero" => .G502Hero
         "g403" => .G403
-        "shark-x11" | "shark-r1" | "shark-x3" | "shark-x6" => .Marked
+        "attack-x11" | "attack-r1" | "attack-x3" | "attack-x6" => .Marked
         _ => .X1
     }
 }
@@ -73,7 +73,8 @@ fn surface(shape: Shape, p: M3, n: M3) -> Surface {
     let y = p.y
     let z = p.z
     let ao = crease(y + 16.75, 0.07)
-    if y < -16.75 { return Surface { part: PART_BASE, ao } }
+    // The wing of the G502 X keeps the color of the shell down to its edge.
+    if y < -16.75 && (shape != .G502X || n.y < 0.2) { return Surface { part: PART_BASE, ao } }
     if shape == .G502X || shape == .G502Hero { return surface_g502(x, y, z, n, shape == .G502Hero, ao) }
     let ax = std.f32.abs(x)
     if x > 28.65 && z >= -16.0 && z < 27.5 && y >= -5.0 && y < 7.0 {

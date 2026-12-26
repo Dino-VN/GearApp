@@ -27,6 +27,7 @@ struct ModelStage {
     slug: str = ""
     mesh: MouseMesh = MouseMesh {}
     raster: Raster = Raster {}
+    art: Art = Art {}
     frame: Option<Frame> = .None
     parts: Vec<u8> = []
     image: ui.ImageId = ui.ImageId.none()
@@ -151,6 +152,7 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         defer Crypto.wipe(mut raw)
         s.model.mesh = gm_mesh(raw, slug)
         s.model.raster = Raster {}
+        if s.model.art.rgba.is_empty() && !s.model.mesh.vertices.is_empty() { s.model.art = load_art() }
         s.model.frame = .None
         s.model.slug = slug.clone()
         // Another mouse turns into view.
@@ -169,9 +171,10 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         pressed: if held > 0 { 1u32 << (held - 1).to_u32() } else { 0 }
     }
     if s.model.frame == .Some(frame) { return }
-    let looks = finishes(s.model.mesh.shape, frame.rgb, frame.hover, frame.pressed)
+    let d = s.snapshot.devices[index].clone()
+    let looks = dressing(s.model.mesh.shape, d.name, shell_color_id(s, d), frame.rgb, frame.hover, frame.pressed)
     let pixels = Vec.new<u8>()
-    render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, mut pixels, mut s.model.parts)
+    render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut pixels, mut s.model.parts)
     let .Some(ix) = r.find_slot(0) else { return }
     if r.take_slot(ix) is .Some(window) {
         defer r.restore_slot(ix, move window)

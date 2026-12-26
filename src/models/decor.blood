@@ -1,0 +1,290 @@
+/// What sets the colors of a series apart beyond the shell: prints, lights, wheels and trims.
+/// Places are fractions of the product photo seen from above: u from the thumb side, v from the nose.
+namespace gearapp
+
+/// assets/decals.webp: white shapes that take any color, and one picture (`ART_CAT`) that keeps its own.
+struct Art { w: u64 = 0, rgba: Vec<u8> = [] }
+
+const ART_BOX: u64 = 0
+const ART_BOLT: u64 = 1
+const ART_ATK: u64 = 2
+const ART_LEV: u64 = 3
+const ART_DRAGONFLY: u64 = 4
+const ART_A9_MAG: u64 = 5
+const ART_A9_AIR: u64 = 6
+const ART_BLAZINGSKY: u64 = 7
+const ART_X1_AIR: u64 = 8
+const ART_CAT: u64 = 9
+const ART_CAT_FACE: u64 = 10
+const ART_ATK_GEAR: u64 = 11
+const ART_G: u64 = 12
+
+/// x, y, width and height of every shape in the picture.
+const ART_AT: [[u64; 4]; 13] = [
+    [0, 0, 0, 0], [0, 464, 145, 162], [124, 628, 230, 103], [0, 628, 122, 104], [174, 734, 144, 60], [87, 0, 61, 250], [0, 0, 85, 257],
+    [0, 734, 172, 78], [150, 0, 78, 250], [0, 259, 421, 203], [147, 464, 160, 150], [309, 464, 20, 144], [331, 464, 138, 143],
+]
+
+/// Which parts a print may cover: shell and main buttons, one of them, or whatever is there (a light in a hole).
+@derive(Copy, Eq)
+enum Reach { Top, Shell, Buttons, All }
+
+fn reaches(on: Reach, part: u8) -> bool {
+    match on {
+        .Top => part == PART_SHELL || part < PART_WHEEL
+        .Shell => part == PART_SHELL
+        .Buttons => part < PART_WHEEL
+        .All => true
+    }
+}
+
+/// A print on the upper side. `skew` moves it back by that much of the length per width.
+@derive(Copy)
+struct Decal { art: u64, u0: f32, v0: f32, u1: f32, v1: f32, ink: Finish, skew: f32 = 0.0, round: f32 = 0.45, on: Reach = .Top, low: f32 = -9.0 }
+
+/// `rim` is the finish of the wheel beyond `rim_at` from its middle. `left` and `right` blend over the shell.
+struct Looks {
+    parts: [Finish; 11]
+    decals: Vec<Decal> = []
+    rim: Finish = Finish {}
+    rim_at: f32 = 99.0
+    blended: bool = false
+    left: M3 = M3 {}
+    right: M3 = M3 {}
+    /// The rubber on both sides of the G502 X, where it differs from the shell.
+    grip: Option<Finish> = .None
+}
+
+fn load_art() -> Art {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(gearapp.decal_data.ART), .Standard) ?? return Art {}
+    let picture = image.decode(raw, image.Caps { max_pixels: 1_048_576 }) ?? return Art {}
+    Art { w: picture.w.to_u64(), rgba: std.mem.take(mut picture.pixels) }
+}
+
+fn stamp(art: u64, at: [f32; 4], rgb: u32) -> Decal {
+    Decal { art, u0: at[0], v0: at[1], u1: at[2], v1: at[3], ink: finish(rgb, 0.5, 0.04, 0.0) }
+}
+
+fn led(u: f32, v: f32, w: f32, h: f32, ink: Finish) -> Decal {
+    Decal { art: ART_BOX, u0: u - w * 0.5, v0: v - h * 0.5, u1: u + w * 0.5, v1: v + h * 0.5, ink }
+}
+
+/// Mixes the finishes of a print and of what lies below it.
+fn over(below: Finish, ink: Finish, k: f32) -> Finish {
+    if k >= 1.0 { return ink }
+    let d = 1.0 - k
+    Finish {
+        diffuse: M3 { x: below.diffuse.x * d + ink.diffuse.x * k, y: below.diffuse.y * d + ink.diffuse.y * k, z: below.diffuse.z * d + ink.diffuse.z * k }
+        reflection: M3 { x: below.reflection.x * d + ink.reflection.x * k, y: below.reflection.y * d + ink.reflection.y * k, z: below.reflection.z * d + ink.reflection.z * k }
+        a2: below.a2 * d + ink.a2 * k
+        glow: below.glow * d + ink.glow * k
+    }
+}
+
+/// Coverage and color of a shape around a point of it, over 3 x 3 pixels.
+fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
+    if art.rgba.is_empty() { return (0.0, M3 {}) }
+    let at = ART_AT[shape]
+    let cx = (s * at[2].to_f32()).to_i64()
+    let cy = (t * at[3].to_f32()).to_i64()
+    let cover = 0.0f32
+    let color = M3 {}
+    for dy in 0..3i64 {
+        for dx in 0..3i64 {
+            let x = cx + dx - 1
+            let y = cy + dy - 1
+            if x < 0 || y < 0 || x >= at[2].to_i64() || y >= at[3].to_i64() { continue }
+            let i = ((at[1] + y.to_u64()) * art.w + at[0] + x.to_u64()) * 4
+            if i + 3 >= art.rgba.len() { continue }
+            let a = art.rgba[i + 3].to_f32() / 2295.0
+            cover += a
+            if shape == ART_CAT {
+                color = M3 { x: color.x + a * art.rgba[i].to_f32(), y: color.y + a * art.rgba[i + 1].to_f32(), z: color.z + a * art.rgba[i + 2].to_f32() }
+            }
+        }
+    }
+    let k = 1.0 / std.f32.max(cover, 0.001) / 255.0
+    (cover, M3 { x: sq(color.x * k), y: sq(color.y * k), z: sq(color.z * k) })
+}
+
+/// The finish at a point of the model, in the common reference box.
+fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
+    if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
+    let f = looks.parts[part.to_u64()]
+    let main = part == PART_SHELL || part < PART_WHEEL
+    let u = 0.5 - p.x / 64.245
+    if looks.blended && main {
+        let t = std.f32.sqrt(std.f32.clamp(u, 0.0, 1.0))
+        f.diffuse = M3 { x: looks.left.x + (looks.right.x - looks.left.x) * t, y: looks.left.y + (looks.right.y - looks.left.y) * t, z: looks.left.z + (looks.right.z - looks.left.z) * t }
+    }
+    if looks.grip is .Some(rubber) && part == PART_SHELL && on_grip(p) { return rubber }
+    if n.y < 0.05 { return f }
+    let v = 0.5 - p.z / 127.671
+    for d in looks.decals {
+        let y = v - d.skew * (u - d.u0)
+        if u <= d.u0 || u >= d.u1 || y <= d.v0 || y >= d.v1 || p.y < d.low || !reaches(d.on, part) { continue }
+        if d.art == ART_BOX {
+            let w = (d.u1 - d.u0) * 32.12
+            let h = (d.v1 - d.v0) * 63.84
+            let edge = rounded_box((u - (d.u0 + d.u1) * 0.5) * 64.245, (y - (d.v0 + d.v1) * 0.5) * 127.671, w, h, std.f32.min(w, h) * d.round * 2.0)
+            f = over(f, d.ink, std.f32.clamp(0.5 - edge * 6.0, 0.0, 1.0))
+        } else {
+            let (cover, color) = art_at(art, d.art, (u - d.u0) / (d.u1 - d.u0), (y - d.v0) / (d.v1 - d.v0))
+            let ink = d.ink
+            if d.art == ART_CAT { ink.diffuse = color }
+            f = over(f, ink, std.f32.min(cover * 1.25, 1.0))
+        }
+    }
+    f
+}
+
+/// The ribbed rubber of the G502 X: up to the thumb buttons on one side, along the main button on the other.
+fn on_grip(p: M3) -> bool {
+    if p.x > 14.0 {
+        // The edge of the wing below it is hard plastic.
+        if p.y < -14.6 || p.y > 9.0 || p.z > 34.6 - (5.0 - p.y) * 0.84 { return false }
+        return p.z > -24.0 || rounded_box(p.z + 24.0, p.y + 16.0, 19.0, 19.0, 9.0) < 0.0
+    }
+    p.x < -14.0 && p.z > -20.0 + (p.y + 17.0) * 0.36 && p.y < 6.5 - (p.z + 11.0) * 0.27
+}
+
+const LED_OFF: u32 = 0xcfcfcf
+
+fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u32) -> Looks {
+    let looks = Looks { parts: finishes(shape, rgb, PART_NONE, 0) }
+    let shell = looks.parts[PART_SHELL.to_u64()]
+    let silver = finish(0xb9bcc0, 0.32, 0.16, 0.35)
+    let gold = finish(0xc5ac69, 0.40, 0.10, 0.64)
+    match mouse_series(name).id {
+        "a9" | "a9-mag" => dress_a9(mut looks, mouse_series(name).id, color, shell, silver, gold)
+        "x1" => {
+            looks.decals.push(led(0.5, 0.0625, 0.060, 0.0088, finish(if color == "white" || color == "metal-purple" { 0x3a3a3c } else { 0xa8a8a8 }, 0.5, 0.05, 0.0)))
+            let ink = match color { "white" => 0xd3d3d3u32, "metal-purple" => 0xc9a63a, "metal-red" => 0x242020, _ => 0x060606 }
+            let logo = stamp(ART_ATK, [0.2885, 0.7615, 0.7134, 0.8572], ink)
+            if color == "metal-purple" { logo.ink = gold }
+            looks.decals.push(logo)
+        }
+        "x1-v2" => {
+            looks.decals.push(led(0.5, 0.0625, 0.060, 0.0088, finish(if color == "orange" || color == "white" { 0x3e3636 } else { LED_OFF }, 0.5, 0.05, 0.0)))
+            let ink = match color { "metal-red" => 0x120706u32, "metal-silver" => 0xffffff, "metal-purple" => 0xb05a44, "orange" => 0x111111, _ => 0x101010 }
+            // The white one has no logo.
+            if color != "white" { looks.decals.push(stamp(ART_BOLT, [0.4098, 0.7553, 0.6190, 0.8575], ink)) }
+            if color == "orange" {
+                looks.decals.push(stamp(ART_BLAZINGSKY, [0.1092, 0.3487, 0.4271, 0.4211], 0x111111))
+                looks.decals.push(stamp(ART_X1_AIR, [0.7987, 0.1819, 0.9431, 0.4141], 0x111111))
+            }
+        }
+        "f1" => {
+            if color == "lev" { looks.decals.push(stamp(ART_LEV, [0.3834, 0.7344, 0.6166, 0.8546], 0xd2d2d2)) }
+            else { looks.decals.push(stamp(ART_ATK, [0.292, 0.767, 0.714, 0.8613], if color == "white" { 0xd3d3d3 } else { 0x050505 })) }
+            if color == "black" { rim(mut looks, silver) }
+        }
+        "f1-v2" => {
+            if color == "lev" {
+                shade_across(mut looks, 0x55d8fa, 0x1f74ee)
+                looks.decals.push(stamp(ART_LEV, [0.3956, 0.7562, 0.6109, 0.8529], 0xffffff))
+            } else {
+                let ink = match color { "white" => 0xdadadau32, "blue" => 0xb3bdd2, "pink" => 0xd3d3d3, "green" => 0xacdcc2, _ => 0x080808 }
+                looks.decals.push(stamp(ART_BOLT, [0.385, 0.741, 0.624, 0.8620], ink))
+            }
+            if color == "pink" { shade_across(mut looks, 0xeed9d2, 0xdb9892) }
+            if color == "pink" || color == "green" {
+                looks.parts[2] = finish(if color == "pink" { 0xe3aaa5 } else { 0xa6dcbf }, 0.55, 0.04, 0.0)
+                rim(mut looks, finish(0xf2f2f2, 0.4, 0.09, 0.0))
+            }
+        }
+        "r1" => {
+            looks.decals.push(led(0.5, 0.080, 0.060, 0.0092, if color == "white" { finish(0x8f8f8f, 0.5, 0.05, 0.0) } else { finish(0xf4f4f4, 0.5, 0.05, 0.0) }))
+            rim(mut looks, silver)
+            if color == "black" { for i in [0u64, 1, 3, 4, 9] { looks.parts[i] = finish(0x141414, 0.42, 0.075, 0.0) } }
+        }
+        "g502-hero" => {
+            looks.decals.push(Decal { ink: lamp(0x35b4ec), ..stamp(ART_G, [0.332, 0.622, 0.476, 0.710], 0) })
+            for at in [(0.182f32, 0.462f32), (0.196, 0.496), (0.210, 0.530)] {
+                looks.decals.push(Decal { skew: -0.6, low: 4.5, ..led(at.0, at.1, 0.011, 0.018, lamp(0x35b4ec)) })
+            }
+        }
+        "g502-x" => {
+            let white = color == "white"
+            looks.decals.push(Decal { on: .Shell, skew: -0.2, round: 0.12, ..stamp(ART_BOX, [0.484, -0.2, 0.653, 0.553], if white { 0xadaeb0 } else { 0x16171a }) })
+            // The switch that frees the wheel, in front of the profile button.
+            looks.decals.push(Decal { on: .Shell, round: 0.2, ..stamp(ART_BOX, [0.529, 0.372, 0.604, 0.440], if white { 0xf0f1f2 } else { 0x3a3c3f }) })
+            if white { looks.grip = .Some(finish(0xa6a8aa, 0.75, 0.02, 0.0)) }
+            looks.decals.push(stamp(ART_G, [0.273, 0.556, 0.434, 0.656], if white { 0xb9b9ba } else { 0x4b4d50 }))
+        }
+        "shark-x11" => looks.decals.push(Decal { on: .All, ..led(0.5, 0.509, 0.066, 0.0095, lamp(0x35e4ee)) })
+        "shark-x3" => {
+            if color == "black" { looks.decals.push(Decal { on: .Shell, ink: finish(0x0a0a0b, 0.3, 0.06, 0.0), ..stamp(ART_BOX, [0.432, 0.10, 0.568, 0.393], 0) }) }
+            looks.decals.push(Decal { on: .All, ..led(0.5, 0.364, 0.022, 0.026, lamp(if color == "black" { 0xf03030 } else { 0x35e4ee })) })
+        }
+        "shark-x6" => {
+            if color == "black" { looks.decals.push(Decal { on: .Shell, round: 0.12, ink: finish(0x0a0a0b, 0.3, 0.06, 0.0), ..stamp(ART_BOX, [0.432, 0.10, 0.568, 0.587], 0) }) }
+            looks.decals.push(Decal { on: .All, ..led(0.5, 0.5555, 0.026, 0.0135, lamp(0x35e4ee)) })
+        }
+        _ => ()
+    }
+    if shape == .Marked { dress_shark(mut looks, mouse_series(name).id, color, silver) }
+    highlight(mut looks.parts, hover, pressed)
+    if hover == PART_WHEEL || (pressed >> 2) & 1 != 0 { looks.rim_at = 99.0 }
+    if looks.blended && (hover < PART_WHEEL || pressed & 3 != 0) { looks.blended = false }
+    looks
+}
+
+fn rim(mut looks: Looks, f: Finish) {
+    looks.rim = f
+    looks.rim_at = 2.75
+}
+
+fn shade_across(mut looks: Looks, left: u32, right: u32) {
+    looks.blended = true
+    looks.left = linear_rgb(left)
+    looks.right = linear_rgb(right)
+}
+
+fn dress_a9(mut looks: Looks, series: str, color: str, shell: Finish, silver: Finish, gold: Finish) {
+    looks.decals.push(led(0.5, 0.0627, 0.059, 0.0098, finish(if color == "white" || color == "white-gold" || color == "night-white" { 0xbdbdbd } else { 0xe6e6e6 }, 0.5, 0.05, 0.0)))
+    if series == "a9-mag" {
+        looks.parts[0] = finish(0x272728, 0.48, 0.03, 0.0)
+        looks.parts[1] = looks.parts[0]
+        let ink: u32 = if color == "rose-red" { 0xf23a7a } else { 0xf4f4f4 }
+        looks.decals.push(stamp(ART_BOLT, [0.4063, 0.7395, 0.6197, 0.8486], 0x0c0c0c))
+        looks.decals.push(stamp(ART_DRAGONFLY, [0.1243, 0.3838, 0.3907, 0.4404], ink))
+        looks.decals.push(stamp(ART_A9_MAG, [0.8061, 0.1837, 0.9194, 0.4181], ink))
+        return
+    }
+    match color {
+        "black-gold" | "white-gold" => {
+            looks.decals.push(Decal { ink: gold, ..stamp(ART_BOLT, [0.3743, 0.7066, 0.6438, 0.8593], 0) })
+            rim(mut looks, gold)
+            return
+        }
+        "sprigatito" => {
+            looks.parts[2] = finish(0x3fa83a, 0.5, 0.04, 0.0)
+            looks.decals.push(Decal { on: .Buttons, ..stamp(ART_CAT, [0.1689, 0.2680, 0.9225, 0.4563], 0xffffff) })
+            looks.decals.push(stamp(ART_CAT_FACE, [0.3561, 0.6869, 0.6421, 0.8263], 0x7fa870))
+            looks.decals.push(stamp(ART_ATK_GEAR, [0.8533, 0.1095, 0.8891, 0.2430], 0x5d8a4c))
+            return
+        }
+        "green" | "pink" => {
+            looks.parts[2] = shell
+            rim(mut looks, finish(0xf0f0f0, 0.4, 0.08, 0.0))
+        }
+        "rose-red" => rim(mut looks, silver)
+        "scarlet" => looks.parts[2] = finish(0x2b1216, 0.5, 0.04, 0.0)
+        "orange" => {
+            looks.decals.push(stamp(ART_DRAGONFLY, [0.1400, 0.3780, 0.4130, 0.4330], 0x2a1c12))
+            looks.decals.push(stamp(ART_A9_AIR, [0.7631, 0.1975, 0.9219, 0.4400], 0x1c1815))
+        }
+        _ => ()
+    }
+    let ink = match color { "rose-red" | "scarlet" => 0xefe9eau32, "white" => 0xd6d6d6, "green" => 0xb4e2c8, "pink" => 0xeab4cc, "orange" => 0x26262a, _ => 0x080808 }
+    looks.decals.push(stamp(ART_BOLT, [0.3800, 0.7201, 0.6063, 0.8365], ink))
+}
+
+/// The X11 and the R1 have black thumb buttons and a black DPI button, except in white.
+fn dress_shark(mut looks: Looks, series: str, color: str, silver: Finish) {
+    rim(mut looks, silver)
+    if color == "white" || (color != "black" && series != "shark-x11" && series != "shark-r1") { return }
+    let black = finish(0x18191c, 0.42, 0.05, 0.0)
+    for part in PART_BACK..=PART_SNIPER { looks.parts[part.to_u64()] = black }
+}

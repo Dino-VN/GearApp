@@ -112,7 +112,7 @@ fn sample_offset(fine: bool, row: u64) -> f32 {
     if !fine { 0.5 } else if row % 2 == 0 { 0.75 } else { 0.25 }
 }
 
-fn shade_sample(r: Raster, mesh: MouseMesh, looks: [Finish; 11], camera: Camera, at: u64, view: M3) -> (u8, M3) {
+fn shade_sample(r: Raster, mesh: MouseMesh, looks: Looks, art: Art, camera: Camera, at: u64, view: M3) -> (u8, M3) {
     let hit = r.hits[at]
     let depth = r.depth[at]
     let u = hit.wa / depth
@@ -124,10 +124,17 @@ fn shade_sample(r: Raster, mesh: MouseMesh, looks: [Finish; 11], camera: Camera,
     let c = mesh.vertices[mesh.indices[base + 2].to_u64()]
     let p = mix3(a.pos, b.pos, c.pos, u, v, k)
     let n = unit3(mix3(a.normal, b.normal, c.normal, u, v, k))
+    let q = M3 { x: p.x * mesh.scale.x, y: p.y * mesh.scale.y, z: p.z * mesh.scale.z }
     // The triangles of a marked mesh never reach across two parts.
     let hit_at = if mesh.shape.is_marked() { Surface { part: mesh.parts[mesh.indices[base].to_u64()], ao: 1.0 } }
-        else { surface(mesh.shape, M3 { x: p.x * mesh.scale.x, y: p.y * mesh.scale.y, z: p.z * mesh.scale.z }, n) }
-    (hit_at.part, shade(looks[hit_at.part.to_u64()], rotate(n, camera), unit3(view), hit_at.ao))
+        else { surface(mesh.shape, q, n) }
+    let ao = hit_at.ao
+    if !mesh.shades.is_empty() {
+        let dark = mesh.shades[mesh.indices[base].to_u64()].to_f32() * u + mesh.shades[mesh.indices[base + 1].to_u64()].to_f32() * v
+            + mesh.shades[mesh.indices[base + 2].to_u64()].to_f32() * k
+        ao *= std.f32.clamp(1.5 * (0.85 - dark / 255.0), 0.06, 1.0)
+    }
+    (hit_at.part, shade(dress(looks, art, hit_at.part, q, n), rotate(n, camera), unit3(view), ao))
 }
 
 fn put_pixel(mut pixels: [u8], at: u64, c: M3, alpha: u8) {
@@ -138,7 +145,7 @@ fn put_pixel(mut pixels: [u8], at: u64, c: M3, alpha: u8) {
 }
 
 // Straight-alpha RGBA of `pose.size` squared, plus the part under every pixel for picking.
-fn render_mesh(mut r: Raster, mesh: MouseMesh, pose: Pose, looks: [Finish; 11], mut pixels: Vec<u8>, mut parts: Vec<u8>) {
+fn render_mesh(mut r: Raster, mesh: MouseMesh, pose: Pose, looks: Looks, art: Art, mut pixels: Vec<u8>, mut parts: Vec<u8>) {
     if r.pose != .Some(pose) { raster_geometry(mut r, mesh, pose) }
     let w = pose.size
     let camera = camera_of(pose)
@@ -160,7 +167,7 @@ fn render_mesh(mut r: Raster, mesh: MouseMesh, pose: Pose, looks: [Finish; 11], 
                 if depth == 0.0 { continue }
                 let px = x.to_f32() + sample_offset(pose.fine, row)
                 let py = (row.to_f32() + 0.5) / samples.to_f32()
-                let (hit, c) = shade_sample(r, mesh, looks, camera, at, M3 { x: center - px, y: py - center, z: focal })
+                let (hit, c) = shade_sample(r, mesh, looks, art, camera, at, M3 { x: center - px, y: py - center, z: focal })
                 if depth > near {
                     near = depth
                     part = hit

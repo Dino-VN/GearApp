@@ -2,6 +2,8 @@
 """Embed data files as Blood constants, because Blood cannot include files.
 
 Usage: gen-data.py assets/locales demo/devices.json src/app
+
+assets/decals.webp, beside the locales, goes to src/models.
 """
 import base64
 import gzip
@@ -21,5 +23,12 @@ packed = base64.b64encode(gzip.compress(demo.read_bytes(), 9, mtime=0)).decode()
 (out / "demo_data.blood").write_text(
     "/// demo/devices.json, gzip + base64, by scripts/gen-data.py. Do not edit.\n"
     f'namespace gearapp.demo_data\n\npub const DEVICES: str = "{packed}"\n',
+    "utf-8",
+)
+
+packed = base64.b64encode((locales.parent / "decals.webp").read_bytes()).decode()
+(out.parent / "models" / "decal_data.blood").write_text(
+    "/// assets/decals.webp, base64, by scripts/gen-data.py. Do not edit.\n"
+    f'namespace gearapp.decal_data\n\npub const ART: str = "{packed}"\n',
     "utf-8",
 )

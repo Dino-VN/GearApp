@@ -4,15 +4,15 @@ namespace gearapp
 fn g502_x_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9)] }
 fn g502_hero_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
 fn g403_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
-fn a9_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("rose-red", 0xdb205f), ("scarlet", 0xd51a31), ("pink", 0xf6c3d9), ("green", 0xc5f0d7), ("orange", 0xff872d)] }
-fn a9_white_first_paints() -> Vec<(str, u32)> { [("white", 0xe8e8e8), ("black", 0x141414), ("rose-red", 0xdb205f)] }
-fn a9_mag_paints() -> Vec<(str, u32)> { [("rose-red", 0xff4f88), ("night-white", 0xd9dde6)] }
-fn a9_gold_paints() -> Vec<(str, u32)> { [("black-gold", 0x2a2620), ("white-gold", 0xebe6da)] }
-fn a9_sprigatito_paints() -> Vec<(str, u32)> { [("sprigatito", 0xb2c8b5)] }
+fn a9_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("rose-red", 0xe62063), ("scarlet", 0xd51a31), ("pink", 0xf6c3d9), ("green", 0xc5f0d7), ("orange", 0xff872d)] }
+fn a9_white_first_paints() -> Vec<(str, u32)> { [("white", 0xe8e8e8), ("black", 0x141414), ("rose-red", 0xe62063)] }
+fn a9_mag_paints() -> Vec<(str, u32)> { [("rose-red", 0xff3f7f), ("night-white", 0xf0f0f1)] }
+fn a9_gold_paints() -> Vec<(str, u32)> { [("black-gold", 0x2d2d2e), ("white-gold", 0xf1f0ec)] }
+fn a9_sprigatito_paints() -> Vec<(str, u32)> { [("sprigatito", 0xc6d8c9)] }
 fn x1_v2_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("metal-red", 0xb21e1e), ("metal-silver", 0xbfc1c1), ("metal-purple", 0x702f89), ("orange", 0xff6b26)] }
 fn x1_v1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("metal-red", 0xa32222), ("metal-purple", 0x7142a3)] }
-fn f1_v2_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("blue", 0xb8c2d5), ("pink", 0xeabcb7), ("green", 0xbfe8d1), ("lev", 0x38a6f6)] }
-fn f1_v1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("lev", 0x38a6f6)] }
+fn f1_v2_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("blue", 0xbfc8da), ("pink", 0xeabcb7), ("green", 0xbfe8d1), ("lev", 0x38a6f6)] }
+fn f1_v1_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("lev", 0x8dbbf0)] }
 fn z1_v2_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("orange", 0xe66b2d)] }
 fn z1_v1_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("orange", 0xe66b2d)] }
 fn u2_v2_paints() -> Vec<(str, u32)> { [("black", 0x1e222b), ("white", 0xeceef2), ("rose-red", 0xc50d75), ("green", 0x2d7a50)] }

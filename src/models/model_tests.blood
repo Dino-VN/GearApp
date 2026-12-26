@@ -12,8 +12,8 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("Logitech G502 HERO") == "g502-hero"
     assert model_slug("Logitech G403 HERO") == "g403" && model_slug("Logitech G403 Wireless") == "g403"
     assert model_slug("FX11") == ""
-    assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "shark-r1" && model_slug("Attack Shark X11 Pro") == ""
-    assert model_slug("Attack Shark X11") == "shark-x11" && model_slug("Attack Shark X11 SE") == "shark-x11"
+    assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "attack-r1" && model_slug("Attack Shark X11 Pro") == ""
+    assert model_slug("Attack Shark X11") == "attack-x11" && model_slug("Attack Shark X11 SE") == "attack-x11"
 }
 
 test "model geometry rejects invalid deltas and truncated headers" {
@@ -52,10 +52,13 @@ test "the G502 regions follow the split lines of each scan" {
         (.G502X, -10.7, 10.0, 31.0, 1), (.G502X, -25.8, 3.0, 20.0, 1), (.G502X, -24.0, -9.0, 30.0, PART_SHELL), (.G502X, -15.0, 16.0, 6.0, PART_SHELL),
         (.G502X, -4.3, 19.0, 4.0, PART_PROFILE), (.G502X, -4.3, 19.0, 12.0, PART_SHELL), (.G502X, 6.0, 18.0, -3.0, PART_SHELL),
         (.G502X, 23.0, 4.0, 5.0, PART_FORWARD), (.G502X, 20.0, 5.0, -15.0, PART_BACK), (.G502X, 23.0, -8.0, 15.0, PART_SNIPER), (.G502X, 23.0, -11.0, 24.0, PART_SHELL),
-        (.G502X, 0.0, -17.0, 20.0, PART_BASE), (.G502Hero, 0.0, -17.0, 20.0, PART_BASE),
+        (.G502Hero, 0.0, -17.0, 20.0, PART_BASE),
     ] {
         assert surface(case.0, M3 { x: case.1, y: case.2, z: case.3 }, up).part == case.4
     }
+    // The wing of the G502 X is shell on top and base below.
+    let wing = M3 { x: 30.0, y: -17.0, z: -10.0 }
+    assert surface(.G502X, wing, up).part == PART_SHELL && surface(.G502X, wing, M3 { y: -1.0 }).part == PART_BASE
 }
 
 test "shell colors keep the first official color as default" {
@@ -149,7 +152,7 @@ test "model projects synthetic triangle into transparent RGBA and pick mask" {
     let r = Raster {}
     let pixels = Vec.new<u8>()
     let parts = Vec.new<u8>()
-    render_mesh(mut r, mesh, Pose { yaw: 0.0, pitch: 0.0, size: 64, fine: true }, finishes(mesh.shape, 0x80ff80, PART_NONE, 0), mut pixels, mut parts)
+    render_mesh(mut r, mesh, Pose { yaw: 0.0, pitch: 0.0, size: 64, fine: true }, Looks { parts: finishes(mesh.shape, 0x80ff80, PART_NONE, 0) }, Art {}, mut pixels, mut parts)
     assert pixels.len() == 64 * 64 * 4
     assert parts[0] == PART_NONE
     assert pixels[3] == 0
@@ -160,4 +163,24 @@ test "model projects synthetic triangle into transparent RGBA and pick mask" {
 test "the models of an installed app are found beside the program" {
     assert folders_above("C:\\Users\\a b\\Programs\\GearApp\\gearapp.exe") == ["C:/Users/a b/Programs/GearApp", "C:/Users/a b/Programs", "C:/Users/a b", "C:/Users"]
     assert folders_above("/opt/gearapp/gearapp")[0] == "/opt/gearapp" && folders_above("").is_empty()
+}
+
+test "prints: the picture holds every shape, and they land where the photos show them" {
+    let art = load_art()
+    let h = art.rgba.len() / 4 / art.w
+    assert art.w == 512 && h > 0
+    for at in ART_AT { assert at[0] + at[2] <= art.w && at[1] + at[3] <= h }
+    let up = M3 { y: 1.0 }
+    let palm = M3 { x: -2.6, y: 12.0, z: -36.0 }
+    let looks = dressing(.A9, "ATK A9", "rose-red", 0xe62063, PART_NONE, 0)
+    let shell = looks.parts[PART_SHELL.to_u64()]
+    // The white bolt on the palm, and nothing beside it.
+    assert dress(looks, art, PART_SHELL, palm, up).diffuse.y > 0.7
+    assert dress(looks, art, PART_SHELL, M3 { x: 20.0, y: 12.0, z: -36.0 }, up).diffuse.y == shell.diffuse.y
+    // Silver flanks of a black wheel.
+    assert dress(looks, art, PART_WHEEL, M3 { x: 3.5, y: 12.0, z: 37.0 }, up).diffuse.x > dress(looks, art, PART_WHEEL, M3 { y: 12.0, z: 37.0 }, up).diffuse.x + 0.3
+    // The A9 Mag has black main buttons on a white shell; a hovered one still lights up.
+    let mag = dressing(.A9, "ATK A9 Mag", "night-white", 0xf0f0f1, 1, 0)
+    assert mag.parts[0].diffuse.x < 0.05 && mag.parts[PART_SHELL.to_u64()].diffuse.x > 0.8
+    assert mag.parts[1].diffuse.x > mag.parts[0].diffuse.x + 0.3
 }

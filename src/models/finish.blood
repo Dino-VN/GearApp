@@ -4,7 +4,7 @@ namespace gearapp
 const CORAL: u32 = 0xff9478
 
 @derive(Copy)
-struct Finish { diffuse: M3 = M3 {}, reflection: M3 = M3 {}, a2: f32 = 0.0 }
+struct Finish { diffuse: M3 = M3 {}, reflection: M3 = M3 {}, a2: f32 = 0.0, glow: f32 = 0.0 }
 
 // Approximately linear light (gamma 2).
 fn linear_rgb(rgb: u32) -> M3 {
@@ -20,9 +20,17 @@ fn finish(rgb: u32, roughness: f32, specular: f32, metal: f32) -> Finish {
     Finish { diffuse: d, reflection, a2: sq(sq(roughness)) }
 }
 
+/// Something that shines by itself.
+fn lamp(rgb: u32) -> Finish {
+    let f = finish(rgb, 0.7, 0.0, 0.0)
+    f.glow = 0.9
+    f
+}
+
 fn shell_finish(rgb: u32) -> Finish {
     match rgb {
-        0x141414 => finish(rgb, 0.48, 0.024, 0.0)
+        0x141414 => finish(0x272727, 0.52, 0.055, 0.0)
+        0x1b1d1f => finish(0x232425, 0.52, 0.065, 0.0)
         0xe8e8e8 | 0xe5e7e9 => finish(rgb, 0.65, 0.095, 0.0)
         0xb21e1e | 0x702f89 | 0xa32222 | 0x7142a3 => finish(rgb, 0.52, 0.047, 1.42)
         0xbfc1c1 => finish(rgb, 0.56, 0.10, 0.81)
@@ -34,14 +42,14 @@ fn shell_finish(rgb: u32) -> Finish {
 fn thumb_finish(shape: Shape, rgb: u32) -> Finish {
     let dark = match shape {
         .A9 => rgb == 0xe8e8e8 || rgb == 0xff872d
-        .F1 => rgb == 0xe8e8e8 || rgb == 0xb8c2d5 || rgb == 0x38a6f6
+        .F1 => rgb == 0xe8e8e8 || rgb == 0xbfc8da || rgb == 0x38a6f6 || rgb == 0x8dbbf0
         .R1 => rgb == 0xe8e8e8 || rgb == 0xee6a28 || rgb == 0xc1b5e0 || rgb == 0xecd2c9 || rgb == 0xe6e63b
         .X1 => rgb == 0xe8e8e8 || rgb == 0xbfc1c1 || rgb == 0xff6b26 || rgb == 0xa32222 || rgb == 0x7142a3
         _ => false
     }
     if dark { return finish(0x202020, 0.52, 0.043, 0.0) }
-    if shape == .A9 && (rgb == 0x2a2620 || rgb == 0xebe6da) { return finish(0xc5ac69, 0.49, 0.10, 0.64) }
-    if shape == .A9 && rgb == 0xb2c8b5 { return finish(0x89bb65, 0.6, 0.04, 0.0) }
+    if shape == .A9 && (rgb == 0x2d2d2e || rgb == 0xf1f0ec) { return finish(0xc5ac69, 0.49, 0.10, 0.64) }
+    if shape == .A9 && rgb == 0xc6d8c9 { return finish(0x89bb65, 0.6, 0.04, 0.0) }
     if shape == .X1 && rgb == 0xb21e1e { return finish(0x371414, 0.52, 0.04, 0.12) }
     if shape == .X1 && rgb == 0x702f89 { return finish(0x241c32, 0.52, 0.04, 0.12) }
     shell_finish(rgb)
@@ -53,17 +61,17 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
     let out: [Finish; 11] = [shell; 11]
     if shape == .G502X || shape == .G502Hero {
         let white = rgb == 0xe8e8e8 || rgb == 0xe5e7e9
-        let trim = if white { finish(0xc8cdd4, 0.54, 0.06, 0.0) } else { finish(0x23262a, 0.48, 0.036, 0.0) }
+        let trim = if white { finish(0xf0f1f2, 0.34, 0.09, 0.0) } else { finish(0x2a2b2d, 0.34, 0.12, 0.0) }
         for part in PART_BACK..=PART_PROFILE { out[part.to_u64()] = trim }
-        out[PART_WHEEL.to_u64()] = if shape == .G502Hero { finish(0x2a2d32, 0.36, 0.09, 0.45) }
-            else if white { finish(0x26292e, 0.46, 0.06, 0.15) }
-            else { finish(0x1b1e22, 0.44, 0.055, 0.18) }
+        out[PART_WHEEL.to_u64()] = if shape == .G502Hero { finish(0x3a3b3d, 0.34, 0.12, 0.45) }
+            else if white { finish(0x2a2b2c, 0.40, 0.08, 0.15) }
+            else { finish(0x1f2021, 0.40, 0.08, 0.18) }
         out[PART_BASE.to_u64()] = finish(0x101214, 0.7, 0.012, 0.0)
     } else if shape == .G403 {
         let gloss = finish(0x1a1c1e, 0.26, 0.075, 0.0)
         for part in PART_BACK..=PART_SNIPER { out[part.to_u64()] = gloss }
         out[PART_WHEEL.to_u64()] = finish(0x25282b, 0.55, 0.035, 0.0)
-        out[G403_LIGHT.to_u64()] = finish(0x5cc8f5, 0.7, 0.03, 0.0)
+        out[G403_LIGHT.to_u64()] = lamp(0x5cc8f5)
         out[G403_RUBBER.to_u64()] = finish(0x25282a, 0.72, 0.03, 0.0)
         out[PART_BASE.to_u64()] = finish(0x0a0b0c, 0.7, 0.012, 0.0)
     } else {
@@ -73,6 +81,12 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
         out[PART_WHEEL.to_u64()] = finish(0x141414, 0.55, 0.032, 0.0)
         out[PART_BASE.to_u64()] = finish(0x151515, 0.66, 0.016, 0.0)
     }
+    highlight(mut out, hover, pressed)
+    out
+}
+
+/// The hovered part turns toward coral, pressed ones all the way.
+fn highlight(mut out: [Finish; 11], hover: u8, pressed: u32) {
     if hover < PART_SHELL {
         let h = hover.to_u64()
         let coral = linear_rgb(CORAL)
@@ -82,7 +96,6 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
     for i in 0..5u64 {
         if (pressed >> i.to_u32()) & 1 != 0 { out[i] = finish(0xfc7c5e, 0.56, 0.14, 0.0) }
     }
-    out
 }
 
 fn dot3(a: M3, b: M3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
@@ -102,12 +115,15 @@ fn shade(f: Finish, n: M3, v: M3, ao: f32) -> M3 {
     let nv = std.f32.clamp(dot3(n, v), 0.0, 1.0)
     let (key, ks) = light(n, v, M3 { x: -0.56, y: 0.76, z: 0.33 }, nv, f.a2)
     let (fill, fs) = light(n, v, M3 { x: 0.86, y: 0.32, z: 0.395 }, nv, f.a2)
-    let diffuse = 0.33 + 0.12 * n.y + 0.54 * key + 0.25 * fill
+    // A lamp shines the same on all sides.
+    let diffuse = f.glow + (1.0 - f.glow) * (0.46 + 0.10 * n.y + 0.18 * std.f32.max(n.z, 0.0) + 0.42 * key + 0.20 * fill)
     let rx = 2.0 * nv * n.x - v.x
     let ry = 2.0 * nv * n.y - v.y
     let strip = std.f32.max(1.0 - 7.5 * sq(std.f32.abs(rx) - 0.88), 0.0)
     let spec = ks + 0.94 * fs + 0.32 * strip * strip * strip * (0.6 + 0.4 * ry)
     let rim = sq(sq(1.0 - nv)) * (1.0 - nv) * (0.045 + 0.19 * (0.5 + 0.5 * n.y))
+    // A lamp also shines out of its hole.
+    let ao = ao + (1.0 - ao) * f.glow
     M3 {
         x: tone_map((f.diffuse.x * diffuse + f.reflection.x * spec + rim) * ao)
         y: tone_map((f.diffuse.y * diffuse + f.reflection.y * spec + rim) * ao)
