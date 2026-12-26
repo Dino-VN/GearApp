@@ -101,6 +101,7 @@ fn logi_battery_life(pid: u64) -> BatteryLife {
     match logi_model(pid) {
         "Logitech G502 X Lightspeed" => BatteryLife { known: true, low_1k: 130, high_1k: 140 }
         "Logitech G502 X Plus" => BatteryLife { known: true, low_1k: 37, high_1k: 130 }
+        "Logitech G403 Wireless" => BatteryLife { known: true, low_1k: 22, high_1k: 30 }
         "Logitech G502 Lightspeed" => BatteryLife { known: true, low_1k: 48, high_1k: 60 }
         _ => BatteryLife {}
     }

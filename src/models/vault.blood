@@ -41,6 +41,7 @@ fn model_slug(name: str) -> str {
         }
         return "g502-x"
     }
+    if tokens.contains("g403") { return "g403" }
     if tokens.contains("a9") { return "a9" }
     if tokens.contains("f1") || tokens.contains("f1s") {
         return if tokens.contains("v3") || lower.contains("3.0") { "f1-v3" } else { "f1" }

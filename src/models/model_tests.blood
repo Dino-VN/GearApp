@@ -10,6 +10,7 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("ATK A9") == "a9"
     assert model_slug("Logitech G502 X Plus") == "g502-x"
     assert model_slug("Logitech G502 HERO") == "g502-hero"
+    assert model_slug("Logitech G403 HERO") == "g403" && model_slug("Logitech G403 Wireless") == "g403"
     assert model_slug("FX11") == ""
     assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "shark-r1" && model_slug("Attack Shark X11 Pro") == ""
     assert model_slug("Attack Shark X11") == "shark-x11" && model_slug("Attack Shark X11 SE") == "shark-x11"
@@ -74,7 +75,7 @@ test "every shell color has a photo in the repository, and it decodes" {
         let names = [
             "ATK A9", "ATK A9 SE 3.0", "ATK A9 Mag", "ATK A9 Wireless Charging", "ATK A9 Sprigatito", "ATK X1", "ATK X1 V2", "ATK F1", "ATK F1 V2", "ATK Z1", "ATK Z1 V2",
             "ATK U2", "ATK U2 V2", "ATK Y9", "ATK Zero", "ATK Duckbill", "ATK Ghost", "ATK Phantom", "ATK Fierce X", "ATK ARC 01", "VXE MAD R", "VXE R1", "VXE V3 Pro",
-            "Logitech G502 HERO", "Logitech G502 X", "Attack Shark X11", "Attack Shark X11 SE", "Attack Shark X3 Max", "Attack Shark X6", "Attack Shark X1",
+            "Logitech G502 HERO", "Logitech G502 X", "Logitech G403 HERO", "Attack Shark X11", "Attack Shark X11 SE", "Attack Shark X3 Max", "Attack Shark X6", "Attack Shark X1",
             "Attack Shark X8 Pro", "Attack Shark R1", "Attack Shark G3", "Attack Shark V3 Pro", "Attack Shark V5 SE", "Attack Shark V6", "Attack Shark R6", "Attack Shark R5 Ultra",
         ]
         for name in names {

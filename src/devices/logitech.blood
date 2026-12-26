@@ -12,9 +12,15 @@ fn logi_model(pid: u64) -> str {
         0x407f => "Logitech G502 Lightspeed"
         0xc332 => "Logitech G502 Proteus Spectrum"
         0xc07d => "Logitech G502 Proteus Core"
+        0xc083 => "Logitech G403 Prodigy"
+        0xc08f => "Logitech G403 HERO"
+        0xc082 | 0x405d => "Logitech G403 Wireless"
         _ => ""
     }
 }
+
+/// The G403: six buttons, and the one on top changes the DPI.
+fn logi_g403(id: u64) -> bool { id is 0xc082 | 0xc083 | 0xc08f | 0x405d }
 
 fn logi_receiver(pid: u64) -> bool {
     pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d
@@ -24,11 +30,15 @@ fn logi_wired(pid: u64) -> bool { pid >= 0xc000 && !logi_model(pid).is_empty() }
 
 fn logi_known(pid: u64) -> bool { logi_wired(pid) || logi_receiver(pid) }
 
-// Wired PID for a name reported by the mouse itself, 0 when it is not a G502.
+// Wired PID for a name reported by the mouse itself, 0 when it is another one.
 fn logi_pid_by_name(raw: str) -> u64 {
     let lower: Vec<u8> = []
     for b in std.bytes.of_str(raw) { lower.push(if b >= 65 && b <= 90 { b + 32 } else { b }) }
     let name = std.text.from_utf8(lower) ?? ""
+    if name.contains("g403") {
+        // Only the wireless one is ever behind a receiver.
+        return if name.contains("hero") { 0xc08f } else if name.contains("prodigy") && !name.contains("wireless") { 0xc083 } else { 0xc082 }
+    }
     if !name.contains("g502") { return 0 }
     if name.contains("g502 x plus") || name.contains("g502x plus") || name.contains("g502 x+") { return 0xc095 }
     if name.contains("g502 x lightspeed") || name.contains("g502x lightspeed") { return 0xc098 }
@@ -190,13 +200,17 @@ fn logi_rate_ms(hz: u64) -> u64 {
 fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     let link = logi_link(h, d)
     let id = num(d, "hidpp_id")
-    let old = id == 0xc07d || id == 0xc332
+    let old = id is 0xc07d | 0xc332 | 0xc082 | 0xc083 | 0x405d
     mouse_defaults(mut d)
     mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: if old { "Pmw3366" } else { "Hero25K" } })
     mouse_set_link(mut d, if link.slot == 255 { 2 } else { 0 })
     d.n.insert("profile_count", if old { 3 } else { 5 })
     d.n.insert("sleep_enabled", mflag(!flag(d, "is_wired")))
     d.n.insert("sleep_secs", 300)
+    if logi_g403(id) {
+        d.t.insert("mouse_slots", "0 1 2 3 4 5")
+        d.t.insert("binding_5", mouse_bind_text(mouse_factory_bind(d, 5)))
+    }
     d.n.insert("dpi_count", 5)
     for k in 0..5u64 {
         d.n.insert("dpi_$k", logi_default_dpi(k))

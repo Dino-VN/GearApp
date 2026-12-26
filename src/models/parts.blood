@@ -14,10 +14,15 @@ const PART_SHELL: u8 = 9
 const PART_BASE: u8 = 10
 const PART_COUNT: u64 = 11
 const PART_NONE: u8 = 255
+// On the G403, which has no buttons with these numbers.
+const G403_LIGHT: u8 = 6
+const G403_RUBBER: u8 = 8
 
-// `Marked`: the file itself says which part every vertex belongs to.
+// `Marked` and `G403`: the file itself says which part every vertex belongs to.
 @derive(Copy, Eq)
-enum Shape { X1, A9, F1, R1, G502X, G502Hero, Marked }
+enum Shape { X1, A9, F1, R1, G502X, G502Hero, G403, Marked }
+
+fn Shape.is_marked(s: Shape) -> bool { s == .Marked || s == .G403 }
 
 fn shape_of(slug: str) -> Shape {
     match slug {
@@ -26,6 +31,7 @@ fn shape_of(slug: str) -> Shape {
         "r1" => .R1
         "g502-x" => .G502X
         "g502-hero" => .G502Hero
+        "g403" => .G403
         "shark-x11" | "shark-r1" | "shark-x3" | "shark-x6" => .Marked
         _ => .X1
     }

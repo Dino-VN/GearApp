@@ -59,6 +59,13 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
             else if white { finish(0x26292e, 0.46, 0.06, 0.15) }
             else { finish(0x1b1e22, 0.44, 0.055, 0.18) }
         out[PART_BASE.to_u64()] = finish(0x101214, 0.7, 0.012, 0.0)
+    } else if shape == .G403 {
+        let gloss = finish(0x1a1c1e, 0.26, 0.075, 0.0)
+        for part in PART_BACK..=PART_SNIPER { out[part.to_u64()] = gloss }
+        out[PART_WHEEL.to_u64()] = finish(0x25282b, 0.55, 0.035, 0.0)
+        out[G403_LIGHT.to_u64()] = finish(0x5cc8f5, 0.7, 0.03, 0.0)
+        out[G403_RUBBER.to_u64()] = finish(0x25282a, 0.72, 0.03, 0.0)
+        out[PART_BASE.to_u64()] = finish(0x0a0b0c, 0.7, 0.012, 0.0)
     } else {
         let thumb = thumb_finish(shape, rgb)
         out[PART_BACK.to_u64()] = thumb

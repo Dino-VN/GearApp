@@ -161,6 +161,9 @@ test "catalog differentiates interface and receiver families" {
     assert logi_pid_by_name("G502 X LIGHTSPEED Wireless Gaming Mouse") == 0xc098
     assert logi_pid_by_name("G502 HERO Gaming Mouse") == 0xc08b
     assert logi_pid_by_name("MX Master 3S") == 0
+    assert logi_known(0xc083) && logi_known(0xc08f) && logi_known(0xc082) && !logi_known(0x405d)
+    assert logi_pid_by_name("G403 Wireless Gaming Mouse") == 0xc082 && logi_pid_by_name("G403 HERO Gaming Mouse") == 0xc08f
+    assert logi_pid_by_name("G403 Prodigy Gaming Mouse") == 0xc083
     assert compx_model(1, 8).name == "ATK F1 Ultimate 2.0"
     assert compx_model(1, 8).sensor == "Paw3950Ultra"
     assert !compx_model(1, 8).led

@@ -51,7 +51,9 @@ fn part_at(m: ModelStage, x: f32, y: f32, size: f32) -> u8 {
     let scale = n.to_f32() / size
     let row = std.num.min((y * scale).to_u64(), n - 1)
     let at = row * n + std.num.min((x * scale).to_u64(), n - 1)
-    if at >= m.parts.len() || m.parts[at] >= PART_SHELL { PART_NONE } else { m.parts[at] }
+    if at >= m.parts.len() || m.parts[at] >= PART_SHELL { return PART_NONE }
+    // The G403 uses the numbers of buttons it lacks for its light and its rubber.
+    if m.mesh.shape == .G403 && m.parts[at] > PART_SNIPER { PART_NONE } else { m.parts[at] }
 }
 
 fn orbit(mut s: State, event: OrbitEvent) {

@@ -102,12 +102,13 @@ fn binding_label(s: State, binding: str) -> str {
     t(s, "buttons.bind_$key")
 }
 
-fn slot_label(s: State, i: u64, logitech: bool) -> str {
-    if !logitech {
+fn slot_label(s: State, d: Device, i: u64) -> str {
+    if !flag(d, "is_logitech") {
         let keys = ["left", "right", "middle", "back", "forward", "dpi"]
         if i < 6 { return t(s, "buttons.slot_${keys[i]}") }
         if i < 8 { return if i == 6 { tr(s, "Nút DPI sau", "Rear DPI button") } else { tr(s, "Nút DPI trước", "Front DPI button") } }
     }
+    if i == 5 && d.t.contains("mouse_slots") { return tr(s, "Nút DPI (G6)", "DPI button (G6)") }
     let vi = ["Chuột trái (G1)", "Chuột phải (G2)", "Nhấn con lăn (G3)", "Nút hông lùi (G4)", "Nút hông tiến (G5)", "Sniper / DPI Shift (G6)",
         "Giảm DPI (G7)", "Tăng DPI (G8)", "Đổi hồ sơ (G9)", "Gạt con lăn trái", "Gạt con lăn phải"]
     let en = ["Left Click (G1)", "Right Click (G2)", "Middle Click (G3)", "Back (G4)", "Forward (G5)", "Sniper / DPI Shift (G6)",
@@ -133,7 +134,7 @@ fn reset_buttons_msg(s: State, d: Device) -> Msg {
     let slots = mouse_slots()
     let commands: Vec<str> = []
     for i in list {
-        commands.push(command(d.id, "SetButtonBinding", mouse_binding_args(slots[i], std.json.encode(mouse_default_bind(i, flag(d, "is_logitech")).name))))
+        commands.push(command(d.id, "SetButtonBinding", mouse_binding_args(slots[i], std.json.encode(mouse_factory_bind(d, i).name))))
     }
     .Ask { ask: Ask {
         title: tr(s, "Đặt lại tất cả nút chuột?", "Reset all mouse buttons?")
@@ -193,13 +194,13 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
             for i in list {
                 let active = i == index
                 let bound = txt(d, "binding_$i")
-                let changed = bound != mouse_default_bind(i, logitech).name
+                let changed = bound != mouse_factory_bind(d, i).name
                 let st = v.style(ui.Style {
                     radius: 9.0, border_w: 1.0, border: .Some(if active { p.active_edge } else { p.edge })
                     bg: .Some(if active { p.pale } else { p.surface }), hover_bg: .Some(if active { p.pale } else { p.soft }), transition: .Snap
                 })
                 v.row_ix(i, ui.Box { style: st, h: px(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    say_fill(mut v, "n", slot_label(s, i, logitech), 12.5, F_MED, if active { p.deep } else { p.ink })
+                    say_fill(mut v, "n", slot_label(s, d, i), 12.5, F_MED, if active { p.deep } else { p.ink })
                     say(mut v, "b", binding_label(s, bound), 12.0, if changed { F_SEMI } else { F_REG }, if changed { p.deep } else { p.mut_text })
                 }
                 v.on_click(.Pick { key: "slot", value: i })
@@ -208,7 +209,7 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
     }
     let cat = std.num.min(pick(s, "bind-category"), 3)
     group(mut v, "assign", false, p) { mut v =>
-        section_head(mut v, "head", "${tr(s, "Gán cho", "Assign to")} ${slot_label(s, index, logitech)}", .None, "", p)
+        section_head(mut v, "head", "${tr(s, "Gán cho", "Assign to")} ${slot_label(s, d, index)}", .None, "", p)
         seg_track(mut v, "categories", w, [tr(s, "Chuột", "Mouse"), tr(s, "DPI & Hồ sơ", "DPI & Profile"), "Media", tr(s, "Phím", "Keys")], cat, p) { i => .Pick { key: "bind-category", value: i } }
         if cat == 3 { mouse_keys(s, d, index, slot, current, w, p, mut v); return }
         let options = mouse_options(d, cat)

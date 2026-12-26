@@ -3,6 +3,7 @@ namespace gearapp
 
 fn g502_x_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9)] }
 fn g502_hero_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
+fn g403_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
 fn a9_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("rose-red", 0xdb205f), ("scarlet", 0xd51a31), ("pink", 0xf6c3d9), ("green", 0xc5f0d7), ("orange", 0xff872d)] }
 fn a9_white_first_paints() -> Vec<(str, u32)> { [("white", 0xe8e8e8), ("black", 0x141414), ("rose-red", 0xdb205f)] }
 fn a9_mag_paints() -> Vec<(str, u32)> { [("rose-red", 0xff4f88), ("night-white", 0xd9dde6)] }
@@ -74,6 +75,7 @@ fn mouse_series(name: str) -> Series {
         let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))
         return if hero { Series { id: "g502-hero", paints: g502_hero_paints() } } else { Series { id: "g502-x", paints: g502_x_paints() } }
     }
+    if m.contains("g403") { return Series { id: "g403", paints: g403_paints() } }
     if m.contains("a9") {
         if m.contains("mag") { return Series { id: "a9-mag", paints: a9_mag_paints() } }
         if m.contains("sprigatito") { return Series { id: "a9", paints: a9_sprigatito_paints() } }

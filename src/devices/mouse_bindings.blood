@@ -34,6 +34,11 @@ fn mouse_default_bind(index: u64, logitech: bool) -> MouseBind {
     MouseBind { name: if logitech && index == 5 { "DpiShift" } else { names[index].clone() } }
 }
 
+/// What a button of this very mouse does when new. The sixth is a sniper button only on the G502.
+fn mouse_factory_bind(d: Device, index: u64) -> MouseBind {
+    mouse_default_bind(index, flag(d, "is_logitech") && !d.t.contains("mouse_slots"))
+}
+
 fn mouse_bind_text(b: MouseBind) -> str {
     if b.name != "KeyCombo" { return b.name.clone() }
     "KeyCombo { modifiers: ${b.mods}, keycode: ${b.key} }"

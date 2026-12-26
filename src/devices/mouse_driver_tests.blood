@@ -570,6 +570,24 @@ test "Logitech G502 edits only the active flash sector" {
     std.hot.box_drop<FakeMouse>(state)
 }
 
+test "Logitech G403 has six buttons and a DPI button" {
+    let state = std.hot.box_new<FakeMouse>(logi_mouse(false))
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc083)
+        d.n.insert("hidpp_id", 0xc083)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d)
+        assert d.name == "Logitech G403 Prodigy" && num(d, "max_dpi") == 12000 && num(d, "min_dpi") == 200
+        assert mouse_slot_list(d) == [0u64, 1, 2, 3, 4, 5]
+        assert mouse_factory_bind(d, 5).name == "DpiCycle"
+        assert !mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Profile","binding":"Mute"}"#)
+        assert take_writes(state).is_empty()
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Dpi","binding":"DpiUp"}"#)
+        assert take_writes(state).len() == 2 && txt(d, "binding_5") == "DpiUp"
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
 test "Logitech factory-fresh memory gets its profiles and directory on first edit" {
     let state = std.hot.box_new<FakeMouse>(logi_mouse(true))
     provide { FakePort(state) } {

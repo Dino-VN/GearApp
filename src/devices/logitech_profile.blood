@@ -89,7 +89,7 @@ fn logi_current_profile(link: LogiLink, f: u8, id: u64, count: u64) -> u64 needs
     let r = hidpp(link, f, 4, [], 350)
     if r.is_empty() { return 0 }
     let index = mval(r, 1)
-    // Every G502 but the Proteus Core counts profiles from 1.
+    // Every one but the G502 Proteus Core counts profiles from 1.
     if id != 0xc07d && index > 0 { index -= 1 }
     std.num.min(index, std.num.max(count, 1) - 1)
 }
@@ -186,7 +186,7 @@ fn logi_apply_profile(mut d: Device, raw: [u8], live_stage: u64) {
     }
     for k in 0..11u64 {
         let bind = logi_decode_button(raw[32 + k * 4..36 + k * 4])
-        if bind.name.is_empty() { bind = mouse_default_bind(k, true) }
+        if bind.name.is_empty() { bind = mouse_factory_bind(d, k) }
         d.t.insert("binding_$k", mouse_bind_text(bind))
     }
 }
