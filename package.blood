@@ -1,6 +1,6 @@
 Package {
     name: "gearapp"
-    version: "2.1.5"
+    version: "2.1.6"
     entry: "gearapp.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
