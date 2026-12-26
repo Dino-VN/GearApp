@@ -40,13 +40,17 @@ jobs:
           cat "$ui/ui_types.metal.inc" "$ui/shaders.metal.inc" > "$RUNNER_TEMP/shaders.metal"
           xcrun --sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min="$oldest" -c "$RUNNER_TEMP/shaders.metal" -o "$RUNNER_TEMP/shaders.air"
 
+  # macOS draws the window as in the version whose SDK the app was built with, so each takes the newest
+  # its Macs can run: macOS 26 is the last one for Intel.
   build:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x64]
+        include:
+          - { arch: arm64, os: xcode-27 }
+          - { arch: x64, os: macos-26 }
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood
@@ -73,6 +77,7 @@ jobs:
         include:
           - { arch: arm64, os: macos-15 }
           - { arch: arm64, os: macos-26 }
+          - { arch: arm64, os: xcode-27 }  # macOS 27
           - { arch: x64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     steps:

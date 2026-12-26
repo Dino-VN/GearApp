@@ -894,13 +894,17 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
 
 // ---- The red, yellow and green button
 
-static const CGFloat HEADER = 55, LIGHTS = 16;  // The height of ui/shell/header.blood, and the space before the buttons.
+static const CGFloat HEADER = 55, LIGHTS = 15;  // The height of ui/shell/header.blood, and the space before the buttons.
 
 // macOS keeps the buttons in a bar of its own height, lower than the header of the app.
 static void centre_lights(NSWindow *w) {
     NSButton *close = [w standardWindowButton:NSWindowCloseButton];
     NSView *bar = close.superview.superview;
     if (!bar || !(w.styleMask & NSWindowStyleMaskFullSizeContentView) || (w.styleMask & NSWindowStyleMaskFullScreen) || [g_tray owns:w]) return;
+    // The buttons of macOS 26 and later are wider apart. Read before they are moved for the first time.
+    static CGFloat step;
+    if (step <= 0) step = [w standardWindowButton:NSWindowMiniaturizeButton].frame.origin.x - close.frame.origin.x;
+    if (step <= 0) return;
     NSRect r = bar.frame;
     r.size.height = HEADER;
     r.origin.y = w.frame.size.height - HEADER;
@@ -908,7 +912,7 @@ static void centre_lights(NSWindow *w) {
     NSWindowButton kinds[] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
     for (int i = 0; i < 3; i++) {
         NSButton *b = [w standardWindowButton:kinds[i]];
-        NSPoint to = { LIGHTS + 20 * i, round((HEADER - 1 - b.frame.size.height) / 2) };
+        NSPoint to = { LIGHTS + step * i, round((HEADER - 1 - b.frame.size.height) / 2) };
         if (!NSEqualPoints(to, b.frame.origin)) [b setFrameOrigin:to];
     }
 }

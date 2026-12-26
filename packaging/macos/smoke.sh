@@ -32,6 +32,10 @@ try() { # name, seconds, demo or empty, clicks
     sleep 2
     screencapture -x "$OUT/$1-$n.png"
   done
+  # Behind another window the three buttons lose their colour, but have to stay.
+  open -a Finder
+  sleep 2
+  screencapture -x "$OUT/$1-behind.png"
   # The panel opening and closing, and hiding a device in it, as a film.
   if [ -n "$3" ]; then
     screencapture -x -v -V 11 "$OUT/$1.mov" &

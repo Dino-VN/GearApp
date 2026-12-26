@@ -31,7 +31,9 @@ fn read_options() -> Options needs { std.sys.Env } {
 fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
     // The capacities grow on their own; larger ones only reserve memory.
     let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.app.Size.new(1000.0, 701.0)) }
-    sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, capacity: 1024 })
+    // On macOS the frame has to match: the buttons of a dark one can't be seen on a light header once the window is behind another.
+    let theme = if is_dark(s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, theme, capacity: 1024 })
     sh.on_close(.Hide)
     if s.intro.on() {
         let stage = ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(START_W + 2.0 * START_ROOM, START_H + 2.0 * START_ROOM) }

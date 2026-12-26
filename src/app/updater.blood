@@ -4,7 +4,7 @@ namespace gearapp.updater
 
 pub const GITHUB_REPO: str = "Dino-VN/GearApp"
 /// Keep equal to `version` in package.blood (Blood has no `env!("CARGO_PKG_VERSION")`).
-pub const CURRENT_VERSION: str = "2.1.4"
+pub const CURRENT_VERSION: str = "2.1.5"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// With this argument GearApp ends at once and well: an update has to start here before it replaces the running program.
 pub const PROBE: str = "--probe"
