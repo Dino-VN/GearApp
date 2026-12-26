@@ -360,6 +360,14 @@ test "a scan without an answer does not lose a mouse that is plugged in" {
     found = []
     scan_keep(mut found, [], old)
     assert found.is_empty()
+    // A Logitech receiver that says nothing keeps its mice, one that lost a mouse does not.
+    let logi = scanned("logi:046D:C547:if2:1", true, true)
+    logi.t.insert("usb_kind", "HID++")
+    scan_keep(mut found, ["logi:046D:C547:if2"], [logi.clone()])
+    assert found.len() == 1
+    found = []
+    scan_keep(mut found, ["a"], [logi])
+    assert found.is_empty()
     // Asleep: its settings stay.
     found = [scanned("a", false, false)]
     scan_keep(mut found, [], old)

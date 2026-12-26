@@ -348,7 +348,7 @@ fn logi_send_direct(link: LogiLink, d: Device, op: str, a: MouseArgs) -> bool ne
 
 fn logi_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
     let link = logi_link(h, d)
-    if !logi_ping(link, 180) {
+    if !logi_ping(link, 180) && !(d.online && logi_ping(link, 350)) {
         if link.slot != 255 { mouse_set_sleeping(mut d) }
         return true
     }

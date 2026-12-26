@@ -111,7 +111,8 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
             let serial = usb_text(info.serial)
             let unit = if serial.is_empty() { "if${info.interface_number}" } else { serial.clone() }
             let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Shark" => "shark", "SharkEar" => "shark-ear", "SharkR" => "shark-r", _ => "keyboard" }
-            let key = if role.kind == "keyboard" { path.clone() } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
+            // A path is new after every plugging in on macOS, and the order and hidden batteries are saved by this key.
+            let key = if role.kind == "keyboard" { if std.os.macos() { "keyboard:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$serial:if${info.interface_number}" } else { path.clone() } } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
             found.push(UsbTarget { info, role: move role, path: move path, key: move key })
         }
     }
@@ -129,7 +130,23 @@ fn usb_topology() -> str needs { Usb, std.Unsafe } {
     std.text.join(paths, "\n")
 }
 
+/// Whether a supported interface is plugged in of which no device is listed.
+fn usb_unheard(devices: Vec<Device>) -> bool needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return false }
+    defer Usb.free(head)
+    for t in usb_targets(head) {
+        let listed = t.role.kind == "SharkEar"
+        for d in devices { if num(d, "vendor_id") == t.info.vid.to_u64() && num(d, "usb_pid") == t.info.pid.to_u64() { listed = true } }
+        if !listed { return true }
+    }
+    false
+}
+
 fn usb_open(info: UsbInfo) -> u64 needs { Usb, std.Unsafe } {
+    // hidapi opens for itself alone on macOS and says so again when it starts, so this is set before every
+    // opening: mice stay open for `Ear`, and would lock out every later question to them.
+    if std.os.macos() { Usb.exclusive(0) }
     let h = Usb.open(info.path)
     if h == 0 { return 0 }
     let ptr = Usb.info(h)
@@ -238,6 +255,7 @@ fn kb_add(mut out: Vec<Device>, move d: Device, charging: Vec<u64>, old: Vec<Dev
         let kept = known.clone()
         kept.online = settled.online
         kept.status = settled.status.clone()
+        kept.t.insert("usb_path", txt(settled, "usb_path"))
         for key in ["battery", "charging", "dual_link_merged"] { if settled.n.contains(key) { kept.n.insert(key.clone(), num(settled, key)) } else if !asleep { let _ = kept.n.remove(key) } }
         settled = move kept
         break
@@ -270,14 +288,20 @@ fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
             break
         }
     }
+    let kept: Vec<Device> = []
     for past in old {
-        if !silent.contains(past.id) { continue }
+        // The mice of one Logitech receiver share its key.
+        let key = ""
+        for s in silent { if past.id == s || (txt(past, "usb_kind") == "HID++" && past.id.starts_with("$s:")) { key = s.clone() } }
+        if key.is_empty() { continue }
         let there = false
         for d in found {
-            if d.id == past.id || (past.kind == "keyboard" && d.kind == "keyboard" && !flag(d, "is_dongle") && kb_same_brand(d, past)) { there = true }
+            if d.id == past.id || (past.kind == "keyboard" && d.kind == "keyboard" && kb_same_brand(d, past)) { there = true }
         }
-        if !there && (past.kind == "mouse" || flag(past, "is_dongle")) { found.push(past.clone()) }
+        // The cable of an Akko keyboard falls silent when its switch goes to another link.
+        if !there && (past.kind == "mouse" || flag(past, "is_dongle") || num(past, "usage_page") != 0xffff) { kept.push(past.clone()) }
     }
+    for d in move kept { found.push(move d) }
 }
 
 /// `old` devices keep the settings already read; `[]` reads everything again.

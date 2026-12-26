@@ -200,6 +200,8 @@ fn s75_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
 
 fn s75_awake(h: u64, mut d: Device) needs { KbPort } {
     let r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250)
+    // One lost answer does not mean that it sleeps.
+    if r.is_empty() { KbPort.wait(60); r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250) }
     d.online = !r.is_empty() && r[3] > 0
     d.status = if d.online { "Connected" } else { "Sleeping" }
     if d.online { d.n.insert("battery", std.num.min(r[3].to_u64(), 100)) }

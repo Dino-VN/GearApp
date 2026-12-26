@@ -102,8 +102,13 @@ fn bit_online(h: u64) -> bool needs { MousePort } {
     let paired = bit_query(h, 0, 129, 3, 1, [])
     if paired.is_empty() { return true }
     if paired[0] == 0 { return false }
-    let awake = bit_query(h, 1, 35, 3, 1, [])
-    !awake.is_empty() && awake[0] == 0
+    // One lost or wrong answer does not mean that it sleeps.
+    for turn in 0..3u64 {
+        if turn > 0 { MousePort.wait(80) }
+        let awake = bit_query(h, 1, 35, 3, 1, [])
+        if !awake.is_empty() && awake[0] == 0 { return true }
+    }
+    false
 }
 
 fn bit_identify(mut d: Device, id: u64) {

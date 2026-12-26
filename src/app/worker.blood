@@ -8,6 +8,8 @@ const STATUS_POLL: u64 = 6000 * MS
 const OFFLINE_POLL: u64 = 2000 * MS
 const OFFLINE_POLL_MAX: u64 = 15000 * MS
 const SETTLE_MS: i64 = 120
+const RETRY_WAIT: u64 = 2500 * MS
+const RETRY_MOST: u64 = 3
 const LISTEN_POLL: u64 = 200 * MS
 
 enum HidEvent {
@@ -146,7 +148,6 @@ fn tune(move ears: Vec<Ear>, devices: Vec<Device>) -> Vec<Ear> needs { Usb, std.
 fn wants_load(d: Device) -> bool { flag(d, "unread") && d.online }
 
 fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEvent>) needs { Usb, std.Unsafe, std.sys.Clock } {
-    if std.os.target() is .MacOs { Usb.exclusive(0) }
     let templates = demo_devices()
     let _ = events.send(.Scanning)
     let seen = usb_topology()
@@ -158,6 +159,9 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     let next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
     let next_status = std.sys.Clock.now() + STATUS_POLL
     let offline_wait = OFFLINE_POLL
+    // Something plugged in that said nothing yet gets a few more chances.
+    let retries = 0u64
+    let next_retry = std.sys.Clock.now() + RETRY_WAIT
     loop {
         let raw: Vec<Request> = []
         let closed = false
@@ -250,7 +254,13 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                 std.time.sleep(std.time.millis(SETTLE_MS))
                 // A list that is whole again a moment later was only read at a bad time.
                 rescan = usb_topology() != seen
+                if rescan { retries = 0 }
             }
+        }
+        if !rescan && live.h == 0 && retries < RETRY_MOST && std.sys.Clock.now() >= next_retry {
+            retries += 1
+            next_retry = std.sys.Clock.now() + RETRY_WAIT * (retries + 1)
+            rescan = usb_unheard(snapshot.devices)
         }
         if !rescan && std.sys.Clock.now() >= next_status {
             let all_online = true
