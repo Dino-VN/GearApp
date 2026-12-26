@@ -65,6 +65,9 @@ fn hidden_light(d: Device) -> (bool, bool, bool) {
     (false, false, false)
 }
 
+/// Effects that leave the board dark until a key is pressed: single key, explode, launch and ripple.
+fn waits_for_keys(proto: str, mode: u64) -> bool { (proto == "AulaS75Pro" || proto == "Ek308") && mode is 2 | 13 | 14 | 15 }
+
 // Whether painting single keys has its own section, so it needs no tile.
 fn paints_keys(d: Device) -> bool { flag(d, "supports_per_key_rgb") && d.n.contains("per_key_rgb_mode") }
 
@@ -204,6 +207,8 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             toggle(mut v, "sw", lit, p, kb_send(.Light))
         }
         effect_tiles(s, d, w, p, mut v)
+        // The moving picture of such an effect looks as if it played by itself.
+        if lit && !own && waits_for_keys(proto, mode) { kb_hint(mut v, "waits", tr(s, "Hiệu ứng này chỉ sáng khi bạn gõ phím.", "This effect only lights up when you press keys."), 12.0, w, p) }
     }
     let (no_level, no_speed, no_color) = hidden_light(d)
     if lit && color && !no_color { kb_group(mut v, "color", p) { mut v => color_choice(s, d, own, w, p, mut v) } }

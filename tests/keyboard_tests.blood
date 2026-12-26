@@ -6,6 +6,7 @@ test "keyboard effect ids follow the firmware revision" {
     assert kb_modes("AulaF75", true, false)[3].0 == 21
     assert kb_modes("AulaF68", true, false)[3].0 == 19
     assert kb_modes("AulaS75Pro", true, false)[3].0 == 128
+    assert waits_for_keys("AulaS75Pro", 13) && !waits_for_keys("AulaS75Pro", 12) && !waits_for_keys("AulaF75", 13)
     assert kb_modes("MchoseRid6", true, true).len() == 17
     assert kb_modes("MchoseRid9", true, false)[3].0 == 19
     assert kb_modes("Zuoya", true, false)[1].0 == 6
