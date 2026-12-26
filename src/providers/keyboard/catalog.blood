@@ -19,13 +19,23 @@ fn ry_model(id:u64)->RyModel {
         4341 => RyModel {name:"Akko MOD 007 PC HE",proto:"Ry5088",hz:8000,travel:330}
         2304 | 2464 | 2505 | 4180 | 4294 | 4372 => RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340}
         2305 => RyModel {name:"MonsGeek FUN60 PRO Tri-Mode",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
-        2463 | 2600 | 2785 | 3722 => RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340}
+        2785 | 3722 => RyModel {name:"MonsGeek FUN60 PRO Tri-Mode",proto:"Ry5088",hz:8000,travel:340}
+        2463 | 2600 => RyModel {name:"MonsGeek FUN60 PRO",proto:"Ry5088",hz:8000,travel:340}
         2298 | 2299 => RyModel {name:"MonsGeek FUN60",proto:"Ry5088",hz:1000,travel:340}
         2306 | 3299 | 3906 => RyModel {name:"MonsGeek FUN60 MAX",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
         2307 | 2352 | 2381 | 2387 | 2506 | 2543 => RyModel {name:"MonsGeek FUN60 Ultra",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
         3853 => RyModel {name:"MonsGeek FUN60 Ultra TMR",proto:"Ry5088",hz:8000,travel:340,dongle:8000}
         _ => RyModel {}
     }
+}
+
+/// Whether this keyboard has only its cable: no battery, no receiver, no Bluetooth. Both versions of a
+/// model share its name and answer the battery question alike, but the maker gives them other USB IDs and
+/// writes "1m" (one mode) or "3m" into the names in its own list. In doubt it is wireless.
+fn ry_wired_only(vid:u64,pid:u64,id:u64)->bool {
+    // Three modes, though on the ID of the wired ones.
+    if id is 3397 | 3814 | 9999 { return false }
+    (vid==0x3151 && (pid is 0x5029 | 0x502c | 0x502d)) || (vid==0x39ab && pid==0x9016)
 }
 
 // A keyboard that cannot tell its model yet, because it sleeps or is newer than this list.

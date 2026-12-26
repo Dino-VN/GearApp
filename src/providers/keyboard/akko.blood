@@ -181,6 +181,10 @@ fn ry_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
         if rate <= hz && ry_rate(yc, rate) != 255 && (!yc || hz == 8000 || rate == 1000) { d.rates.push(rate) }
     }
     if l.dongle && status.online { d.n.insert("battery", status.battery) }
+    if !l.dongle && ry_wired_only(vid, pid, id) {
+        d.n.insert("wired_only", 1)
+        d.n.insert("supports_sleep_time", 0)
+    }
     ry_defaults(mut d)
     true
 }
@@ -236,6 +240,7 @@ fn ry_presence(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
     } else if ry_who(mut l).is_empty() {
         return false
     }
+    if flag(d, "wired_only") { return true } // It would answer 100%.
     if d.online && txt(d, "proto") == "Ry5088" {
         let r = ry_read(mut l, [0x82])
         if !r.is_empty() && r[1] <= 100 {
@@ -274,7 +279,7 @@ fn ry_firmware(mut l: RyLink, mut d: Device) needs { KbPort } {
     d.n.insert("travel_step_um10", if scale >= 100 { 1 } else { 10 })
     d.n.insert("supports_top_deadzone", if used >= 0x400 || scale >= 100 { 1 } else { 0 })
     if cable != 0 { d.t.insert("firmware", ry_version(cable)) }
-    if radio != 0 { d.t.insert("dongle_firmware", ry_version(radio)) }
+    if radio != 0 && !flag(d, "wired_only") { d.t.insert("dongle_firmware", ry_version(radio)) }
 }
 
 fn ry_read_options(mut l: RyLink, mut d: Device) needs { KbPort } {

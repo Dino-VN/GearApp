@@ -235,7 +235,7 @@ fn kb_add(mut out: Vec<Device>, move d: Device, charging: Vec<u64>, old: Vec<Dev
     let id = num(d, "firmware_device_id")
     if flag(d, "is_dongle") {
         for i in 0..out.len() {
-            if out[i].kind != "keyboard" || flag(out[i], "is_dongle") || !kb_same_brand(out[i], d) { continue }
+            if out[i].kind != "keyboard" || flag(out[i], "is_dongle") || flag(out[i], "wired_only") || !kb_same_brand(out[i], d) { continue }
             if (d.online || id != 0) && num(out[i], "firmware_device_id") != id { continue }
             out[i].n.insert("dual_link_merged", 1)
             return

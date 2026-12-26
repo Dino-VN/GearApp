@@ -17,6 +17,8 @@ struct FakeRy {
     layers: Vec<Vec<u8>> = [[], [], [], []]
     fn_layer: Vec<u8> = Vec.filled<u8>(512, 0)
     preset: u8 = 3
+    /// What the keyboard says it is.
+    model: u64 = 1637
     /// Everything that changes the keyboard, without receiver commands.
     writes: Vec<Vec<u8>> = []
     /// Commands sent while the receiver was not ready or not switched to the keyboard.
@@ -47,7 +49,8 @@ priv fn fake_answer(mut k: FakeRy, q: Vec<u8>) -> Vec<u8> {
     let r = Vec.filled<u8>(64, 0)
     r[0] = q[0]
     match q[0] {
-        0x8f => { r[1] = 0x65; r[2] = 6 }
+        0x8f => { r[1] = (k.model % 256).to_u8(); r[2] = (k.model / 256).to_u8() }
+        0x82 => { r[1] = 100 }
         0x80 => { r[2] = 2 }
         0x85 => { r[1] = 4 }
         0x87 => { let light: Vec<u8> = [0x87, 3, 0, 1, 7, 180, 180, 180]; for i in 0..8u64 { r[i] = light[i] } }
@@ -217,6 +220,25 @@ test "keyboard pairs, double actions and clearing touch only the keys they chang
     std.hot.box_drop<FakeRy>(state)
 }
 
+test "a FUN60 with only a cable shows no battery and no wireless sleep, its three-mode twin shows both" {
+    for (pid, model, wired) in [(0x502du64, 2304u64, true), (0x5029, 2600, true), (0x5030, 2785, false), (0x502f, 2305, false), (0x5029, 3397, false)] {
+        let k = fake_ry()
+        k.dongle = false
+        k.model = model
+        let state = std.hot.box_new<FakeRy>(move k)
+        provide { FakeKb(state) } {
+            let d = ry_unit(false)
+            d.n.insert("product_id", pid)
+            assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d) && ry_run(mut d, "PollStatus", "{}")
+            assert d.connection == "USB-C Wired" && d.online
+            assert flag(d, "wired_only") == wired && flag(d, "supports_sleep_time") != wired
+            assert d.n.contains("battery") != wired && d.n.contains("charging") != wired
+        }
+        std.hot.box_drop<FakeRy>(state)
+    }
+    assert ry_wired_only(0x39ab, 0x9016, 4294) && !ry_wired_only(0x38ee, 1, 3853)
+}
+
 test "a sleeping keyboard stays listed, refuses writes and is read when it wakes" {
     let k = fake_ry()
     k.awake = false
@@ -265,6 +287,15 @@ test "one keyboard on cable and receiver is listed once" {
     let out: Vec<Device> = [wired.clone()]
     kb_add(mut out, air.clone(), [], [])
     assert out.len() == 1 && flag(out[0], "dual_link_merged")
+    // A keyboard without a radio cannot be the one behind the receiver.
+    let plain = wired.clone()
+    plain.n.insert("wired_only", 1)
+    let other = air.clone()
+    other.online = false
+    other.n.insert("firmware_device_id", 0)
+    out = [plain]
+    kb_add(mut out, other, [], [])
+    assert out.len() == 2
     // The cable only charges: the receiver stays.
     out = []
     kb_add(mut out, air.clone(), [0x3151], [])
