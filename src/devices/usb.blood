@@ -30,6 +30,21 @@ shareable extern service Usb {
     fn get_feature(h: u64, mut b: [u8]) -> i32 = "hid_get_feature_report"
     // macOS only: 0 lets one device be open twice.
     fn exclusive(on: i32) = "hid_darwin_set_open_exclusive"
+    /// What went wrong last, as a wchar_t string; `h` is 0 for an opening that failed.
+    fn error(h: u64) -> u64 = "hid_error"
+    // macOS only, about Input Monitoring (kind 1): 0 granted, 1 refused, 2 never asked.
+    fn may_listen(kind: u32) -> u32 = "IOHIDCheckAccess"
+    // macOS only: shows the question of the system, unless it was answered before.
+    fn ask_to_listen(kind: u32) -> bool = "IOHIDRequestAccess"
+}
+
+/// `Snapshot.notice` when macOS keeps the app from devices that have keys: receivers and most mice do.
+const NEEDS_ACCESS: str = "needs-access"
+
+/// Whether the system lets the app open devices with keys. Only macOS asks for that.
+fn usb_allowed() -> bool needs { Usb } {
+    if std.os.target() is .MacOs { return Usb.may_listen(1) == 0 }
+    true
 }
 
 fn usb_path(path: u64) -> str needs { std.Unsafe } {
@@ -360,9 +375,56 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
         if opened.contains(usb_id) { continue }
         result.notice = "HID · ${hex_text(usb_id / 65536, 4)}:${hex_text(usb_id % 65536, 4)} · Không thể mở thiết bị"
     }
+    if !result.notice.is_empty() && !usb_allowed() {
+        result.notice = NEEDS_ACCESS
+        if std.os.target() is .MacOs { let _ = Usb.ask_to_listen(1) }
+    }
     scan_keep(mut devices, silent, old)
     result.devices = mouse_merge_links(shark_drop_silent(move devices), old)
     move result
+}
+
+/// For `--check`: what is plugged in, whether it opens, and what a keyboard receiver answers. Has no serial
+/// numbers, and no reports but those of the settings protocol, as the same interface also carries the keys.
+fn usb_check() -> str needs { Usb, std.Unsafe, std.sys.Clock } {
+    let out = "GearApp ${gearapp.updater.CURRENT_VERSION}\n"
+    if std.os.target() is .MacOs {
+        let access = match Usb.may_listen(1) { 0 => "granted", 1 => "refused", _ => "never asked" }
+        out.push("Input Monitoring: $access\n")
+    }
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { out.push("No HID device at all: ${usb_text(Usb.error(0))}\n"); return move out }
+    for target in usb_targets(head) {
+        let vid = target.info.vid.to_u64()
+        let pid = target.info.pid.to_u64()
+        let page = target.info.page.to_u64()
+        out.push("${hex_text(vid, 4)}:${hex_text(pid, 4)} ${hex_text(page, 4)}/${target.info.usage} interface ${target.info.interface_number} ${target.role.kind} '${usb_text(target.info.product)}': ")
+        let h = usb_open(target.info)
+        if h == 0 { out.push("does not open: ${usb_text(Usb.error(0))}\n"); continue }
+        out.push("opens")
+        if target.role.kind == "keyboard" && sino_dongle(vid, pid, page) {
+            for _ in 0..2u64 {
+                let l = sino_open(h, usb_device(target))
+                let (id, reach) = provide { KbPort.Hid } {
+                    let id = sino_id(mut l)
+                    (id, if l.dead { 9 } else { sino_reach(mut l) })
+                }
+                out.push(", id ${hex_text(id, 12)} link $reach")
+                if l.dead { out.push(" failed: ${usb_text(Usb.error(h))}") }
+            }
+        }
+        out.push("\n")
+        Usb.close(h)
+    }
+    Usb.free(head)
+    let found = scan_devices(demo_devices(), [])
+    for d in found.devices {
+        let state = if d.online { "awake" } else { "asleep" }
+        out.push("Found: ${d.name}, ${d.connection}, $state\n")
+    }
+    if found.devices.is_empty() { out.push("Found: nothing\n") }
+    if !found.notice.is_empty() { out.push("Notice: ${found.notice}\n") }
+    move out
 }
 
 /// Opens the second interface of an Attack Shark mouse. 0 when there is none.

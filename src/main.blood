@@ -110,6 +110,14 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, std.Unsafe } {
         if std.os.args().contains(gearapp.updater.PROBE) { return 0 }
+        if std.os.args().contains("--check") {
+            // Started by the system and not by a terminal it has no output, so the answer is a file as well.
+            let report = usb_check()
+            std.sys.Stdio.write_out(report) ?? ()
+            let place = if std.os.target() is .MacOs { "/tmp" } else { std.sys.temp_dir() }
+            std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()
+            return 0
+        }
         gearapp.updater.cleanup_old_binary()
         let o = read_options()
         let .Primary { guard } = gearapp.single_instance.acquire(!o.background, o.relaunch) else { return 0 }

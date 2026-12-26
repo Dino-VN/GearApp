@@ -257,13 +257,14 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
 
         if std.sys.Clock.now() >= next_topology {
             next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
+            // Allowed in the meantime.
+            if snapshot.notice == NEEDS_ACCESS && usb_allowed() { rescan = true }
             let current = usb_topology()
             if current != seen {
                 // The other interfaces of the same device need a moment to appear.
                 std.time.sleep(std.time.millis(SETTLE_MS))
                 // A list that is whole again a moment later was only read at a bad time.
-                rescan = usb_topology() != seen
-                if rescan { retries = 0 }
+                if usb_topology() != seen { rescan = true; retries = 0 }
             }
         }
         if !rescan && live.h == 0 && retries < RETRY_MOST && std.sys.Clock.now() >= next_retry {

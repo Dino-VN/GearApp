@@ -59,6 +59,12 @@ try() { # name, seconds, demo or empty, clicks
   tail -20 "$log"
 }
 
+# What a tester is asked to run: it has to end by itself and leave its answer.
+rm -f /tmp/gearapp-check.txt
+open -n -W "$WORK/GearApp.app" --args --check & sleep 15
+cat /tmp/gearapp-check.txt || { echo "check: no answer"; FAILED=1; }
+cp /tmp/gearapp-check.txt "$OUT/" 2>/dev/null
+
 # The gear, the item in the menu bar twice, the red button, which leaves only that item, and "Open GearApp" in its panel.
 try demo 12 yes "966 27" item item "23 27" item "69 467"
 # The panel opening and closing ten times slower: the machines of the CI draw too few pictures a second to see it otherwise.

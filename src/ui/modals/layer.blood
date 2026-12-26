@@ -166,7 +166,10 @@ fn banner(s: State, h: f32, p: Palette, mut v: ui.View<Msg>) {
         v.row("in", ui.Box { h: px(BANNER_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if failure_shown(s) {
                 icon(mut v, "i", .Alert, 15.0, p.deep)
-                say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep)
+                if s.message == NEEDS_ACCESS {
+                    say_fill(mut v, "t", tr(s, "macOS đang chặn thiết bị. Bật GearApp trong Giám sát đầu vào, rồi mở lại ứng dụng.", "macOS blocks your devices. Turn on GearApp in Input Monitoring, then reopen the app."), 12.5, F_MED, p.deep)
+                    btn(mut v, "grant", tr(s, "Mở cài đặt", "Open settings"), p, .Hug, 26.0, .Run { effect: .GrantAccess })
+                } else { say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep) }
                 btn_icon(mut v, "close", .Close, "OK", 26.0, 15.0, p.sub, p.pale, p, .Dismiss)
             } else if s.update is .Available { release } {
                 say_fill(mut v, "t", tf(s, "settings.update_banner_available", [("version", release.version.clone())]), 12.5, F_MED, p.deep)
