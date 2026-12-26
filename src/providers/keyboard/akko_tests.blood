@@ -19,6 +19,12 @@ struct FakeRy {
     preset: u8 = 3
     /// What the keyboard says it is.
     model: u64 = 1637
+    /// The receiver was just plugged in and heard nothing yet.
+    blank: bool = false
+    /// Status answers that get lost.
+    lost: u64 = 0
+    /// Commands that went over the air.
+    air: u64 = 0
     /// Everything that changes the keyboard, without receiver commands.
     writes: Vec<Vec<u8>> = []
     /// Commands sent while the receiver was not ready or not switched to the keyboard.
@@ -87,6 +93,8 @@ priv layer FakeKb(state: u64): KbPort {
                 s[0] = if k.pending.is_empty() { 0 } else { 1 }
                 s[5] = 1
             }
+            if k.blank { s = Vec.filled<u8>(64, 0) }
+            if k.lost > 0 { k.lost -= 1; s = Vec.filled<u8>(64, 0xf7) }
             k.reply = move s
         } else if k.dongle && q[0] == 0xf6 {
             k.selected = q[1] == 10
@@ -94,6 +102,7 @@ priv layer FakeKb(state: u64): KbPort {
             k.reply = std.mem.take(mut k.pending)
         } else {
             if k.dongle && (!k.selected || k.busy > 0) { k.rude += 1 }
+            k.air += 1
             let answer = fake_answer(mut k, q)
             if k.dongle { k.pending = move answer; k.busy = 2 } else { k.reply = move answer }
         }
@@ -259,6 +268,31 @@ test "a sleeping keyboard stays listed, refuses writes and is read when it wakes
         assert ry_run(mut d, "PollStatus", "{}") && !d.online
         assert !ry_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,5,0]}"#)
         assert ry_writes(state).is_empty()
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "a receiver is believed about sleep, and an idle keyboard is not kept awake by questions" {
+    let k = fake_ry()
+    k.model = 2305
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(true)
+        d.n.insert("product_id", 0x502b)
+        assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d) && d.online
+        let a = std.hot.box_take<FakeRy>(state)
+        a.air = 0
+        a.lost = 1
+        std.hot.box_put<FakeRy>(state, move a)
+        // One lost answer changes nothing, and nothing goes over the air.
+        for _ in 0..5u64 { assert ry_run(mut d, "PollStatus", "{}") && d.online && num(d, "battery") == 100 }
+        let b = std.hot.box_take<FakeRy>(state)
+        assert b.air == 0
+        b.blank = true
+        std.hot.box_put<FakeRy>(state, move b)
+        // A receiver that heard nothing yet has no keyboard that is awake, and no level of 0%.
+        assert ry_run(mut d, "PollStatus", "{}") && !d.online && num(d, "battery") == 100
+        assert cheap_to_wake(d)
     }
     std.hot.box_drop<FakeRy>(state)
 }

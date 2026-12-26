@@ -46,12 +46,20 @@ fn ry_get(h: u64) -> Vec<u8> needs { KbPort } {
     if count > 64 { r.slice(1, 65) } else { r.slice(0, 64) }
 }
 
+/// What the receiver itself knows; nothing goes over the air. Asked again once, as one lost answer means nothing.
 fn ry_status(h: u64) -> RyStatus needs { KbPort } {
-    if !ry_set(h, ry_packet([0xf7], 0)) { return RyStatus {} }
-    KbPort.wait(10)
-    let r = ry_get(h)
-    if r.is_empty() { return RyStatus {} }
-    RyStatus { valid: true, can_read: r[0] == 1, battery: std.num.min(r[1].to_u64(), 100), online: r[3] == 0, can_send: r[5] == 1 }
+    for turn in 0..2u64 {
+        if turn > 0 { KbPort.wait(30) }
+        if !ry_set(h, ry_packet([0xf7], 0)) { continue }
+        KbPort.wait(10)
+        let r = ry_get(h)
+        // More than 1 is the question itself, or the answer to another one.
+        if r.is_empty() || r[0] > 1 { continue }
+        // All zeros: just plugged in, no word from the keyboard yet. 2: only a mouse is paired.
+        let heard = r[1] != 0 || r[4] != 0 || r[5] != 0 || r[6] != 0
+        return RyStatus { valid: true, can_read: r[0] == 1, battery: std.num.min(r[1].to_u64(), 100), online: r[3] == 0 && heard && r[6] != 2, can_send: r[5] == 1 }
+    }
+    RyStatus {}
 }
 
 fn ry_ready(mut l: RyLink) -> bool needs { KbPort } {
@@ -180,7 +188,7 @@ fn ry_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
     for rate in [125u64, 250, 500, 1000, 2000, 4000, 8000] {
         if rate <= hz && ry_rate(yc, rate) != 255 && (!yc || hz == 8000 || rate == 1000) { d.rates.push(rate) }
     }
-    if l.dongle && status.online { d.n.insert("battery", status.battery) }
+    if l.dongle && status.online && status.battery > 0 { d.n.insert("battery", status.battery) }
     if !l.dongle && ry_wired_only(vid, pid, id) {
         d.n.insert("wired_only", 1)
         d.n.insert("supports_sleep_time", 0)
@@ -231,17 +239,25 @@ fn ry_load(h: u64, mut d: Device) -> bool needs { KbPort } {
 
 /// Battery and whether the keyboard is awake. `false` when this interface stopped answering.
 fn ry_presence(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
+    let ask = true
     if l.dongle {
         let s = ry_status(l.h)
         if !s.valid { return false }
         d.online = s.online
         d.status = if s.online { "Connected" } else { "Sleeping" }
-        if s.online { d.n.insert("battery", s.battery) }
+        if s.online && s.battery > 0 {
+            // The receiver tells the level by itself. Only charging needs a word over the air, and asking for it at
+            // every poll could keep a keyboard awake that is left alone.
+            ask = flag(d, "unread") || flag(d, "charging") || num(d, "dongle_level") != s.battery
+            d.n.insert("dongle_level", s.battery)
+            if ask || !d.n.contains("battery") { d.n.insert("battery", s.battery) }
+        }
     } else if ry_who(mut l).is_empty() {
         return false
     }
     if flag(d, "wired_only") { return true } // It would answer 100%.
     if d.online && txt(d, "proto") == "Ry5088" {
+        if !ask { return true }
         let r = ry_read(mut l, [0x82])
         if !r.is_empty() && r[1] <= 100 {
             if r[1] > 0 || !d.n.contains("battery") { d.n.insert("battery", r[1].to_u64()) }

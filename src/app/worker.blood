@@ -7,6 +7,8 @@ const TOPOLOGY_POLL: u64 = 800 * MS
 const STATUS_POLL: u64 = 6000 * MS
 const OFFLINE_POLL: u64 = 2000 * MS
 const OFFLINE_POLL_MAX: u64 = 15000 * MS
+// For keyboards whose receiver can be asked for free.
+const WAKE_POLL: u64 = 1500 * MS
 const SETTLE_MS: i64 = 120
 const RETRY_WAIT: u64 = 2500 * MS
 const RETRY_MOST: u64 = 3
@@ -147,6 +149,9 @@ fn tune(move ears: Vec<Ear>, devices: Vec<Device>) -> Vec<Ear> needs { Usb, std.
 /// Found and awake, but its settings are still to be read.
 fn wants_load(d: Device) -> bool { flag(d, "unread") && d.online }
 
+/// Its receiver knows whether the keyboard sleeps, so asking often costs nothing. The others are asked over the air.
+fn cheap_to_wake(d: Device) -> bool { flag(d, "is_dongle") && txt(d, "proto") is "Yc3121" | "Ry5088" }
+
 fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEvent>) needs { Usb, std.Unsafe, std.sys.Clock } {
     let templates = demo_devices()
     let _ = events.send(.Scanning)
@@ -159,6 +164,8 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     let next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
     let next_status = std.sys.Clock.now() + STATUS_POLL
     let offline_wait = OFFLINE_POLL
+    let next_offline = std.sys.Clock.now() + OFFLINE_POLL
+    let next_wake = std.sys.Clock.now() + WAKE_POLL
     // Something plugged in that said nothing yet gets a few more chances.
     let retries = 0u64
     let next_retry = std.sys.Clock.now() + RETRY_WAIT
@@ -184,7 +191,9 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             for i in 0..snapshot.devices.len() {
                 if wants_load(snapshot.devices[i]) && !device_send(mut snapshot.devices[i], "RefreshDevice", "{}") {
                     // It stays listed, and is read when the next poll finds it awake.
+                    if snapshot.devices[i].kind == "mouse" { mouse_set_sleeping(mut snapshot.devices[i]) }
                     snapshot.devices[i].online = false
+                    snapshot.devices[i].status = "Sleeping"
                 }
             }
             changed = true
@@ -262,20 +271,36 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             next_retry = std.sys.Clock.now() + RETRY_WAIT * (retries + 1)
             rescan = usb_unheard(snapshot.devices)
         }
-        if !rescan && std.sys.Clock.now() >= next_status {
-            let all_online = true
+        // Those awake, those asleep and the sleeping ones that are cheap to ask each have their own pace: one
+        // that sleeps must not have the others asked more often, nor be noticed late because another sleeps too.
+        let clock = std.sys.Clock.now()
+        let awake_due = clock >= next_status
+        let asleep_due = clock >= next_offline
+        let wake_due = clock >= next_wake
+        if !rescan && (awake_due || asleep_due || wake_due) {
+            let asleep = false
+            let fresh = false
             for i in 0..snapshot.devices.len() {
                 if snapshot.devices[i].kind != "mouse" && !kb_reads(snapshot.devices[i]) { continue }
                 // Nothing may come between the live positions.
                 if snapshot.devices[i].id == live.id { continue }
-                let before = snapshot.devices[i].clone()
-                if !device_send(mut snapshot.devices[i], "PollStatus", "{}") { rescan = true }
-                if !snapshot.devices[i].online { all_online = false }
-                if before != snapshot.devices[i] { changed = true }
+                let was = snapshot.devices[i].online
+                let cheap = cheap_to_wake(snapshot.devices[i])
+                if if was { awake_due } else if cheap { wake_due } else { asleep_due } {
+                    let before = snapshot.devices[i].clone()
+                    if !device_send(mut snapshot.devices[i], "PollStatus", "{}") { rescan = true }
+                    if before != snapshot.devices[i] { changed = true }
+                }
+                if !snapshot.devices[i].online && !cheap { asleep = true; if was { fresh = true } }
             }
-            ears = tune(move ears, snapshot.devices)
-            next_status = std.sys.Clock.now() + if all_online { STATUS_POLL } else { offline_wait }
-            offline_wait = if all_online { OFFLINE_POLL } else { std.num.min(offline_wait * 2, OFFLINE_POLL_MAX) }
+            if awake_due || asleep_due { ears = tune(move ears, snapshot.devices) }
+            let after = std.sys.Clock.now()
+            if awake_due { next_status = after + STATUS_POLL }
+            if wake_due { next_wake = after + WAKE_POLL }
+            if fresh || !asleep { offline_wait = OFFLINE_POLL; next_offline = after + OFFLINE_POLL } else if asleep_due {
+                next_offline = after + offline_wait
+                offline_wait = std.num.min(offline_wait * 2, OFFLINE_POLL_MAX)
+            }
         }
         if rescan {
             live.stop(mut snapshot.devices)
