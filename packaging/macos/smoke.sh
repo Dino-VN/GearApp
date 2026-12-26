@@ -98,6 +98,27 @@ slow() {
 slow
 # The start of the setup.
 try first-start 10 "" "125 402"
+
+# The first start keeps that it was shown: started like above, and by the system as from the Dock.
+kept() { # name, home
+  local dir="$2/Library/Application Support/GearApp"
+  echo "$1:"
+  ls -laeO@ "$dir"
+  if [ ! -s "$dir/settings.json" ] || [ ! -e "$dir/setup-done" ]; then
+    echo "$1: the settings were not saved"
+    FAILED=1
+  fi
+}
+kept first-start "$WORK/home-first-start"
+sudo fs_usage -w -t 14 -f pathname 2>&1 | grep -i gearapp >"$OUT/files.txt" &
+sleep 2
+open -n "$WORK/GearApp.app"
+sleep 8
+screencapture -x "$OUT/from-dock.png"
+pkill -x gearapp
+sleep 5
+kept from-dock "$HOME"
+grep -E 'Application Support/GearApp' "$OUT/files.txt" | head -60
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
 rm -rf "$WORK"
 exit "$FAILED"
