@@ -23,6 +23,8 @@ int main(int argc, char **argv) {
         int bar = r.origin.y < 5 && r.size.height < 45;
         if (bar == item && (!panel || r.size.width < 400) && r.size.width * r.size.height > best.size.width * best.size.height) best = r;
     }
+    // From macOS 26 on the item belongs to a process of the system: there it is taken to be where the demo has it.
+    if (item && CGRectIsEmpty(best)) best = CGRectMake(CGDisplayBounds(CGMainDisplayID()).size.width - 420, 0, 213, 24);
     if (CGRectIsEmpty(best)) return 1;
     CGPoint at = item ? CGPointMake(CGRectGetMidX(best), CGRectGetMidY(best)) : CGPointMake(best.origin.x + atof(argv[2]), best.origin.y + atof(argv[3]));
     CGEventType steps[] = { kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp };

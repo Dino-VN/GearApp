@@ -23,6 +23,14 @@ try() { # name, seconds, demo or empty, clicks
   local pid=$!
   sleep "$2"
   screencapture -x "$OUT/$1.png" || echo "smoke: no picture"
+  # Behind another window the three buttons lose their colour, but have to stay.
+  if [ -n "$3" ]; then
+    open -a Finder
+    sleep 2
+    screencapture -x "$OUT/$1-behind.png"
+    "$WORK/click" "$pid" 400 27 >/dev/null
+    sleep 1
+  fi
   # What to click, from the upper left corner of the window; "item" is the one in the menu bar.
   local n=0 at
   for at in "${@:4}"; do
@@ -32,10 +40,6 @@ try() { # name, seconds, demo or empty, clicks
     sleep 2
     screencapture -x "$OUT/$1-$n.png"
   done
-  # Behind another window the three buttons lose their colour, but have to stay.
-  open -a Finder
-  sleep 2
-  screencapture -x "$OUT/$1-behind.png"
   # The panel opening and closing, and hiding a device in it, as a film.
   if [ -n "$3" ]; then
     screencapture -x -v -V 11 "$OUT/$1.mov" &
