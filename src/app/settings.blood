@@ -32,7 +32,7 @@ pub struct AppSettings {
     pub strip_hidden: Vec<str> = []
     /// 30, 60 or 360. 0: a file of an older version, which only knew hours.
     pub update_check_minutes: u32 = 0
-    /// Whether the first steps were finished or skipped.
+    /// Whether the first steps were shown. They come up on their own only once.
     pub setup_done: bool = false
     pub mouse_colors: Map<str, str> = Map.new()
 }
@@ -51,7 +51,7 @@ pub fn AppSettings.set_check_minutes(mut s: AppSettings, minutes: u32) {
     s.update_check_interval_hours = std.num.max(minutes / 60, 1)
 }
 
-pub enum SaveError { NoSettingsDir, Encode, Io { path: str } }
+pub enum SaveError { NoSettingsDir, Encode, Io { path: str, why: str } }
 
 /// `None` when the home variable is missing.
 pub fn config_dir() -> Option<str> needs { std.sys.Env } {
@@ -76,10 +76,21 @@ pub fn settings_path() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(dir, "settings.json"))
 }
 
+/// Next to the settings, as the app of version 1 writes the same file and drops every field it does not know.
+fn setup_mark(dir: str) -> str { std.path.join(dir, "setup-done") }
+
+/// Whether `setup_done` is also kept where version 1 does not reach it.
+pub fn setup_marked() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = config_dir() else { return false }
+    std.sys.Fs.exists(setup_mark(dir)) ?? false
+}
+
 pub fn AppSettings.load() -> AppSettings needs { std.sys.Env, std.sys.Fs } {
     let .Some(path) = settings_path() else { return AppSettings {} }
     let raw = std.sys.Fs.read_text(path) ?? ""
-    AppSettings.parse(raw)
+    let s = AppSettings.parse(raw)
+    if setup_marked() { s.setup_done = true }
+    move s
 }
 
 /// Any decode error yields the full default, like `serde_json::from_str(..).unwrap_or_default()`.
@@ -91,14 +102,23 @@ pub fn AppSettings.to_pretty(s: AppSettings) -> str fails { std.json.Bad } {
     std.json.format_pretty(std.json.encode(s))?
 }
 
+/// Where nothing new may be made in the folder, the file itself may still be open to writing, as version 1 did it.
+fn write_settings(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        std.sys.IoError { kind: .Denied, .. } => std.sys.write_text(path, text)?,
+        e => fail e,
+    }
+}
+
 pub fn AppSettings.save(s: AppSettings) needs { std.sys.Env, std.sys.Fs } fails { SaveError } {
     let .Some(path) = settings_path() else { fail .NoSettingsDir }
     let .Some(dir) = config_dir() else { fail .NoSettingsDir }
     let text = s.to_pretty() ?? fail SaveError.Encode
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write_atomic(path, text)?
+        write_settings(path, text)?
     } catch {
-        std.sys.IoError { path: p, .. } => fail SaveError.Io { path: p },
+        std.sys.IoError { path: p, kind } => fail SaveError.Io { path: p, why: kind.message() },
     }
+    if s.setup_done && !setup_marked() { std.sys.Fs.write_atomic(setup_mark(dir), "") ?? () }
 }

@@ -359,5 +359,8 @@ fn test_notice(s: State) -> Notice {
 }
 
 fn save_prefs(mut s: State) needs { std.sys.Env, std.sys.Fs } {
-    if (try s.prefs.save()) is .Err(_) { announce(mut s, tr(s, "Không thể lưu cài đặt", "Cannot save the settings"), true) }
+    let .Err(e) = try s.prefs.save() else { return }
+    // The reason and the place: without them nobody can tell what to do about it.
+    let why = match e { .Io { path, why } => ": $why ($path)", _ => "" }
+    announce(mut s, "${tr(s, "Không thể lưu cài đặt", "Cannot save the settings")}$why", true)
 }

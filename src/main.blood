@@ -51,6 +51,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     let s = State { demo: o.demo, hidden: true, prefs: gearapp.settings.AppSettings.load(), i18n: gearapp.i18n.I18n.load() }
     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
     if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
+    // Set by a version that only kept it in the settings.
+    if s.prefs.setup_done && !gearapp.settings.setup_marked() { s.effects.push(.SavePrefs) }
     core.start(mut s)
     let shown = false
     let rest = Rest {}
@@ -64,6 +66,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
             shown = true
             s.hidden = o.background
         }
+        // On the screen is enough: who quits half way is not asked again at every start.
+        if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
         let now = std.sys.Clock.now()
         let changed = core.turn(mut s, now)
         while move hid.try_recv() is .Ok(event) { core.on_hid(mut s, move event, now); changed = true }

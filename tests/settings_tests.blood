@@ -42,6 +42,36 @@ test "save then load in a fake home" {
             let file = if std.os.target() is .Windows { "$home/GearApp/settings.json" } else if std.os.target() is .MacOs { "$home/Library/Application Support/GearApp/settings.json" } else { "$home/.config/gearapp/settings.json" }
             assert std.sys.Fs.exists(file)?
             assert AppSettings.load().language == "en"
+            assert !setup_marked() && !AppSettings.load().setup_done
+            s.setup_done = true
+            s.save()?
+            // Version 1 writes the file without the field, or it is damaged.
+            for left in [r#"{"language":"en"}"#, "", "{"] {
+                std.sys.write_text(file, left)?
+                assert setup_marked() && AppSettings.load().setup_done
+            }
+        }
+    }
+}
+
+test "a folder that takes no new files still keeps the settings, and a locked file says so" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-locked")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path().clone()
+        let map = std.sys.EnvMap.from([("HOME", home.clone())])?
+        provide { std.sys.Env.Fixed(move map) } {
+            (AppSettings {}).save()?
+            let dir = config_dir() ?? ""
+            let file = settings_path() ?? ""
+            let _ = std.sys.Process.run_status(std.sys.argv_command(["chmod", "555", dir.clone()]))?
+            (AppSettings { language: "en", ..AppSettings {} }).save()?
+            assert AppSettings.load().language == "en"
+            let _ = std.sys.Process.run_status(std.sys.argv_command(["chmod", "444", file.clone()]))?
+            let said = match (try (AppSettings {}).save()) { .Err(.Io { path, why }) => "$path $why", _ => "" }
+            let _ = std.sys.Process.run_status(std.sys.argv_command(["chmod", "755", dir]))?
+            assert said.contains(file) && said.len() > file.len() + 2
         }
     }
 }
