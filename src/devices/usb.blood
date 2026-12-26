@@ -146,7 +146,7 @@ fn usb_unheard(devices: Vec<Device>) -> bool needs { Usb, std.Unsafe } {
 fn usb_open(info: UsbInfo) -> u64 needs { Usb, std.Unsafe } {
     // hidapi opens for itself alone on macOS and says so again when it starts, so this is set before every
     // opening: mice stay open for `Ear`, and would lock out every later question to them.
-    if std.os.macos() { Usb.exclusive(0) }
+    if std.os.target() is .MacOs { Usb.exclusive(0) }
     let h = Usb.open(info.path)
     if h == 0 { return 0 }
     let ptr = Usb.info(h)
