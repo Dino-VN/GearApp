@@ -496,7 +496,14 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
         [blur addSubview:_holder];
         _glass = blur;
     }
-    _panel.contentView = _glass;
+    // The glass casts a shadow of its own while the panel has the keyboard. Cut off here, or the window takes it for
+    // a part of its shape, with corners that stick out.
+    NSView *frame = [[NSView alloc] initWithFrame:_glass.frame];
+    frame.wantsLayer = YES;
+    frame.layer.masksToBounds = YES;
+    _glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [frame addSubview:_glass];
+    _panel.contentView = frame;
     _rings = [NSMutableArray array];
     _pills = [NSMutableArray array];
     _fold = [self pill:@selector(folded:)];
@@ -519,6 +526,7 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
 }
 
 - (void)roundTo:(CGFloat)radius {
+    _panel.contentView.layer.cornerRadius = radius;
     if (![_glass isKindOfClass:NSVisualEffectView.class]) {
         [_glass setValue:@(radius) forKey:@"cornerRadius"];
         return;
@@ -843,15 +851,6 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
     if (!more) {
         [_timer invalidate];
         _timer = nil;
-        // The glass of macOS 26 and later takes its last shape a moment after it is told, so the shadow is one of
-        // before, with corners that stick out.
-        NSPanel *panel = _panel;
-        for (int i = 1; i <= 3; i++) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 80 * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                [panel displayIfNeeded];
-                [panel invalidateShadow];
-            });
-        }
     }
 }
 
