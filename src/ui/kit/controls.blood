@@ -211,8 +211,29 @@ fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, 
     v.on_drag({ ev => .Some(send(ev.ratio_x(), ev.kind is .Move)) })
 }
 
+// The track of `slider` cut into `parts`, for a value with only a few levels.
+fn slider_parts<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, parts: u64, p: Palette, send: |f32, bool| -> Msg) {
+    v.stack(key, ui.Box { w: px(w), h: px(22.0) }) { mut v =>
+        let t = v.spring("t", ratio, crit(540.0))
+        let gap: f32 = 4.0
+        let each = (w - gap * (parts - 1).to_f32()) / parts.to_f32()
+        for i in 0..parts {
+            let x = i.to_f32() * (each + gap)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 7.5, each, 7.0), radius: 3.5, fill: p.track })
+            let on = std.f32.clamp(t * parts.to_f32() - i.to_f32(), 0.0, 1.0)
+            if on > 0.01 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 7.5, std.f32.max(each * on, 7.0), 7.0), radius: 3.5, fill: p.accent }) }
+        }
+    }
+    v.on_drag({ ev => .Some(send(ev.ratio_x(), ev.kind is .Move)) })
+}
+
 // Round color swatch with a selection ring.
 fn swatch<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, outer: f32, inner: f32, active: bool, ring: ui.Color, p: Palette, move msg: Msg) {
+    swatch_face(mut v, key, c, outer, inner, active, ring, p)
+    v.on_click(move msg)
+}
+
+fn swatch_face<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, outer: f32, inner: f32, active: bool, ring: ui.Color, p: Palette) {
     v.stack(key, ui.Box { w: px(outer), h: px(outer) }) { mut v =>
         // The ring opens outwards from the color.
         let t = lit(mut v, "on", active)
@@ -224,7 +245,6 @@ fn swatch<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, outer: f32, inner: f3
         let o = (outer - inner) / 2.0
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(o, o, inner, inner), radius: inner / 2.0, fill: c, border_w: 1.0, border_color: p.ctrl_edge })
     }
-    v.on_click(move msg)
 }
 
 // `s_scrollbar` thumb geometry inside a `view_h` tall viewport: `(y, h)`, or None when all fits.

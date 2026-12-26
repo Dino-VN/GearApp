@@ -91,6 +91,7 @@ fn effect_tiles(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
                     let lamp = Lamp {
                         lit: true, color, rainbow: color && (flag(d, "rgb.dazzle") || glow_rainbow(proto, id)), glow: glow_of(proto, id)
                         base: if color { rgb_at(d, "rgb.color") } else { 0xdceeff }, phase: if on && live.lit { live.phase } else { 0.36 }, keys: [4, 11, 12, 20]
+                        turn: if on { live.turn } else { 0 }, rows: 3.0, back: on && live.back, upright: on && live.upright
                     }
                     let st = v.style(ui.Style {
                         radius: 9.0, border_w: if on { 1.5 } else { 1.0 }, border: .Some(if on { p.accent } else { p.ctrl_edge })
@@ -142,39 +143,48 @@ fn hex_color(rgb: u32) -> str {
     "#${hex2(c[0])}${hex2(c[1])}${hex2(c[2])}"
 }
 
-// A slider over the colors it chooses from.
-fn tint_slider(mut v: ui.View<Msg>, key: str, w: f32, at: f32, p: Palette, color_at: |f32| -> u32, send: |f32| -> Msg) {
+// A slider over the colors it chooses from. `dim` fades it into the panel, 0..1.
+fn tint_slider(mut v: ui.View<Msg>, key: str, w: f32, at: f32, free: bool, dim: f32, p: Palette, color_at: |f32| -> u32, send: |f32| -> Msg) {
     v.stack(key, ui.Box { w: px(w), h: px(24.0) }) { mut v =>
         let n: u64 = 60
         // An edge, or white would vanish on the light panel.
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, 5.0, w + 2.0, 14.0), radius: 7.0, fill: p.ctrl_edge })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 6.0, 12.0, 12.0), radius: 6.0, fill: ink(color_at(0.0)) })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 12.0, 6.0, 12.0, 12.0), radius: 6.0, fill: ink(color_at(1.0)) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 6.0, 12.0, 12.0), radius: 6.0, fill: mix(ink(color_at(0.0)), p.paper, dim) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 12.0, 6.0, 12.0, 12.0), radius: 6.0, fill: mix(ink(color_at(1.0)), p.paper, dim) })
         for i in 0..n {
             let x = 6.0 + (w - 12.0) * i.to_f32() / n.to_f32()
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 6.0, (w - 12.0) / n.to_f32() + 0.5, 12.0), fill: ink(color_at((i.to_f32() + 0.5) / n.to_f32())) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 6.0, (w - 12.0) / n.to_f32() + 0.5, 12.0), fill: mix(ink(color_at((i.to_f32() + 0.5) / n.to_f32())), p.paper, dim) })
         }
         let x = 2.0 + (w - 20.0 - 4.0) * at
-        let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(ink(color_at(at))), border_w: 3.0, border: .Some(ink(0xffffff)) }))
+        let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(mix(ink(color_at(at)), p.paper, dim)), border_w: 3.0, border: .Some(mix(ink(0xffffff), p.paper, dim)) }))
         v.col("th", pos(x, 2.0)) { mut v => v.rect("r", ui.Box { style: th, w: px(20.0), h: px(20.0) }) }
     }
-    v.on_drag({ ev => .Some(send(std.f32.clamp(ev.ratio_x(), 0.0, 1.0))) })
+    if free { v.on_drag({ ev => .Some(send(std.f32.clamp(ev.ratio_x(), 0.0, 1.0))) }) }
 }
 
 fn color_choice(s: State, d: Device, own: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let now = rgb_at(d, "rgb.color")
     let rainbow = flag(d, "rgb.dazzle") && !own
+    section_head(mut v, "head", tr(s, "Màu", "Color"), .None, if rainbow { "" } else { hex_color(now) }, p)
+    if !own { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, rainbow, w, p, kb_light(d, "rgb", "dazzle", 0)) }
+    // A color of one's own only counts without the rainbow.
+    let away = lit(mut v, "away", rainbow)
+    v.col("own", ui.Box { gap: 10.0 }) { mut v => own_color(d, now, !rainbow, 0.7 * away, w, p, mut v) }
+}
+
+fn own_color(d: Device, now: u32, free: bool, dim: f32, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let (hue, sat) = hue_sat(now)
-    section_head(mut v, "head", tr(s, "Màu", "Color"), .None, if rainbow { tr(s, "Cầu vồng", "Rainbow") } else { hex_color(now) }, p)
     v.row("colors", ui.Box { gap: (w - 224.0) / 7.0 }) { mut v =>
-        for c in KB_SWATCHES { swatch(mut v, "c$c", ink(c), 28.0, 21.0, !rainbow && now == c, p.accent, p, kb_light(d, "rgb", "color", 0, rgb_parts(c))) }
+        for c in KB_SWATCHES {
+            swatch_face(mut v, "c$c", mix(ink(c), p.paper, dim), 28.0, 21.0, free && now == c, p.accent, p)
+            if free { v.on_click(kb_light(d, "rgb", "color", 0, rgb_parts(c))) }
+        }
     }
     // Red is at both ends; the last step stays short of it so the thumb does not jump back.
-    tint_slider(mut v, "hue", w, hue, p, { x => hue_rgb(std.f32.min(x, 0.995), 1.0) }) { x =>
+    tint_slider(mut v, "hue", w, hue, free, dim, p, { x => hue_rgb(std.f32.min(x, 0.995), 1.0) }) { x =>
         kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(std.f32.min(x, 0.995), if sat < 0.05 { 1.0 } else { sat })))
     }
-    tint_slider(mut v, "sat", w, sat, p, { x => hue_rgb(hue, x) }) { x => kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(hue, x))) }
-    if !own { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, flag(d, "rgb.dazzle"), w, p, kb_light(d, "rgb", "dazzle", 0)) }
+    tint_slider(mut v, "sat", w, sat, free, dim, p, { x => hue_rgb(hue, x) }) { x => kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(hue, x))) }
 }
 
 fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
@@ -201,7 +211,7 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         kb_group(mut v, "light", p) { mut v =>
             let most = std.num.max(num(d, "max_brightness", 4), 1)
             let level = num(d, "rgb.brightness")
-            if !no_level { kb_slider(mut v, "level", s, d, tr(s, "Độ sáng", "Brightness"), KbSlide { which: .Brightness, value: level, lo: 0, hi: most, step: 1 }, w, p) }
+            if !no_level { kb_slider(mut v, "level", s, d, tr(s, "Độ sáng", "Brightness"), KbSlide { which: .Brightness, value: level, lo: 1, hi: most, step: 1 }, w, p) }
             let speed = num(d, "rgb.speed")
             let fast = num(d, "max_speed", 4)
             if !no_speed { kb_slider(mut v, "speed", s, d, tr(s, "Tốc độ", "Speed"), KbSlide { which: .Speed, value: speed, lo: num(d, "min_speed"), hi: fast, step: 1 }, w, p) }

@@ -127,13 +127,16 @@ fn chip_flow(mut v: ui.View<Msg>, key: str, gap: f32, w: f32, labels: [str], sel
     }
 }
 
+// Up to this many levels, a slider shows each as a part of its own.
+const KB_PARTS: u64 = 10
+
 // The value `n` of a slider with its unit.
 fn kb_value(d: Device, which: KbParam, n: u64) -> str {
     match which {
         .Hold => "$n ms"
-        .Brightness => { let most = std.num.max(num(d, "max_brightness", 4), 1); "${(n * 100 + most / 2) / most}%" }
+        .Brightness => { let most = std.num.max(num(d, "max_brightness", 4), 1); if most <= KB_PARTS { "$n/$most" } else { "${(n * 100 + most / 2) / most}%" } }
         .Speed => "$n/${num(d, "max_speed", 4)}"
-        .SideBrightness => "${std.num.min(n * 25, 100)}%"
+        .SideBrightness => "${std.num.min(n, 4)}/4"
         _ => kb_mm(d, n)
     }
 }
@@ -154,6 +157,15 @@ fn kb_slider(mut v: ui.View<Msg>, key: str, s: State, d: Device, title: str, g: 
         v.row("top", ui.Box { align: .Center }) { mut v =>
             say_fill(mut v, "t", title, 12.5, F_MED, p.ink)
             stepper(mut v, "n", value, 52.0, p, kb_send(.Param { which: g.which, value: down, drag: false }), kb_send(.Param { which: g.which, value: up, drag: false }))
+        }
+        if stepped && g.hi <= KB_PARTS {
+            let most = std.num.max(g.hi, 1)
+            slider_parts(mut v, "parts", w, std.f32.min(g.value.to_f32() / most.to_f32(), 1.0), most, p) { ratio, held =>
+                // A press lights the part under the pointer; only the very start means none.
+                let n = std.f32.ceil(std.f32.clamp(ratio, 0.0, 1.0) * most.to_f32() - 0.12).to_u64()
+                kb_send(.Param { which: g.which, value: std.num.clamp(n, g.lo, g.hi), drag: held })
+            }
+            return
         }
         slider(mut v, "bar", w, at, held, p) { ratio, held =>
             let raw = g.lo.to_f32() + std.f32.clamp(ratio, 0.0, 1.0) * span.to_f32()

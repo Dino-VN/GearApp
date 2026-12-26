@@ -190,6 +190,31 @@ test "keyboard board fits its room and per-key light is shown" {
     assert lamp_key(d, lamp_of(d, 0), 0.0, 0.0, 9) is .None
 }
 
+test "breathing and neon light the whole board in one color" {
+    let d = hall_state().snapshot.devices[0].clone()
+    d.t.insert("proto", "Ry5088")
+    d.n.insert("supports_rgb_color", 1)
+    d.n.insert("per_key_rgb_mode", 99)
+    d.n.insert("rgb.mode", 2)
+    d.n.insert("rgb.brightness", 4)
+    d.n.insert("rgb.speed", 4)
+    d.n.insert("rgb.dazzle", 1)
+    // One round takes two seconds: dark at its start, bright in the middle, then another color.
+    let seen: Vec<u32> = []
+    for at in [0u64, 1000, 3000] {
+        let l = lamp_of(d, at)
+        let a = lamp_key(d, l, 0.05, 0.1, 1) ?? (0, 9.0)
+        let b = lamp_key(d, l, 0.95, 0.9, 80) ?? (1, 9.0)
+        assert a.0 == b.0 && a.1 == b.1
+        assert if at == 0 { a.1 < 0.01 } else { a.1 > 0.9 }
+        if at > 0 { seen.push(a.0) }
+    }
+    assert seen[0] != seen[1]
+    d.n.insert("rgb.mode", 3)
+    let l = lamp_of(d, 700)
+    assert (lamp_key(d, l, 0.05, 0.1, 1) ?? (0, 0.0)).0 == (lamp_key(d, l, 0.95, 0.9, 80) ?? (1, 0.0)).0
+}
+
 test "the key picture has even rows and every key once" {
     let seen: Vec<u64> = []
     for row in pad_rows() {
