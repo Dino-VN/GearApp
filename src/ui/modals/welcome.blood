@@ -430,8 +430,8 @@ fn step_body(s: State, step: u64) -> str {
     let any = false
     for d in s.snapshot.devices { if d.n.contains("battery") { any = true } }
     if !any { return tr(s, "Khi có thiết bị dùng pin, mức pin hiện ở đây.", "The level of a device with a battery shows here.") }
-    if mac { tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt. Bấm vào để xem tất cả.", "The level of each device, always in view. Click it to see them all.") }
-    else { tr(s, "Mức pin của từng thiết bị. Kéo để đổi thứ tự, thả vào ··· để cất bớt, bấm ··· để xem tất cả.", "The level of each device. Drag to reorder, drop on ··· to put away, click ··· to see all.") }
+    if mac { tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt.", "The level of each device, always in view.") }
+    else { tr(s, "Mức pin của từng thiết bị. Bạn có thể tự sắp xếp:", "The level of each device. Arrange them as you like:") }
 }
 
 fn step_choices(s: State, p: Palette, step: u64, mut v: ui.View<Msg>) {
@@ -442,6 +442,10 @@ fn step_choices(s: State, p: Palette, step: u64, mut v: ui.View<Msg>) {
             seg_track(mut v, "themes", 184.0, [tr(s, "Sáng", "Light"), tr(s, "Tối", "Dark")], if s.prefs.dark_mode { 1 } else { 0 }, p) { i => .SetPref { pref: .DarkMode, on: i == 1 } }
         }
     } else if step == STEP_BATTERY {
+        if s.prefs.taskbar_battery {
+            strip_ways(s, p, mut v)
+            v.spacer("gap", px(1.0), px(14.0))
+        }
         choice_row(mut v, "strip", if std.os.target() is .MacOs { tr(s, "Hiện trên thanh menu", "Show in the menu bar") } else { tr(s, "Hiện trên thanh tác vụ", "Show on the taskbar") }, high, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
         if std.os.target() is .Windows { choice_row(mut v, "side", tr(s, "Vị trí", "Position"), high, p) { mut v => side_picker(s, p, mut v) } }
     } else if step == STEP_TRAY {

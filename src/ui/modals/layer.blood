@@ -140,7 +140,8 @@ fn toast_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
     // Grows with the text and wraps the longest ones.
     let w = std.f32.min(std.f32.ceil(v.measure_text(text, font(12.5, F_MED))) + 1.0, std.f32.min(v.width() - 80.0, 420.0))
     let come = v.style(arrive(14.0, ui.Style { overlay: true, blocks_input: false }))
-    v.col("toast", ui.Box { style: come, ..pos_bc(20.0) }) { mut v =>
+    // Above the dock, whose buttons it would cover.
+    v.col("toast", ui.Box { style: come, ..pos_bc(98.0) }) { mut v =>
         v.row("card", ui.Box { style: st, w: px(std.f32.max(w + 32.0, 280.0)), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
             // Leaves together with the card.
             let ink = v.style(ui.Style { font: font(12.5, F_MED), color: .Some(p.toast_ink), fade_exit: true })

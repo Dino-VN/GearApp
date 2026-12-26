@@ -138,14 +138,38 @@ fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
+/// What the hand does on the battery strip, and what comes of it. One line each.
+fn strip_ways(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let mac = std.os.target() is .MacOs
+    v.col("ways", ui.Box { gap: 5.0 }) { mut v =>
+        if mac {
+            strip_way(p, mut v, "all", tr(s, "Bấm biểu tượng", "Click the icon"), tr(s, "Xem tất cả thiết bị", "See every device"))
+            strip_way(p, mut v, "hide", tr(s, "Rê lên thiết bị", "Point at a device"), tr(s, "Hiện nút ẩn hoặc hiện lại", "Shows the button to hide or bring back"))
+        } else {
+            strip_way(p, mut v, "drag", tr(s, "Kéo", "Drag"), tr(s, "Đổi thứ tự thiết bị", "Change the order"))
+            strip_way(p, mut v, "right", tr(s, "Chuột phải", "Right-click"), tr(s, "Chọn Bỏ ghim để cất khỏi thanh tác vụ", "Choose Unpin to take it off the taskbar"))
+            strip_way(p, mut v, "drop", tr(s, "Kéo vào ···", "Drag onto ···"), tr(s, "Cũng bỏ ghim, ··· hiện ra khi bạn kéo", "Unpins too; ··· appears as you drag"))
+            strip_way(p, mut v, "more", tr(s, "Bấm ···", "Click ···"), tr(s, "Xem thiết bị đã cất, bấm ghim để đưa lại", "See those put away; click a pin to restore"))
+        }
+    }
+}
+
+fn strip_way(p: Palette, mut v: ui.View<Msg>, key: str, hand: str, gets: str) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center, h: px(20.0) }) { mut v =>
+        v.row("do", ui.Box { w: px(112.0) }) { mut v => say(mut v, "t", hand, 12.5, F_SEMI, p.ink) }
+        say_fill(mut v, "get", gets, 12.5, F_REG, p.sub)
+    }
+}
+
 // The battery beside the clock: on the taskbar of Windows, in the menu bar of macOS.
 fn battery_row(s: State, p: Palette, mut v: ui.View<Msg>) {
     let row = match std.os.target() {
-        .Windows => PrefRow { label: tr(s, "Hiện pin trên thanh tác vụ", "Battery on the taskbar"), hint: tr(s, "Kéo để sắp xếp, thả vào ··· để giấu bớt. Bấm ··· để xem tất cả.", "Drag to arrange, drop on ··· to put away. Click ··· to see all.") }
-        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Bấm vào biểu tượng để xem tất cả thiết bị, rê chuột lên một thiết bị để ẩn nó.", "Click the icon to see every device; point at one to hide it.") }
+        .Windows => PrefRow { label: tr(s, "Hiện pin trên thanh tác vụ", "Battery on the taskbar"), hint: tr(s, "Mức pin của từng thiết bị, cạnh đồng hồ hoặc ở góc trái.", "The level of each device, beside the clock or in the left corner.") }
+        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt.", "The level of each device, always in view.") }
         _ => return
     }
     pref_row(mut v, "taskbar", row, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
+    if s.prefs.taskbar_battery { v.col("ways-at", ui.Box { pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => strip_ways(s, p, mut v) } }
     if !(std.os.target() is .Windows) { return }
     let shown = s.prefs.taskbar_battery
     pref_row(mut v, "side", PrefRow { label: tr(s, "Vị trí", "Position"), nested: true, disabled: !shown }, p) { mut v => side_picker(s, p, mut v) }
