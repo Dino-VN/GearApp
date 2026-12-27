@@ -1,15 +1,19 @@
 name: macOS build
-# Builds the .dmg for Apple silicon and Intel, and starts each on a Mac of its kind. Publishes nothing:
-# the files are kept with the run.
+# By hand, before a release: tests, builds the .dmg for Apple silicon and Intel, and starts each on a Mac of its
+# kind. Publishes nothing: the files are kept with the run.
+#   gh workflow run macos.yml --ref v2
+# On its own only the tests run, and only when the code for macOS or the version of Blood changes.
 on:
   workflow_dispatch:
+  pull_request:
+    paths: &files [native/*_mac*, packaging/macos/minimum-macos, packaging/macos/libs.sh, package.lock, scripts/install-blood.sh]
   push:
     branches: [v2]
-    paths-ignore: ["**.md", "packaging/windows/**"]
+    paths: *files
 permissions:
   contents: read
 concurrency:
-  group: macos-${{ github.ref }}
+  group: macos-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -43,6 +47,7 @@ jobs:
   # macOS draws the window as in the version whose SDK the app was built with, so each takes the newest
   # its Macs can run: macOS 26 is the last one for Intel.
   build:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -69,7 +74,7 @@ jobs:
 
   start:
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false

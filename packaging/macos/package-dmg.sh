@@ -143,12 +143,13 @@ fi
 DMG_OUT="$OUT_DIR/GearApp-${VERSION}-macos-${ARCH_LABEL}.dmg"
 RW_DMG="$STAGE_DIR/GearApp-${VERSION}-${ARCH_LABEL}-rw.dmg"
 rm -f "$DMG_OUT" "$RW_DMG"
-hdiutil create \
-  -volname "GearApp ${VERSION}" \
-  -srcfolder "$DMG_ROOT" \
-  -ov \
-  -format UDRW \
-  "$RW_DMG" >/dev/null
+# The Macs of GitHub sometimes answer "Resource busy" here.
+for attempt in 1 2 3 4; do
+  if hdiutil create -volname "GearApp ${VERSION}" -srcfolder "$DMG_ROOT" -ov -format UDRW "$RW_DMG" >/dev/null; then break; fi
+  if [ "$attempt" = 4 ]; then echo "ERROR: hdiutil create failed ${attempt} times" >&2; exit 1; fi
+  echo "hdiutil create attempt ${attempt} failed; retrying..." >&2
+  sleep $((attempt * 5))
+done
 
 # Give the drag-and-drop disk a predictable, polished Finder layout. This is
 # best-effort because headless macOS runners may not have Finder available.
