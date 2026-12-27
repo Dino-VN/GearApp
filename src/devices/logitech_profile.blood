@@ -222,6 +222,18 @@ fn logi_edit_sector(mut raw: Vec<u8>, op: str, a: MouseArgs) -> bool {
     match op {
         "SetPollingRate" => raw[0] = mbyte(logi_rate_ms(a.hz))
         "SetStageDpi" => logi_put16(mut raw, 3 + a.stage_index * 2, a.dpi)
+        "SetStages" => {
+            let old: Vec<u64> = [mle(raw, 3 + k * 2) for k in 0..5u64]
+            for k in 0..5u64 { logi_put16(mut raw, 3 + k * 2, if k < a.stages.len() { a.stages[k] } else { 0 }) }
+            // The stage it starts with, and the one of the DPI shift button.
+            for at in 1..3u64 {
+                let was = mval(raw, at)
+                if was > 4 { continue }
+                let now = a.stages.len()
+                for k in 0..a.stages.len() { if a.stages[k] == old[was] && (now == a.stages.len() || k == was) { now = k } }
+                raw[at] = mbyte(if now < a.stages.len() { now } else if at == 1 { a.stage_index } else { 0 })
+            }
+        }
         "SetAngleSnapping" => raw[17] = mbyte(mflag(a.enabled))
         "SetSleep" => {
             let save = if a.enabled { std.num.clamp(a.secs, 30, 3600) } else { 0u64 }
@@ -268,6 +280,14 @@ fn logi_edit_profile(link: LogiLink, f: u8, d: Device, op: str, a: MouseArgs) ->
     if index >= memory.profiles.len() { return false }
     if !logi_edit_sector(mut memory.profiles[index].raw, op, a) { return false }
     logi_commit(link, f, mut memory, index)
+}
+
+/// Whether profile `index` already has this light.
+fn logi_led_kept(link: LogiLink, f: u8, index: u64, entry: [u8]) -> bool needs { MousePort } {
+    let raw = logi_load_ready(link, f, logi_shape(link, f), index)
+    if raw.is_empty() { return false }
+    for i in 0..LOGI_LED_SIZE * 4 { if raw[LOGI_LED_AT + i] != entry[i % LOGI_LED_SIZE] { return false } }
+    true
 }
 
 fn logi_select_profile(link: LogiLink, f: u8, d: Device, target: u64) -> bool needs { MousePort } {

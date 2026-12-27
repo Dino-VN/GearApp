@@ -447,6 +447,30 @@ fn shark_hear(mut d: Device, b: [u8]) -> bool {
     before != d
 }
 
+fn shark_put_dpi(mut b: Vec<u8>, table: bool, slot: u64, dpi: u64) {
+    if !table {
+        b[8 + slot] = mbyte(dpi / 50 - 1)
+        b[16 + slot] = mbyte((dpi / 50 - 1) / 256)
+        return
+    }
+    let code = shark_encode(dpi)
+    b[8 + slot] = mbyte(code.code)
+    b[16 + slot] = mbyte(code.mid)
+    let bit = 1u64 << slot
+    let high = (mval(b, 6) & (255 - bit)) | (bit * code.high)
+    b[6] = mbyte(high)
+    b[7] = mbyte(high)
+}
+
+/// The places of `count` stages: the first ones in use, and when there are too few the first free ones.
+fn shark_places(mask: u64, count: u64) -> u64 {
+    let left = count
+    let out = 0u64
+    for i in 0..8u64 { if (mask >> i) % 2 == 1 && left > 0 { out += 1u64 << i; left -= 1 } }
+    for i in 0..8u64 { if (out >> i) % 2 == 0 && left > 0 { out += 1u64 << i; left -= 1 } }
+    out
+}
+
 // A settings report of the mouse with one change in it; nothing when it cannot take the change.
 fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
     let on = mflag(a.enabled)
@@ -456,17 +480,17 @@ fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
     let slot = shark_stage(mval(b, 5), a.stage_index)
     match op {
         "SetActiveDpiStage" => b[24] = mbyte(slot + 1)
-        "SetStageDpi" => if table {
-            let code = shark_encode(a.dpi)
-            b[8 + slot] = mbyte(code.code)
-            b[16 + slot] = mbyte(code.mid)
-            let bit = 1u64 << slot
-            let high = (mval(b, 6) & (255 - bit)) | (bit * code.high)
-            b[6] = mbyte(high)
-            b[7] = mbyte(high)
-        } else {
-            b[8 + slot] = mbyte(a.dpi / 50 - 1)
-            b[16 + slot] = mbyte((a.dpi / 50 - 1) / 256)
+        "SetStageDpi" => shark_put_dpi(mut b, table, slot, a.dpi)
+        "SetStages" => {
+            let places = shark_places(mval(b, 5), a.stages.len())
+            b[5] = mbyte(places)
+            for k in 0..a.stages.len() {
+                let at = shark_stage(places, k)
+                shark_put_dpi(mut b, table, at, a.stages[k])
+                let rgb = color_bytes(a.colors[k])
+                for i in 0..3u64 { b[25 + at * 3 + i] = rgb[i] }
+            }
+            b[24] = mbyte(shark_stage(places, a.stage_index) + 1)
         }
         "SetStageColor" => for i in 0..3u64 { b[25 + slot * 3 + i] = a.color[i] }
         "SetRippleControl" => b[4] = mbyte(on)
@@ -502,9 +526,12 @@ fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
     move b
 }
 
+fn shark_step(dpi: u64) -> u64 { if dpi > 20000 { dpi / 200 * 200 } else if dpi > 10000 { dpi / 100 * 100 } else { dpi } }
+
 // What these mice can store of a requested value.
 fn shark_round(mut a: MouseArgs, op: str) {
-    if op == "SetStageDpi" && a.dpi > 10000 { a.dpi = if a.dpi > 20000 { a.dpi / 200 * 200 } else { a.dpi / 100 * 100 } }
+    if op == "SetStageDpi" { a.dpi = shark_step(a.dpi) }
+    if op == "SetStages" { for k in 0..a.stages.len() { a.stages[k] = shark_step(a.stages[k]) } }
     if op == "SetSleep" { a.enabled = true; a.secs = std.num.clamp(a.secs / 30, 1, 60) * 30 }
     if op == "SetDebounceMs" { a.ms = std.num.clamp(a.ms / 2, 2, 25) * 2 }
 }
@@ -543,5 +570,6 @@ fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs {
     }
     if frame[0] != SHARK_RATE { shark_keep(mut d, frame) }
     mouse_apply(mut d, op, request)
+    if op == "SetStages" { d.n.insert("stage_mask", mval(frame, 5)) }
     true
 }

@@ -441,7 +441,8 @@ fn usb_check() -> str needs { Usb, std.Unsafe, std.sys.Clock } {
     let found = scan_devices(demo_devices(), [])
     for d in found.devices {
         let state = if d.online { "awake" } else { "asleep" }
-        out.push("Found: ${d.name}, ${d.connection}, $state\n")
+        let stages = if num(d, "dpi_count") == 0 { "" } else { ", DPI stage ${num(d, "active_dpi_index") + 1} of ${num(d, "dpi_count")}, ${txt(d, "usb_kind")} ${hex_text(num(d, "mouse_id"), 4)}${if mouse_shines(d) { ", has a light" } else { "" }}" }
+        out.push("Found: ${d.name}, ${d.connection}, $state$stages\n")
     }
     if found.devices.is_empty() { out.push("Found: nothing\n") }
     if !found.notice.is_empty() { out.push("Notice: ${found.notice}\n") }

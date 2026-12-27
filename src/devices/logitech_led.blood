@@ -12,10 +12,16 @@ const LED_CYCLE: u64 = 3
 const LED_WAVE: u64 = 4
 const LED_BREATH: u64 = 10
 const LED_BLEND: u64 = 14
+/// Not an effect of the mouse: each of the three lamps of the Lightsync has a color of its own.
+const LED_ZONES: u64 = 15
+/// Left, middle and right, until others are chosen.
+const LED_ZONE_COLORS: [u64; 3] = [0x00c8ff, 0x6a3cff, 0xff2d78]
 
 /// How long one round of an effect may take, in milliseconds.
 const LED_FASTEST: u64 = 1000
 const LED_SLOWEST: u64 = 20000
+
+fn led_zone(d: Device, i: u64) -> u32 { num(d, "led_zone_$i", LED_ZONE_COLORS[i]).to_u32() }
 
 fn led_has_color(effect: u64) -> bool { effect is 1 | 10 }
 
@@ -24,6 +30,8 @@ fn led_effects(d: Device) -> Vec<u64> { [std.num.parse_u64(n) ?? 0 for n in txt(
 
 // `level` is the direction of a wave: 1 runs to the left.
 fn logi_led_entry(a: MouseArgs) -> Vec<u8> {
+    // The mouse cannot remember three colors. Without the program it shows the one in the middle.
+    if a.mode == LED_ZONES { return logi_led_entry(MouseArgs { mode: LED_STATIC, color: a.color.slice(3, 6), brightness: a.brightness }) }
     let out = Vec.filled<u8>(LOGI_LED_SIZE, 0)
     out[0] = mbyte(a.mode)
     let hi = mbyte(a.ms / 256)
@@ -54,6 +62,9 @@ fn logi_apply_led(mut d: Device, e: [u8]) {
     for (key, value) in [("led_color", 0x00a2ffu64), ("led_brightness", 100), ("led_ms", 5000), ("led_way", 0)] {
         if !d.n.contains(key) { d.n.insert(key.clone(), value) }
     }
+    if led_effects(d).contains(LED_ZONES) {
+        for i in 0..3u64 { if !d.n.contains("led_zone_$i") { d.n.insert("led_zone_$i", LED_ZONE_COLORS[i]) } }
+    }
     if led_has_color(mode) {
         let most = std.num.max(mval(e, 1), std.num.max(mval(e, 2), mval(e, 3)))
         let full = if mode == LED_STATIC && most > 0 { most } else { 255u64 }
@@ -76,12 +87,50 @@ fn logi_apply_led(mut d: Device, e: [u8]) {
 }
 
 fn logi_led_valid(d: Device, a: MouseArgs) -> bool {
-    led_effects(d).contains(a.mode) && a.color.len() == 3 && a.brightness >= 1 && a.brightness <= 100
+    led_effects(d).contains(a.mode) && a.color.len() == (if a.mode == LED_ZONES { 9 } else { 3 }) && a.brightness >= 1 && a.brightness <= 100
         && a.ms >= LED_FASTEST && a.ms <= LED_SLOWEST && a.level <= 1
+}
+
+/// Whether the mouse shows what `a` leaves in it when it is plugged in without the program.
+fn led_left_by(d: Device, a: MouseArgs) -> bool {
+    let kept = Device {}
+    kept.t.insert("led_effects", txt(d, "led_effects"))
+    logi_apply_led(mut kept, logi_led_entry(a))
+    ["led_mode", "led_color", "led_brightness"].all { key => num(d, key) == num(kept, key) }
+}
+
+/// The three lamps, each with its own color. They go out with the cable, so this is sent again at every start.
+fn logi_set_zones(link: LogiLink, f: u8, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+    let lamps = logi_feature(link, 0x8081)
+    if lamps == 0 { return false }
+    // The memory wears out: it is only written when the color in the middle is another one.
+    if !logi_led_kept(link, f, num(d, "profile_index"), logi_led_entry(a)) {
+        if !logi_edit_profile(link, f, d, "SetMouseLed", a) { return false }
+        if hidpp(link, f, 3, [0, mbyte(num(d, "profile_index") + 1)], 450).is_empty() { return false }
+        let _stage = hidpp(link, f, 0x0c, [mbyte(num(d, "active_dpi_index"))], 350)
+    }
+    // An effect of the mouse would paint over them.
+    let effects = logi_feature(link, 0x8071)
+    if effects != 0 { let _ours = hidpp(link, effects, 5, [1, 3, 5], 350) }
+    logi_show_led(link, logi_led_entry(a))
+    let data: Vec<u8> = []
+    for i in 0..3u64 {
+        data.push(mbyte(i + 1))
+        for k in 0..3u64 { data.push(mbyte((mval(a.color, i * 3 + k) * a.brightness + 50) / 100)) }
+    }
+    data.push(255)
+    if hidpp(link, lamps, 1, data, 400).is_empty() { return false }
+    !hidpp(link, lamps, 7, [], 400).is_empty()
 }
 
 /// Saves the light in the mouse, so that it stays after a restart and on other computers, and shows it at once.
 fn logi_set_led(link: LogiLink, f: u8, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+    if a.mode == LED_ZONES { return logi_set_zones(link, f, d, a) }
+    if num(d, "led_mode") == LED_ZONES {
+        // The lamps go back to the effects of the mouse.
+        let effects = logi_feature(link, 0x8071)
+        if effects != 0 { let _theirs = hidpp(link, effects, 5, [1, 0, 0], 350) }
+    }
     if !logi_edit_profile(link, f, d, "SetMouseLed", a) { return false }
     // Choosing the profile again makes the mouse read it, and forgets the stage in use.
     if hidpp(link, f, 3, [0, mbyte(num(d, "profile_index") + 1)], 450).is_empty() { return false }

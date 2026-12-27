@@ -40,13 +40,24 @@ test "mouse tester keeps per-button counts, wheel and chatter below 80 ms" {
     assert pick(s, "mt-pressed") == 0
     assert pick(s, "mt-count0") == 3
     assert pick(s, "mt-count1") == 1
-    assert pick(s, "mt-count3") == 1
+    assert pick(s, "mt-count$WHEEL_UP") == 1
     assert pick(s, "mt-min0") == 79
     assert pick(s, "mt-bounce0") == 1
     mouse_event(mut s, CLEAR_TEST, 0)
     assert pick(s, "mt-count0") == 0
-    assert pick(s, "mt-count3") == 0
+    assert pick(s, "mt-count$WHEEL_UP") == 0
     assert pick(s, "mt-bounce0") == 0
+}
+
+test "mouse tester counts the side buttons by the name of their part" {
+    let s = State {}
+    // Back pressed, back released, forward pressed, as the window reports them.
+    mouse_event(mut s, side_action(1000u64 << 3 | 4 | 1), 1000)
+    assert pick(s, "mt-pressed") == 4 && pick(s, "mt-count3") == 1
+    mouse_event(mut s, side_action(2000u64 << 3 | 1), 2000)
+    assert pick(s, "mt-pressed") == 0
+    mouse_event(mut s, side_action(3000u64 << 3 | 4 | 2), 3000)
+    assert pick(s, "mt-pressed") == 5 && pick(s, "mt-count4") == 1 && pick(s, "mt-count$WHEEL_UP") == 0
 }
 
 test "mouse native UI draws all four pages headlessly" {

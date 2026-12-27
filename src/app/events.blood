@@ -51,17 +51,23 @@ fn set_demo(mut s: State, on: bool) {
     s.restart = true
 }
 
+/// Leaves the field in which a DPI is typed.
+fn close_dpi(mut s: State) {
+    s.dpi_edit = .None
+    s.picks.insert("dpi-field", 0)
+}
+
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Kb { edit } => kb_apply(mut s, move edit)
         .Ask { ask } => s.ask = .Some(move ask)
         .DpiEdit { text } => s.dpi_edit = move text
         .DpiCommit { id, stage, dpi } => {
-            s.dpi_edit = .None
+            close_dpi(mut s)
             enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
         }
         .DpiSlide { id, stage, dpi, held } => {
-            s.dpi_edit = .None
+            close_dpi(mut s)
             s.picks.insert("dpi-drag", if held { 1 } else { 0 })
             enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
         }
@@ -145,14 +151,14 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pick { key, value } => {
             if key == "kb.tab" && value != 2 && value != 3 { stop_live(mut s) }
             if key != "record" { s.picks.insert("record", 0) }
-            s.dpi_edit = .None
+            close_dpi(mut s)
             if key == "settings" { s.settings = true }
             s.picks.insert(move key, value)
         }
         .Write { id, op, args } => {
             s.picks.insert("record", 0)
-            if op == "SetStageColor" { s.picks.insert("stage-colors", 0) }
-            if op == "SetStageDpi" { s.dpi_edit = .None; s.picks.insert("dpi-drag", 0) }
+            if op is "SetStageColor" | "SetStages" { s.picks.insert("stage-colors", 0); close_dpi(mut s) }
+            if op == "SetStageDpi" { close_dpi(mut s); s.picks.insert("dpi-drag", 0) }
             let waiting = draft_count(s.drafts, id)
             if op == "SetProfile" && waiting > 0 && id == s.selected {
                 s.ask = .Some(Ask {
@@ -168,12 +174,12 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             enqueue(mut s, id, op, args)
         }
         .Apply => {
-            s.dpi_edit = .None
+            close_dpi(mut s)
             s.picks.insert("record", 0)
             s.queue.push(command("", APPLY_EDITS, "{}"))
         }
         .Revert => {
-            s.dpi_edit = .None
+            close_dpi(mut s)
             s.picks.insert("record", 0)
             s.queue.push(command("", DROP_EDITS, "{}"))
         }

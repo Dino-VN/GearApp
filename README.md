@@ -10,7 +10,7 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 
 - Tự nhận thiết bị khi cắm USB hoặc kết nối qua đầu thu 2.4 GHz.
 - Xem pin, trạng thái sạc, kiểu kết nối và firmware, tùy thiết bị.
-- Chỉnh DPI, polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
+- Chỉnh, thêm và xóa mức DPI (tối đa 5, 6 hoặc 8 mức tùy chuột), chỉnh polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
 - Chỉnh phím, điểm kích hoạt, Rapid Trigger và đèn RGB trên bàn phím Hall Effect và bàn phím cơ.
 - Chức năng phím và nút chuột chỉ được ghi vào thiết bị khi bạn bấm **Áp dụng**.
 - Xem chuột bằng mô hình 3D hoặc ảnh sản phẩm, đổi được theo màu vỏ. Mô hình và ảnh được tải về khi cắm chuột lần đầu, sau đó không cần mạng.
@@ -60,7 +60,7 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 #### Logitech
 
-- G102 và G203, bản Prodigy và Lightsync, chỉnh được cả đèn LED **(mới, chưa thử trên chuột thật)**
+- G102 và G203, bản Prodigy và Lightsync: chỉnh được hiệu ứng, màu và tốc độ đèn LED, bản Lightsync chọn được màu riêng cho từng đèn trong 3 đèn **(mới, chưa thử trên chuột thật)**
 - G403 Prodigy, G403 Wireless và G403 HERO **(mới, chưa thử trên chuột thật)**
 - G502 HERO, G502 Lightspeed, G502 Proteus Core và G502 Proteus Spectrum
 - G502 X, G502 X Lightspeed và G502 X Plus
@@ -153,3 +153,5 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 ## Giấy phép
 
 GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark, Logitech và A4Tech Bloody.
+
+Mô hình 3D của G102 và G203 dựa trên [Mouse Logitech G203](https://sketchfab.com/3d-models/none-6b70ace291c44735bed3309b05f44bba) của JorgeAlfredOwO, giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Mô hình đã được làm mịn, sửa bên của hai nút hông, thêm logo, dải đèn và gân con lăn.

@@ -34,6 +34,8 @@ pub struct AppSettings {
     pub update_check_minutes: u32 = 0
     /// Whether the first steps were shown. They come up on their own only once.
     pub setup_done: bool = false
+    /// The three lamps of a mouse which cannot remember them, as the command that sets them.
+    pub mouse_lamps: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
 }
 

@@ -408,6 +408,70 @@ fn compx_set_stage_color(h: u64, k: u64, color: Vec<u8>) -> bool needs { MousePo
     compx_store(h, addr, block)
 }
 
+/// Writes all stages; those that were there before keep their records as they are.
+fn compx_set_stages(h: u64, sensor: str, a: MouseArgs) -> bool needs { MousePort } {
+    let report = compx_read(h, 0, 10)
+    if report.is_empty() { return false }
+    let n = a.stages.len()
+    let count = std.num.clamp(mval(report, 2), 1, 8)
+    let wide = sensor == "Paw3955Master"
+    let size = if wide { 6u64 } else { 4u64 }
+    // Two stages share a block of eight bytes.
+    let pairs = (std.num.max(n, count) + 1) / 2
+    let records: Vec<u8> = []
+    let colors: Vec<u8> = []
+    if wide {
+        for k in 0..std.num.max(n, count) {
+            let record = compx_read(h, 6912 + k * 6, 6)
+            if record.is_empty() { return false }
+            for b in record { records.push(b) }
+        }
+    }
+    for pair in 0..pairs {
+        let color = compx_read(h, 44 + pair * 8, 8)
+        let block: Vec<u8> = if wide { color.clone() } else { compx_read(h, 12 + pair * 8, 8) }
+        if color.is_empty() || block.is_empty() { return false }
+        for i in 0..8u64 { colors.push(color[i]) }
+        if !wide { for i in 0..8u64 { records.push(block[i]) } }
+    }
+    let old: Vec<u64> = []
+    for k in 0..count {
+        let at = k * size
+        old.push(if wide { compx_decode_3955(records[at..at + 6]) } else { compx_decode_axis(sensor, mval(records, at), mval(records, at + 2) % 16, false) })
+    }
+    let new_records = records.clone()
+    let new_colors = colors.clone()
+    for k in 0..n {
+        let from = stage_source(old, a.stages, k)
+        let record: Vec<u8> = if from < count { records.slice(from * size, from * size + size) }
+            else if wide { compx_encode_3955(a.stages[k]) }
+            else { compx_encode_stage(sensor, a.stages[k], a.stages[k]) }
+        for i in 0..size { new_records[k * size + i] = record[i] }
+        let rgb = color_bytes(a.colors[k])
+        for i in 0..3u64 { new_colors[k * 4 + i] = rgb[i] }
+        new_colors[k * 4 + 3] = compx_crc(rgb)
+    }
+    if wide {
+        for k in 0..n {
+            let record = new_records.slice(k * 6, k * 6 + 6)
+            if record != records.slice(k * 6, k * 6 + 6) && !compx_store(h, 6912 + k * 6, record) { return false }
+        }
+    }
+    for pair in 0..pairs {
+        let at = pair * 8
+        if !wide {
+            let block = new_records.slice(at, at + 8)
+            if block != records.slice(at, at + 8) && !compx_store(h, 12 + at, block) { return false }
+        }
+        let color = new_colors.slice(at, at + 8)
+        if color != colors.slice(at, at + 8) && !compx_store(h, 44 + at, color) { return false }
+    }
+    // Their number last: until then the mouse has nothing but whole stages.
+    let total = mbyte(n)
+    let active = mbyte(a.stage_index)
+    compx_replace(h, 0, 10, 2, [total, compx_crc([total]), active, compx_crc([active])])
+}
+
 fn compx_led_block(enabled: bool, mode: u64, brightness: u64, speed: u64) -> Vec<u8> {
     let m = mbyte(mode)
     let level = [16u8, 128, 255][brightness]
@@ -437,6 +501,7 @@ fn compx_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePor
         "SetActiveDpiStage" => compx_replace_byte(h, 0, 10, 4, a.stage_index)
         "SetStageDpi" => compx_set_stage_dpi(h, txt(d, "sensor_kind"), a.stage_index, a.dpi)
         "SetStageColor" => compx_set_stage_color(h, a.stage_index, a.color)
+        "SetStages" => compx_set_stages(h, txt(d, "sensor_kind"), a)
         "SetLod" => compx_store(h, 10, [mbyte(a.level), compx_crc([mbyte(a.level)])])
         "SetDebounceMs" => compx_replace_byte(h, 169, 10, 0, std.num.min(a.ms, 20))
         "SetMotionSync" => compx_replace_byte(h, 169, 10, 2, on)

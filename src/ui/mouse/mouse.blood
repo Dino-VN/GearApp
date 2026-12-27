@@ -17,6 +17,7 @@ fn mouse_panel(s: State, d: Device, mut v: ui.View<Msg>) {
         .MousePerf => mouse_sensor(s, d, mut v)
         .Buttons => mouse_buttons(s, d, mut v)
         .Test => mouse_tester(s, mut v)
+        .MouseLight => mouse_lights(s, d, mut v)
         _ => mouse_dpi(s, d, mut v)
     }
 }
@@ -86,29 +87,69 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
     }
     let count = num(d, "dpi_count")
     group(mut v, "stages", false, p) { mut v =>
-        section_head(mut v, "head", tr(s, "Các mức DPI", "DPI stages"), .None, "$count", p)
+        let most = stage_max(d)
+        section_head(mut v, "head", tr(s, "Các mức DPI", "DPI stages"), .None, if most > 0 { "$count / $most" } else { "$count" }, p)
         v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
             for i in 0..count { dpi_stage(s, d, i, i == stage, wide, w, p, mut v) }
         }
+        if count < most { btn(mut v, "add", tr(s, "+  Thêm mức", "+  Add stage"), p, .Fill, 32.0, write(d, "SetStages", stages_with_one_more(d))) }
     }
-    if flag(d, "has_dpi_led") { mouse_led(s, d, w, p, mut v) }
-    if flag(d, "has_light") { mouse_light(s, d, w, p, mut v) }
-    if d.t.contains("led_effects") { mouse_rgb(s, d, w, p, mut v) }
+    // Shown here as well as on the page of the lights: it is the lamp for these stages.
+    if flag(d, "has_dpi_led") { mouse_led(s, d, false, w, p, mut v) }
+}
+
+// Which field is open, as `dpi-field`: 1 to 8 a stage in the list, this one the large value.
+const DPI_LARGE: u64 = 9
+
+fn dpi_field(s: State, d: Device, key: str, stage: u64, current: u64, w: ui.Sizing, h: f32, size: f32, p: Palette, mut v: ui.View<Msg>) {
+    let text = s.dpi_edit ?? "$current"
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.accent), color: .Some(p.ink), font: font(size, F_BOLD), text_align: .Some(.Center) })
+    v.field(key, tr(s, "Độ nhạy DPI", "DPI sensitivity"), text, ui.FieldSpec { w, h: px(h), style: st }) { move next => .DpiEdit { text: .Some(move next) } }
+    let typed = std.num.parse_u64(text.trim()) ?? current
+    v.key(.Enter, ui.Mods {}, .DpiCommit { id: d.id.clone(), stage, dpi: std.num.clamp(typed, num(d, "min_dpi"), num(d, "max_dpi")) })
+    v.key(.Escape, ui.Mods {}, .Pick { key: "dpi-field", value: 0 })
+}
+
+/// All stages of the mouse, as the command that writes them.
+fn stages_args(dpis: Vec<u64>, colors: Vec<u64>, active: u64) -> str {
+    "{\"stages\":${std.json.encode(dpis)},\"colors\":${std.json.encode(colors)},\"stage_index\":$active}"
+}
+
+fn stage_list(d: Device) -> (Vec<u64>, Vec<u64>) {
+    let n = num(d, "dpi_count")
+    ([num(d, "dpi_$k") for k in 0..n], [num(d, "color_$k", 0xff886c) for k in 0..n])
+}
+
+/// The new stage is twice as fast as the last one, in a color that no other has.
+fn stages_with_one_more(d: Device) -> str {
+    let (dpis, colors) = stage_list(d)
+    let last = if dpis.is_empty() { 400u64 } else { dpis[dpis.len() - 1] }
+    let hi = num(d, "max_dpi")
+    dpis.push(std.num.clamp(if last * 2 <= hi { last * 2 } else if last < hi { hi } else { 800 }, num(d, "min_dpi"), hi))
+    let color = STAGE_COLORS[colors.len() % 8]
+    for c in STAGE_COLORS { if !colors.contains(c) { color = c; break } }
+    colors.push(color)
+    stages_args(dpis, colors, num(d, "active_dpi_index"))
+}
+
+fn stages_without(d: Device, stage: u64) -> str {
+    let (dpis, colors) = stage_list(d)
+    let _dpi = dpis.remove(stage) ?? 0
+    let _color = colors.remove(stage) ?? 0
+    let active = num(d, "active_dpi_index")
+    if active > stage || active >= dpis.len() { active -= std.num.min(active, 1) }
+    stages_args(dpis, colors, active)
 }
 
 // The large value; a click turns it into a text field.
 fn dpi_number(s: State, d: Device, stage: u64, current: u64, lo: u64, hi: u64, size: f32, h: f32, p: Palette, mut v: ui.View<Msg>) {
-    if s.dpi_edit is .Some(text) {
-        let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.accent), color: .Some(p.ink), font: font(size, F_BOLD), text_align: .Some(.Center) })
-        v.field("edit", tr(s, "Độ nhạy DPI", "DPI sensitivity"), text, ui.FieldSpec { h: px(h), style: st }) { move next => .DpiEdit { text: .Some(move next) } }
-        let typed = std.num.parse_u64(text.trim()) ?? current
-        v.key(.Enter, ui.Mods {}, .DpiCommit { id: d.id.clone(), stage, dpi: std.num.clamp(typed, lo, hi) })
-        v.key(.Escape, ui.Mods {}, .DpiEdit { text: .None })
+    if pick(s, "dpi-field") == DPI_LARGE {
+        dpi_field(s, d, "edit", stage, current, .Fill, h, size, p, mut v)
         return
     }
     let shown = rolled(s, ROLL_DPI, current, pick(s, "dpi-drag") == 1) { n => "$n" }
     v.row("number", ui.Box { h: px(h), align: .Center, justify: .Center }) { mut v => roll_say(mut v, "t", shown, size, F_BOLD, p.ink) }
-    v.on_click(.DpiEdit { text: .Some("$current") })
+    v.on_click(.Pick { key: "dpi-field", value: DPI_LARGE })
 }
 
 fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
@@ -125,9 +166,22 @@ fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: P
         v.row("row", ui.Box { style: st, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
             v.spacer("dot", px(16.0), px(16.0))
             say_fill(mut v, "name", "${tr(s, "Mức", "Stage")} ${i + 1}", size, if active { F_SEMI } else { F_MED }, mix(p.mut_text, p.deep, t))
-            let shown = rolled(s, ROLL_STAGE + i, num(d, "dpi_$i"), pick(s, "dpi-drag") == 1) { n => "$n DPI" }
-            roll_say(mut v, "value", shown, size, F_SEMI, mix(p.ink, p.deep, t))
-            if active { icon(mut v, "check", .Check, 14.0, p.deep) } else { v.spacer("check", px(14.0), px(14.0)) }
+            if pick(s, "dpi-field") == i + 1 {
+                dpi_field(s, d, "edit", i, num(d, "dpi_$i"), px(96.0), if wide { 34.0 } else { 28.0 }, size, p, mut v)
+            } else {
+                let shown = rolled(s, ROLL_STAGE + i, num(d, "dpi_$i"), pick(s, "dpi-drag") == 1) { n => "$n DPI" }
+                let value = v.style(ui.Style { radius: 7.0, hover_bg: .Some(blend(p.paper, p.hover, 2.0 * p.hover_a)), transition: .Snap })
+                v.row("value-box", ui.Box { style: value, w: .Hug, align: .Center, h: px(26.0), pad: ui.Insets.xy(7.0, 0.0) }) { mut v => roll_say(mut v, "value", shown, size, F_SEMI, mix(p.ink, p.deep, t)) }
+                v.on_click(.Pick { key: "dpi-field", value: i + 1 })
+            }
+            // The stage in use stays, so that the mouse always has one.
+            if active {
+                v.row("end", ui.Box { w: px(26.0), h: px(26.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "check", .Check, 14.0, p.deep) }
+            } else if stage_max(d) > 0 {
+                btn_icon(mut v, "remove", .Close, tr(s, "Xóa mức này", "Remove this stage"), 26.0, 13.0, p.mut_text, p.paper, p, write(d, "SetStages", stages_without(d, i)))
+            } else {
+                v.spacer("end", px(26.0), px(26.0))
+            }
         }
         v.on_click(write(d, "SetActiveDpiStage", "{\"stage_index\":$i}"))
         // Above the row, so that the dot opens the palette instead of selecting the stage.
@@ -156,11 +210,22 @@ fn led_msg(d: Device, enabled: bool, mode: u64, brightness: u64, speed: u64) -> 
 
 fn light_msg(d: Device, level: u64, effect: u64) -> Msg { write(d, "SetMouseLight", "{\"level\":$level,\"mode\":$effect}") }
 
+// Everything on the mouse that shines: its own effects, the light of the whole mouse, the lamp for the DPI stage.
+fn mouse_lights(s: State, d: Device, mut v: ui.View<Msg>) {
+    let p = pal(s)
+    let w = panel_width(mut v)
+    if d.t.contains("led_effects") { mouse_rgb(s, d, w, p, mut v) }
+    if flag(d, "has_light") { mouse_light(s, d, !d.t.contains("led_effects"), w, p, mut v) }
+    if flag(d, "has_dpi_led") { mouse_led(s, d, !d.t.contains("led_effects") && !flag(d, "has_light"), w, p, mut v) }
+}
+
+fn mouse_shines(d: Device) -> bool { d.t.contains("led_effects") || flag(d, "has_light") || flag(d, "has_dpi_led") }
+
 // The light of the whole mouse: how bright, and what it does where the mouse lets that be changed.
-fn mouse_light(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+fn mouse_light(s: State, d: Device, first: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let level = std.num.min(num(d, "light_level"), 3)
     let effect = std.num.min(num(d, "light_effect"), 3)
-    group(mut v, "light", false, p) { mut v =>
+    group(mut v, "light", first, p) { mut v =>
         section_head(mut v, "head", tr(s, "Đèn chuột", "Mouse lighting"), .None, "", p)
         say(mut v, "l", tr(s, "Độ sáng", "Brightness"), 12.0, F_REG, p.mut_text)
         seg_track(mut v, "level", w, [tr(s, "Tắt", "Off"), tr(s, "Thấp", "Low"), tr(s, "Vừa", "Medium"), tr(s, "Cao", "High")], level, p) { i => light_msg(d, i, effect) }
@@ -170,12 +235,12 @@ fn mouse_light(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-fn mouse_led(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+fn mouse_led(s: State, d: Device, first: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let on = flag(d, "dpi_led_enabled")
     let mode = if num(d, "dpi_led_mode") == 2 { 2u64 } else { 1u64 }
     let bright = std.num.min(num(d, "dpi_led_brightness"), 2)
     let speed = std.num.min(num(d, "dpi_led_speed"), 2)
-    group(mut v, "led", false, p) { mut v =>
+    group(mut v, "led", first, p) { mut v =>
         switch_head(mut v, "head", tr(s, "Đèn báo DPI", "DPI indicator LED"), on, p, led_msg(d, !on, mode, bright, speed))
         let dim = v.style(ui.Style { opacity: 0.45 + 0.55 * lit(mut v, "lit", on) })
         v.col("options", ui.Box { style: dim, gap: 8.0 }) { mut v =>

@@ -2,13 +2,17 @@
 namespace gearapp
 
 @derive(Copy, Eq)
-enum Tool { Dpi, MousePerf, Buttons, Test, Light, Keymap, Hall, Advanced, KeyPerf }
+enum Tool { Dpi, MousePerf, Buttons, Test, Light, Keymap, Hall, Advanced, KeyPerf, MouseLight }
 
 fn tools_for(d: Device) -> Vec<Tool> {
     if d.kind == "mouse" {
         // Not every mouse tells what its buttons do, and some tell nothing.
         if flag(d, "unread") || (num(d, "dpi_count") == 0 && d.rates.is_empty()) { return [Tool.Test] }
-        return if mouse_slot_list(d).is_empty() { [Tool.Dpi, Tool.MousePerf, Tool.Test] } else { [Tool.Dpi, Tool.MousePerf, Tool.Buttons, Tool.Test] }
+        let tools: Vec<Tool> = [Tool.Dpi, Tool.MousePerf]
+        if mouse_shines(d) { tools.push(.MouseLight) }
+        if !mouse_slot_list(d).is_empty() { tools.push(.Buttons) }
+        tools.push(.Test)
+        return move tools
     }
     if flag(d, "has_hall_effect") { return [Tool.Hall, Tool.Advanced, Tool.Keymap, Tool.Light, Tool.KeyPerf] }
     let proto = txt(d, "proto")
@@ -17,13 +21,14 @@ fn tools_for(d: Device) -> Vec<Tool> {
     [Tool.Light]
 }
 
-// The `picks` entry which selects a tool: mouse pages 0..3, keyboard pages 0..3 and 5.
+// The `picks` entry which selects a tool: mouse pages 0..4, keyboard pages 0..3 and 5.
 fn tool_page(tool: Tool) -> (str, u64) {
     match tool {
         .Dpi => ("mouse", 0)
         .MousePerf => ("mouse", 1)
         .Buttons => ("mouse", 2)
         .Test => ("mouse", 3)
+        .MouseLight => ("mouse", 4)
         .Light => ("kb.tab", 0)
         .Keymap => ("kb.tab", 1)
         .Hall => ("kb.tab", 2)
@@ -49,6 +54,7 @@ fn tool_label(s: State, tool: Tool) -> str {
         .Buttons => tr(s, "Gán nút", "Buttons")
         .Test => tr(s, "Kiểm tra", "Test")
         .Light => tr(s, "Đèn nền", "Lighting")
+        .MouseLight => tr(s, "Đèn LED", "Lighting")
         .Keymap => tr(s, "Gán phím", "Keymap")
         .Hall => tr(s, "Phím từ", "Actuation")
         .Advanced => tr(s, "Nâng cao", "Advanced")
@@ -61,7 +67,7 @@ fn tool_icon(tool: Tool) -> Icon {
         .MousePerf | .KeyPerf => .Perf
         .Buttons => .MouseClick
         .Test => .Test
-        .Light => .Backlight
+        .Light | .MouseLight => .Backlight
         .Keymap => .Keymap
         .Hall => .Actuation
         .Advanced => .Extra

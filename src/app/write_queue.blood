@@ -69,11 +69,12 @@ fn WriteQueue.enqueue(mut q: WriteQueue, move request: Request, now: u64) -> Vec
     let key = write_key(request)
     let out: Vec<Request> = []
     let id = request.id.clone()
-    if request.op == "RefreshDevice" || request.op == "SetProfile" || request.op == "KbFactoryReset" {
-        // Edits made before a profile switch belong to the old profile.
-        let same = "$id|SetProfile|"
-        out = q.take_due(now, .Some(id.clone()), if request.op == "SetProfile" { same.clone() } else { "" })
-        q.sent.retain { w => w.request.id != id || (request.op == "SetProfile" && w.key == same) }
+    if request.op is "RefreshDevice" | "SetProfile" | "SetStages" | "KbFactoryReset" {
+        // Edits made before a profile switch belong to the old profile, and those before other stages to the old ones.
+        let once = request.op is "SetProfile" | "SetStages"
+        let same = "$id|${request.op}|"
+        out = q.take_due(now, .Some(id.clone()), if once { same.clone() } else { "" })
+        q.sent.retain { w => w.request.id != id || (once && w.key == same) }
     }
     if key.is_empty() {
         out.push(move request)
@@ -153,7 +154,7 @@ fn WriteQueue.touches_dpi(q: WriteQueue, id: str) -> bool {
     false
 }
 
-fn is_dpi_op(op: str) -> bool { op is "SetActiveDpiStage" | "SetStageDpi" | "SetProfile" }
+fn is_dpi_op(op: str) -> bool { op is "SetActiveDpiStage" | "SetStageDpi" | "SetStages" | "SetProfile" }
 
 fn WriteQueue.forget(mut q: WriteQueue, id: str) {
     q.pending.retain { w => w.request.id != id }

@@ -1061,3 +1061,24 @@ void gearapp_intro_keys(uint8_t *down, uint64_t len) {
     (void)down;
     (void)len;
 }
+
+// The two side buttons, which the ui package leaves out: 1 back or 2 forward, 4 for a press, then the
+// time in ns; 0 when there is nothing new. Listens from the first call on, on the main thread like it.
+uint64_t gearapp_side_take(void) {
+    static NSMutableArray<NSNumber *> *waiting;
+    if (!waiting) {
+        waiting = [NSMutableArray array];
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp handler:^NSEvent *(NSEvent *e) {
+            if (e.buttonNumber == 3 || e.buttonNumber == 4) {
+                uint64_t ns = (uint64_t)(e.timestamp * 1e9);
+                if (waiting.count == 64) [waiting removeObjectAtIndex:0];
+                [waiting addObject:@(ns << 3 | (e.type == NSEventTypeOtherMouseDown ? 4u : 0u) | (uint64_t)(e.buttonNumber - 2))];
+            }
+            return e;
+        }];
+    }
+    if (!waiting.count) return 0;
+    uint64_t first = waiting[0].unsignedLongLongValue;
+    [waiting removeObjectAtIndex:0];
+    return first;
+}

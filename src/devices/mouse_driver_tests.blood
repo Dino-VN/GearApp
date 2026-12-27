@@ -89,6 +89,10 @@ priv fn fake_bitmouse(mut m: FakeMouse, q: [u8]) {
     for i in 0..payload.len() { r[7 + i] = payload[i] }
     let read_only = (q[6] is 7 | 9 | 15 | 23 | 26 | 28 | 35 | 74 | 129 | 136 | 137 | 177) || (q[6] == 37 && q[8] == 0)
     if !read_only { m.writes.push([q[5], q[6], q[3], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15], q[16], q[17]]) }
+    if q[6] == 2 {
+        for i in 0..8u64 { m.memory[3 + mval(q, 8) * 8 + i] = q[9 + i] }
+        if q[17] == 1 { m.memory[1] = q[8] }
+    }
     // Status 2 only acknowledges the request.
     let ack = r.clone()
     ack[2] = 2
@@ -104,7 +108,7 @@ priv fn fake_logitech(mut m: FakeMouse, q: [u8]) {
     let call = mval(q, 2) * 256 + mval(q, 3) / 16
     let sector = if q[4] == 1 { 16 + mval(q, 5) } else { mval(q, 5) }
     let payload: Vec<u8> = match call {
-        0x000 => match mbe(q, 4) { 3 => [1], 0x1004 => [2], 0x8060 => [3], 0x8100 => [4], 0x8071 => [if m.small { 5 } else { 0 }], _ => [0] }
+        0x000 => match mbe(q, 4) { 3 => [1], 0x1004 => [2], 0x8060 => [3], 0x8100 => [4], 0x8071 => [if m.small { 5 } else { 0 }], 0x8081 => [if m.small { 6 } else { 0 }], _ => [0] }
         0x001 => [4, 2, 0xaa]
         0x100 => [1, 0xde, 0xad, 0xbe, 0xef, 0, 8, 0xc0, 0x8b]
         0x101 => [0, 0x4d, 0x50, 0x4d, 0x7f, 3, 0, 0x10]
@@ -125,7 +129,7 @@ priv fn fake_logitech(mut m: FakeMouse, q: [u8]) {
     }
     if call == 0x403 { m.profile = q[5] - 1 }
     if call == 0x40c { m.stage = q[4] }
-    if call == 0x501 { m.writes.push([b for b in q[2..17]]) }
+    if call is 0x501 | 0x505 | 0x601 | 0x607 { m.writes.push([b for b in q[2..17]]) }
     if call is 0x302 | 0x401 | 0x403 | 0x406 | 0x408 | 0x40c { m.writes.push([q[2], q[3] / 16, q[4], q[5], q[6], q[7], q[8], q[9]]) }
     m.replies.push(move r)
 }
@@ -621,6 +625,7 @@ test "Logitech G102 has small sectors, and its light is kept in them" {
         assert num(d, "dpi_count") == 4 && num(d, "dpi_3") == 3200 && num(d, "polling_rate_hz") == 1000
         assert mouse_slot_list(d) == [0u64, 1, 2, 3, 4, 5]
         assert txt(d, "binding_4") == "KeyCombo { modifiers: 5, keycode: 227 }" && txt(d, "binding_5") == "DpiCycle"
+        assert txt(d, "paint") == "black" && logi_paint(0xc09d, 9) == "lilac" && logi_paint(0xc084, 0) == "white" && logi_paint(0xc099, 1) == "white" && logi_paint(0xc09d, 77).is_empty()
         assert num(d, "led_mode") == LED_CYCLE && num(d, "led_ms") == 5500 && num(d, "led_brightness") == 26
         assert !mouse_usb_send(1, mut d, "SetAngleSnapping", r#"{"enabled":true}"#)
 
@@ -651,11 +656,59 @@ test "Logitech G102 has small sectors, and its light is kept in them" {
     std.hot.box_drop<FakeMouse>(state)
 }
 
+test "the three lamps of the G102 each get a color, and get it again when plugged in" {
+    let state = std.hot.box_new<FakeMouse>(g102_mouse())
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc09d)
+        d.n.insert("hidpp_id", 0xc09d)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d)
+        assert tools_for(d).contains(Tool.MouseLight)
+        let args = r#"{"mode":15,"color":[255,0,0,0,200,0,0,0,100],"brightness":50,"ms":5000,"level":0}"#
+        assert mouse_usb_send(1, mut d, "SetMouseLed", args)
+        let w = take_writes(state)
+        assert w[w.len() - 2] == [6u8, 0x18, 1, 128, 0, 0, 2, 0, 100, 0, 3, 0, 0, 50, 255] && w[w.len() - 1][0] == 6 && w[w.len() - 1][1] == 0x78
+        assert num(d, "led_mode") == LED_ZONES && num(d, "led_zone_0") == 0xff0000 && num(d, "led_zone_2") == 100
+        // The same color in the middle once more leaves the memory alone.
+        let before = w.len()
+        assert mouse_usb_send(1, mut d, "SetMouseLed", r#"{"mode":15,"color":[0,0,255,0,200,0,0,0,100],"brightness":50,"ms":5000,"level":0}"#)
+        w = take_writes(state)
+        for one in w { assert !(one[0] == 4 && one[1] is 6 | 7 | 8) }
+        assert w.len() < before
+
+        // Plugged in anew the mouse only knows the color in the middle.
+        assert mouse_usb_probe(1, mut d)
+        assert num(d, "led_mode") == LED_STATIC && num(d, "led_color") == 0x00ff00
+        let core = Core {}
+        let s = State {}
+        s.prefs.mouse_lamps.insert(d.id.clone(), args.clone())
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, MS)
+        assert num(core.real.devices[0], "led_mode") == LED_ZONES
+        let sent = core.writes.flush_due(1000 * MS)
+        assert sent.len() == 1 && sent[0].args == args
+        // Refused once, it is not asked over and over.
+        core.on_hid(mut s, .Rejected { id: d.id.clone(), op: "SetMouseLed" }, 2000 * MS)
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 2001 * MS)
+        assert core.writes.pending.is_empty() && num(core.real.devices[0], "led_mode") == LED_STATIC
+        // Another light, chosen in another program, stays.
+        core.dark.clear()
+        d.n.insert("led_mode", LED_WAVE)
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 9000 * MS)
+        assert core.writes.pending.is_empty()
+
+        assert !mouse_usb_send(1, mut d, "SetMouseLed", r#"{"mode":15,"color":[255,0,0],"brightness":50,"ms":5000,"level":0}"#)
+        keep_lamps(mut s, Request { id: d.id.clone(), op: "SetMouseLed", args: r#"{"mode":1,"color":[1,2,3]}"# })
+        assert s.prefs.mouse_lamps.is_empty()
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
 test "every effect of the G102 reads back as it was written" {
     for id in [0xc084u64, 0xc09d] {
         let d = Device {}
-        d.t.insert("led_effects", if id == 0xc084 { "0 1 3 10" } else { "0 1 3 4 10 14" })
+        d.t.insert("led_effects", if id == 0xc084 { "0 1 3 10" } else { "0 1 15 3 4 10 14" })
         for mode in led_effects(d) {
+            if mode == LED_ZONES { continue }
             for bright in [1u64, 37, 100] {
                 logi_apply_led(mut d, logi_led_entry(MouseArgs { mode, color: [255, 64, 0], brightness: bright, ms: 12500, level: 1 }))
                 assert num(d, "led_mode") == mode
@@ -716,4 +769,78 @@ test "demo mice follow the same rules without touching USB" {
     assert mouse_demo_send(mut d, "SetButtonBinding", r#"{"slot":"Dpi","binding":"Mute"}"#)
     assert txt(d, "binding_5") == "Mute"
     assert !mouse_demo_send(mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":99999}"#)
+}
+
+test "COMPX stages are added up to eight and removed, and the others keep their records" {
+    let state = std.hot.box_new<FakeMouse>(compx_mouse())
+    provide { FakePort(state) } {
+        let d = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut d) && stage_max(d) == 8
+        // The second stage with another DPI from top to bottom, which the program does not show.
+        let uneven = compx_encode_stage("Paw3950Ultra", 800, 1000)
+        let m = std.hot.box_take<FakeMouse>(state)
+        put_bytes(mut m, 16, uneven)
+        std.hot.box_put<FakeMouse>(state, move m)
+        assert mouse_usb_send(1, mut d, "SetStages", stages_without(d, 0))
+        assert num(d, "dpi_count") == 3 && num(d, "dpi_0") == 800 && num(d, "dpi_2") == 42000 && num(d, "active_dpi_index") == 0 && num(d, "color_0") == 0x010203
+        m = std.hot.box_take<FakeMouse>(state)
+        assert m.memory.slice(12, 16) == uneven && m.memory.slice(2, 6) == [3u8, 0x52, 0, 0x55] && m.memory[0] == 16
+        std.hot.box_put<FakeMouse>(state, move m)
+        for want in 4..9u64 {
+            assert mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d))
+            assert num(d, "dpi_count") == want && num(d, "active_dpi_index") == 0 && num(d, "dpi_1") == 1600
+        }
+        assert num(d, "dpi_3") == 800 && num(d, "dpi_4") == 1600
+        let _writes = take_writes(state)
+        // No ninth, none at all, not beyond the sensor, and none in use that is not there.
+        for args in [stages_with_one_more(d), "{\"stages\":[],\"colors\":[],\"stage_index\":0}", stages_args([99999], [0], 0), stages_args([800], [0], 1), stages_args([800, 900], [0], 0)] {
+            assert !mouse_usb_send(1, mut d, "SetStages", args)
+        }
+        assert take_writes(state).is_empty()
+        // The one in use moves up with its place.
+        assert mouse_usb_send(1, mut d, "SetActiveDpiStage", "{\"stage_index\":3}") && mouse_usb_send(1, mut d, "SetStages", stages_without(d, 1))
+        assert num(d, "dpi_count") == 7 && num(d, "active_dpi_index") == 2 && num(d, "dpi_2") == 800
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "BitMouse counts the stages that have a DPI, and clears the place of one that is removed" {
+    let mouse = FakeMouse { kind: .BitMouse }
+    // The mouse says one stage, but has three.
+    put_bytes(mut mouse, 1, [1, 1, 0x90, 1, 0x90, 1, 0, 0, 255, 0, 0x20, 3, 0x20, 3, 240, 128, 16, 0, 0x40, 6, 0x40, 6, 1, 2, 3, 0])
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        let d = fake_device("BitMouse", 0x373b, 0x11dc)
+        assert mouse_usb_probe(1, mut d) && num(d, "dpi_count") == 3 && num(d, "active_dpi_index") == 1
+        assert mouse_usb_send(1, mut d, "SetStages", stages_without(d, 0))
+        assert num(d, "dpi_count") == 2 && num(d, "dpi_0") == 800 && num(d, "color_0") == 0x1080f0 && num(d, "active_dpi_index") == 0
+        let w = take_writes(state)
+        assert w.len() == 4 && w[2] == [1u8, 2, 12, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0] && w[3] == [1u8, 2, 12, 10, 0, 0x20, 3, 0x20, 3, 240, 128, 16, 0, 1]
+        assert mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d))
+        assert num(d, "dpi_count") == 3 && num(d, "dpi_2") == 3200 && num(d, "active_dpi_index") == 0
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "Logitech has five stages in its memory and none to add without one" {
+    let state = std.hot.box_new<FakeMouse>(logi_mouse(false))
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc08b)
+        d.n.insert("hidpp_id", 0xc08b)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d) && num(d, "dpi_count") == 4 && stage_max(d) == 5
+        assert mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d))
+        assert num(d, "dpi_count") == 5 && num(d, "dpi_4") == 3200 && num(d, "active_dpi_index") == 1
+        assert !mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d))
+        assert mouse_usb_send(1, mut d, "SetStages", stages_without(d, 0)) && mouse_usb_send(1, mut d, "SetStages", stages_without(d, 3))
+        assert num(d, "dpi_count") == 3 && num(d, "dpi_0") == 800 && num(d, "active_dpi_index") == 0
+        let m = std.hot.box_take<FakeMouse>(state)
+        let raw = m.memory.slice(256, 512)
+        std.hot.box_put<FakeMouse>(state, move m)
+        // It starts with the same DPI as before, and the rest of the sector is untouched.
+        assert logi_crc_valid(raw) && raw[1] == 0 && mle(raw, 9) == 0 && mle(raw, 11) == 0 && raw[200] == 0x77
+        d.n.insert("onboard", 0)
+        assert stage_max(d) == 0 && !mouse_supports(d, "SetStages")
+    }
+    std.hot.box_drop<FakeMouse>(state)
 }

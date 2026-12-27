@@ -30,7 +30,7 @@ fn coalesce(raw: Vec<Request>) -> Vec<Request> {
     let epoch = 0u64
     for request in raw {
         let key = write_key(request)
-        if key.is_empty() || request.op == "SetProfile" {
+        if key.is_empty() || (request.op is "SetProfile" | "SetStages") {
             let last = out.len()
             let repeated = last > 0 && out[last - 1].op == request.op && out[last - 1].id == request.id && request.op != "KbSetMagnetismReport"
             if repeated { out[last - 1] = request.clone() } else { out.push(request.clone()); keys.push("") }

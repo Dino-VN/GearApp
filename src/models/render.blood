@@ -33,6 +33,8 @@ struct Raster {
     right: u64 = 0
     top: u64 = 0
     bottom: u64 = 0
+    /// The pixels with a share of the light.
+    shining: Vec<u32> = []
 }
 
 const FOCAL: f32 = 1.79
@@ -144,41 +146,59 @@ fn put_pixel(mut pixels: [u8], at: u64, c: M3, alpha: u8) {
     pixels[at * 4 + 3] = alpha
 }
 
+// One pixel out of its samples, and the part it shows. Tells whether the light of the mouse has a share in it.
+fn render_pixel(r: Raster, mesh: MouseMesh, pose: Pose, looks: Looks, art: Art, camera: Camera, x: u64, y: u64, mut pixels: Vec<u8>, mut parts: Vec<u8>) -> bool {
+    let w = pose.size
+    let center = w.to_f32() * 0.5
+    let samples = if pose.fine { 2u64 } else { 1u64 }
+    let part = PART_NONE
+    let near = 0.0f32
+    let sum = M3 {}
+    let count = 0u64
+    let shines = false
+    for i in 0..samples {
+        let row = y * samples + i
+        let at = row * w + x
+        let depth = r.depth[at]
+        if depth == 0.0 { continue }
+        let px = x.to_f32() + sample_offset(pose.fine, row)
+        let py = (row.to_f32() + 0.5) / samples.to_f32()
+        let (hit, c) = shade_sample(r, mesh, looks, art, camera, at, M3 { x: center - px, y: py - center, z: w.to_f32() * FOCAL })
+        if depth > near {
+            near = depth
+            part = hit
+        }
+        if hit == G403_LIGHT { shines = true }
+        sum = M3 { x: sum.x + c.x, y: sum.y + c.y, z: sum.z + c.z }
+        count += 1
+    }
+    if count == 0 { return false }
+    let k = 1.0 / count.to_f32()
+    parts[y * w + x] = part
+    put_pixel(mut pixels, y * w + x, M3 { x: sum.x * k, y: sum.y * k, z: sum.z * k }, if count == samples { 255 } else { 128 })
+    shines
+}
+
 // Straight-alpha RGBA of `pose.size` squared, plus the part under every pixel for picking.
 fn render_mesh(mut r: Raster, mesh: MouseMesh, pose: Pose, looks: Looks, art: Art, mut pixels: Vec<u8>, mut parts: Vec<u8>) {
     if r.pose != .Some(pose) { raster_geometry(mut r, mesh, pose) }
     let w = pose.size
     let camera = camera_of(pose)
-    let center = w.to_f32() * 0.5
-    let focal = w.to_f32() * FOCAL
     pixels = Vec.filled<u8>(w * w * 4, 0)
     parts = Vec.filled<u8>(w * w, PART_NONE)
-    let samples = if pose.fine { 2u64 } else { 1u64 }
+    let shining: Vec<u32> = []
     for y in r.top..r.bottom {
         for x in r.left..r.right {
-            let part = PART_NONE
-            let near = 0.0f32
-            let sum = M3 {}
-            let count = 0u64
-            for i in 0..samples {
-                let row = y * samples + i
-                let at = row * w + x
-                let depth = r.depth[at]
-                if depth == 0.0 { continue }
-                let px = x.to_f32() + sample_offset(pose.fine, row)
-                let py = (row.to_f32() + 0.5) / samples.to_f32()
-                let (hit, c) = shade_sample(r, mesh, looks, art, camera, at, M3 { x: center - px, y: py - center, z: focal })
-                if depth > near {
-                    near = depth
-                    part = hit
-                }
-                sum = M3 { x: sum.x + c.x, y: sum.y + c.y, z: sum.z + c.z }
-                count += 1
-            }
-            if count == 0 { continue }
-            let k = 1.0 / count.to_f32()
-            parts[y * w + x] = part
-            put_pixel(mut pixels, y * w + x, M3 { x: sum.x * k, y: sum.y * k, z: sum.z * k }, if count == samples { 255 } else { 128 })
+            if render_pixel(r, mesh, pose, looks, art, camera, x, y, mut pixels, mut parts) { shining.push((y * w + x).to_u32()) }
         }
+    }
+    r.shining = move shining
+}
+
+// Only the light, in the picture that `render_mesh` made last.
+fn render_light(r: Raster, mesh: MouseMesh, pose: Pose, looks: Looks, art: Art, mut pixels: Vec<u8>, mut parts: Vec<u8>) {
+    let camera = camera_of(pose)
+    for at in r.shining {
+        let _ = render_pixel(r, mesh, pose, looks, art, camera, at.to_u64() % pose.size, at.to_u64() / pose.size, mut pixels, mut parts)
     }
 }

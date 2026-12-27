@@ -71,6 +71,12 @@ test "shell colors keep the first official color as default" {
     let s = State {}
     let d = Device { id: "m", name: "ATK F1 Ultimate 2.0", kind: "mouse" }
     assert shell_color(s, d) == 0x141414
+    let own = Device { id: "g", name: "Logitech G102 Lightsync" }
+    assert shell_color_id(s, own) == "black"
+    own.t.insert("paint", "blue")
+    assert shell_color_id(s, own) == "blue"
+    s.prefs.mouse_colors.insert("g", "white")
+    assert shell_color_id(s, own) == "white"
     s.prefs.mouse_colors.insert("m", "lev")
     assert shell_color(s, d) == 0x38a6f6
 }
@@ -120,7 +126,7 @@ test "a photo that fails is asked for again later, and late ones are dropped" {
 test "dragging orbits, clicking a part opens the button tool" {
     let s = State {}
     let pose = Pose { yaw: 0.0, pitch: 0.0, size: 2, fine: false }
-    s.model.frame = .Some(Frame { pose, rgb: 0, hover: PART_NONE, pressed: 0, light: 0 })
+    s.model.frame = .Some(Frame { pose, rgb: 0, hover: PART_NONE, pressed: 0, glow: MouseGlow {} })
     s.model.parts = [PART_SHELL, 4, PART_NONE, PART_NONE]
     orbit(mut s, .Move { x: 150.0, y: 10.0, size: 200.0 })
     assert s.model.hover == 4
@@ -160,6 +166,40 @@ test "model projects synthetic triangle into transparent RGBA and pick mask" {
     assert pixels[3] == 0
     assert parts[32 * 64 + 32] != PART_NONE
     assert pixels[(32 * 64 + 32) * 4 + 3] == 255
+}
+
+test "a light that moves gives the same picture as drawing everything again" {
+    let d = Device {}
+    d.t.insert("led_effects", "0 1 15 3 4 10 14")
+    for (key, value) in [("led_brightness", 80u64), ("led_ms", 5000), ("led_zone_0", 0xff0000), ("led_zone_1", 0x00ff00), ("led_zone_2", 0x0000ff)] { d.n.insert(key.clone(), value) }
+    let raw = std.bytes.Bytes.new()
+    raw.push_u32_le(3)
+    raw.push_u32_le(1)
+    for f in [-40.0f32,-1.0,-30.0,40.0,30.0,1.0] { raw.push_u32_le(std.f32.to_bits(f)) }
+    for pair in [(32769u16,32769u16),(32767u16,32769u16),(0u16,32767u16)] {
+        raw.push_u16_le(pair.0)
+        raw.push_u16_le(pair.1)
+        raw.push_u16_le(0)
+        raw.push_bytes([0,0,G403_LIGHT])
+    }
+    raw.push_bytes([0, 2, 2])
+    let mesh = gm_mesh(raw.view_of(), "g102")
+    let pose = Pose { yaw: 0.0, pitch: 0.0, size: 64, fine: true }
+    let looks = Looks { parts: finishes(mesh.shape, 0x80ff80, PART_NONE, 0) }
+    let r = Raster {}
+    let (pixels, parts): (Vec<u8>, Vec<u8>) = ([], [])
+    render_mesh(mut r, mesh, pose, looks, Art {}, mut pixels, mut parts)
+    assert !r.shining.is_empty()
+    let dark = pixels.clone()
+    for mode in [LED_ZONES, LED_CYCLE, LED_WAVE, LED_BREATH, LED_BLEND] {
+        d.n.insert("led_mode", mode)
+        assert glow_moves(mode) == (glow_of_mouse(d, 0) != glow_of_mouse(d, 1300)) && glow_of_mouse(d, 0) == glow_of_mouse(d, 5000)
+        looks.glow = glow_of_mouse(d, 1300)
+        render_light(r, mesh, pose, looks, Art {}, mut pixels, mut parts)
+        let (again, same): (Vec<u8>, Vec<u8>) = ([], [])
+        render_mesh(mut r, mesh, pose, looks, Art {}, mut again, mut same)
+        assert pixels == again && parts == same && pixels != dark
+    }
 }
 
 test "the models of an installed app are found beside the program" {

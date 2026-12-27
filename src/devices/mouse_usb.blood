@@ -190,11 +190,33 @@ struct MouseArgs {
     secs: u64 = 0
     level: u64 = 255
     color: Vec<u8> = []
+    /// All DPI stages, for `SetStages`, and their colors as 0xRRGGBB.
+    stages: Vec<u64> = []
+    colors: Vec<u64> = []
     slot: u64 = 255
     bind: MouseBind = MouseBind {}
 }
 
+/// How many DPI stages the memory of this mouse has room for; 0 when their number cannot be changed.
+fn stage_max(d: Device) -> u64 {
+    let count = num(d, "dpi_count")
+    if count == 0 { return 0 }
+    match txt(d, "usb_kind") {
+        // Without memory of its own only the DPI in use can be set.
+        "HID++" => if flag(d, "onboard") { 5 } else { 0 }
+        "SharkR" => 6
+        // Eight places in the report, of which these mice use six.
+        "Shark" => if txt(d, "shark_layout").is_empty() { 0 } else if num(d, "stage_mask") > 63 { 8 } else { 6 }
+        // The maker's program offers five; a record with more keeps them.
+        "Bloody" => std.num.max(count, 5)
+        "COMPX" => 8
+        "BitMouse" => 8
+        _ => if flag(d, "is_logitech") || flag(d, "no_stage_colors") { 5 } else { 8 }
+    }
+}
+
 fn mouse_supports(d: Device, op: str) -> bool {
+    if op == "SetStages" { return stage_max(d) > 0 }
     if op == "SetMouseLed" { return d.t.contains("led_effects") }
     if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
     if flag(d, "is_logitech") {
@@ -235,6 +257,7 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
     let valid = match op {
         "SetStageDpi" => stage && a.dpi >= num(d, "min_dpi") && a.dpi <= num(d, "max_dpi")
         "SetActiveDpiStage" => stage
+        "SetStages" => stages_valid(d, a)
         "SetStageColor" => stage && a.color.len() == 3
         "SetProfile" => a.profile < num(d, "profile_count")
         "SetPollingRate" => d.rates.contains(a.hz)
@@ -252,9 +275,38 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         _ => false
     }
     if !valid { return .None }
-    if op == "SetStageDpi" { a.dpi = sensor_snap_dpi(txt(d, "sensor_kind"), a.dpi) }
+    if op == "SetStageDpi" { a.dpi = mouse_step(d, a.dpi) }
+    if op == "SetStages" { for k in 0..a.stages.len() { a.stages[k] = mouse_step(d, a.stages[k]) } }
     .Some(move a)
 }
+
+/// The nearest DPI the sensor has. A demo mouse only tells its limits.
+fn mouse_step(d: Device, dpi: u64) -> u64 {
+    if d.t.contains("sensor_kind") { return sensor_snap_dpi(txt(d, "sensor_kind"), dpi) }
+    std.num.clamp((dpi + 25) / 50 * 50, num(d, "min_dpi"), num(d, "max_dpi"))
+}
+
+fn stages_valid(d: Device, a: MouseArgs) -> bool {
+    let n = a.stages.len()
+    if n == 0 || n > stage_max(d) || a.colors.len() != n || a.stage_index >= n { return false }
+    for k in 0..n { if a.stages[k] < num(d, "min_dpi") || a.stages[k] > num(d, "max_dpi") || a.colors[k] > 0xffffff { return false } }
+    true
+}
+
+/// Which stage of `old` a stage of the new list was, `old.len()` for a new one. What the program does not
+/// show, as another DPI from top to bottom, can then be kept.
+fn stage_source(old: [u64], new: [u64], k: u64) -> u64 {
+    let from = 0u64
+    for i in 0..k + 1 {
+        let at = from
+        while at < old.len() && old[at] != new[i] { at += 1 }
+        if i == k { return at }
+        if at < old.len() { from = at + 1 }
+    }
+    old.len()
+}
+
+fn color_bytes(rgb: u64) -> Vec<u8> { [mbyte(rgb / 65536), mbyte(rgb / 256), mbyte(rgb)] }
 
 // Mirrors an accepted command into the snapshot.
 fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
@@ -263,6 +315,14 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
         "SetActiveDpiStage" => d.n.insert("active_dpi_index", a.stage_index)
         "SetStageDpi" => d.n.insert("dpi_${a.stage_index}", a.dpi)
         "SetStageColor" => d.n.insert("color_${a.stage_index}", mval(a.color, 0) * 65536 + mbe(a.color, 1))
+        "SetStages" => {
+            d.n.insert("dpi_count", a.stages.len())
+            d.n.insert("active_dpi_index", a.stage_index)
+            for k in 0..a.stages.len() {
+                d.n.insert("dpi_$k", a.stages[k])
+                d.n.insert("color_$k", a.colors[k])
+            }
+        }
         "SetPollingRate" => d.n.insert("polling_rate_hz", a.hz)
         "SetProfile" => d.n.insert("profile_index", a.profile)
         "SetLod" => d.n.insert("lod_level", a.level)
@@ -282,7 +342,11 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
         }
         "SetMouseLed" => {
             d.n.insert("led_mode", a.mode)
-            d.n.insert("led_color", mval(a.color, 0) * 65536 + mbe(a.color, 1))
+            if a.mode == LED_ZONES {
+                for i in 0..3u64 { d.n.insert("led_zone_$i", mval(a.color, i * 3) * 65536 + mbe(a.color, i * 3 + 1)) }
+            } else {
+                d.n.insert("led_color", mval(a.color, 0) * 65536 + mbe(a.color, 1))
+            }
             d.n.insert("led_brightness", a.brightness)
             d.n.insert("led_ms", a.ms)
             d.n.insert("led_way", a.level)
@@ -322,8 +386,8 @@ fn mouse_usb_send(h: u64, mut d: Device, op: str, args: str) -> bool needs { Mou
     }
     if !ok { return false }
     mouse_apply(mut d, op, request)
-    // Another onboard profile brings its own stages, rate and buttons.
-    if op == "SetProfile" { let _synced = mouse_usb_probe(h, mut d) }
+    // Another onboard profile brings its own stages, rate and buttons; of new stages only what the mouse kept is shown.
+    if op is "SetProfile" | "SetStages" { let _synced = mouse_usb_probe(h, mut d) }
     true
 }
 

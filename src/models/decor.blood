@@ -58,8 +58,8 @@ struct Looks {
     grip: Option<Finish> = .None
     /// The lamps of the Bloody A60, each with a color of its own.
     lamps: bool = false
-    /// How bright the light of the G102 shows every color at once; 0 when it has a single one.
-    rainbow: f32 = 0.0
+    /// The light of the G102, off when there is none.
+    glow: MouseGlow = MouseGlow {}
 }
 
 fn load_art() -> Art {
@@ -118,7 +118,7 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
 fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
     if looks.lamps && part == A60_LIGHT { return a60_lamp(p) }
-    if looks.rainbow > 0.0 && part == G403_LIGHT { return g102_lamp(p, looks.rainbow) }
+    if looks.glow.mode != LED_NONE && part == G403_LIGHT { return g102_lamp(looks.glow, looks.parts[G403_LIGHT.to_u64()], p) }
     let f = looks.parts[part.to_u64()]
     let main = part == PART_SHELL || part < PART_WHEEL
     let u = 0.5 - p.x / 64.245
@@ -147,30 +147,56 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     f
 }
 
-// Red at the thumb, over yellow and green at the tail, to violet on the other side.
-fn g102_lamp(p: M3, bright: f32) -> Finish {
+/// The light of a mouse as it is set, at one moment. `turn` is how far its round has come, in thousandths.
+@derive(Copy, Eq)
+struct MouseGlow { mode: u64 = 0, bright: u64 = 0, left: u32 = 0, mid: u32 = 0, right: u32 = 0, back: bool = false, turn: u64 = 0 }
+
+/// How often the picture of a moving light changes, in milliseconds.
+const GLOW_STEP: u64 = 50
+
+fn glow_moves(mode: u64) -> bool { mode is LED_CYCLE | LED_WAVE | LED_BREATH | LED_BLEND }
+
+fn glow_of_mouse(d: Device, now_ms: u64) -> MouseGlow {
+    if !d.t.contains("led_effects") { return MouseGlow {} }
+    let mode = num(d, "led_mode")
+    let one = num(d, "led_color").to_u32()
+    let zones = mode == LED_ZONES
+    let ms = std.num.max(num(d, "led_ms", 5000), GLOW_STEP)
+    MouseGlow {
+        mode, bright: num(d, "led_brightness", 100)
+        left: if zones { led_zone(d, 0) } else { one }
+        mid: if zones { led_zone(d, 1) } else { one }
+        right: if zones { led_zone(d, 2) } else { one }
+        back: num(d, "led_way") == 1
+        turn: if glow_moves(mode) { now_ms % ms / GLOW_STEP * GLOW_STEP * 1000 / ms } else { 0 }
+    }
+}
+
+// The band runs from the thumb over the tail to the other side. The logo lies over the lamp in the middle,
+// with a little of both others.
+fn g102_lamp(g: MouseGlow, unlit: Finish, p: M3) -> Finish {
+    // 1 at the left end of the light, 0 in the middle, -1 at the right end.
     let side = std.f32.clamp(p.x / 12.0, -1.0, 1.0) * std.f32.clamp((p.z + 63.8) / 66.0, 0.0, 1.0)
-    dimmed(lamp(hue_rgb(0.42 - 0.42 * side, 0.9)), bright)
+    let turn = g.turn.to_f32() / 1000.0
+    // The eye makes a dim light brighter than it is.
+    let bright = 0.3 + 0.7 * g.bright.to_f32() / 100.0
+    match g.mode {
+        LED_CYCLE => dimmed(lamp(hue_rgb(turn, 1.0)), bright)
+        LED_WAVE => dimmed(lamp(hue_rgb(0.42 - 0.42 * side + if g.back { turn } else { 0.0 - turn }, 1.0)), bright)
+        // The lamps at the sides follow the one in the middle.
+        LED_BLEND => dimmed(lamp(hue_rgb(turn - 0.16 * std.f32.abs(side), 1.0)), bright)
+        LED_BREATH => over(unlit, dimmed(lamp(g.mid), bright), 0.5 - 0.5 * std.f32.cos(turn * std.f32.TAU))
+        _ => {
+            let k = std.f32.abs(side)
+            let f = lamp(g.mid)
+            f.diffuse = between(f.diffuse, linear_rgb(if side > 0.0 { g.left } else { g.right }), k * k * (3.0 - 2.0 * k))
+            dimmed(f, bright)
+        }
+    }
 }
 
 fn dimmed(f: Finish, k: f32) -> Finish {
     Finish { diffuse: M3 { x: f.diffuse.x * k, y: f.diffuse.y * k, z: f.diffuse.z * k }, ..f }
-}
-
-/// The light of the mouse as it is set, which the picture shows: 0 for one that cannot be set.
-fn light_code(d: Device) -> u64 {
-    if !d.t.contains("led_effects") { return 0 }
-    let mode = num(d, "led_mode")
-    let color = if led_has_color(mode) { num(d, "led_color") } else { 0 }
-    1 + 2 * (mode + 16 * (num(d, "led_brightness", 100) + 128 * color))
-}
-
-fn light_up(mut looks: Looks, code: u64) {
-    let mode = code / 2 % 16
-    if code == 0 || mode == LED_NONE { return }
-    // The eye makes a dim light brighter than it is.
-    let bright = 0.3 + 0.7 * (code / 32 % 128).to_f32() / 100.0
-    if led_has_color(mode) { looks.parts[G403_LIGHT.to_u64()] = dimmed(lamp((code / 4096).to_u32()), bright) } else { looks.rainbow = bright }
 }
 
 fn between(a: M3, b: M3, t: f32) -> M3 {

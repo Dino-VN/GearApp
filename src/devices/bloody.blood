@@ -417,12 +417,29 @@ fn bloody_select(h: u64, d: Device, w: Vec<u64>, stage: u64) -> bool needs { Mou
     bloody_tell(h, d, BLOODY_APPLY_DPI, [], [mbyte(w[4]), mbyte(stage), mbyte(x), mbyte(y), mbyte(w[8 + stage * 3]), mbyte(w[BLOODY_RATE_AT]), mbyte(x / 256), mbyte(y / 256)])
 }
 
+fn bloody_set_stages(h: u64, d: Device, m: BloodyMemory, a: MouseArgs) -> bool needs { MousePort } {
+    let sensor = txt(d, "sensor_kind")
+    let count = std.num.min(m.dpi[4], 7) + 1
+    let old: Vec<u64> = [bloody_decode(sensor, m.dpi[6 + k * 3], m.dpi[8 + k * 3], false) for k in 0..count]
+    let w = m.dpi.clone()
+    for k in 0..a.stages.len() {
+        let from = stage_source(old, a.stages, k)
+        if from < count { for i in 0..3u64 { w[6 + k * 3 + i] = m.dpi[6 + from * 3 + i] } } else { bloody_put_stage(mut w, sensor, k, a.stages[k]) }
+    }
+    w[4] = a.stages.len() - 1
+    w[5] = a.stage_index
+    bloody_seal(mut w)
+    if w != m.dpi_now && !bloody_write(h, d, m.dpi_at, m.dpi_now, w, 1) { return false }
+    bloody_select(h, d, w, a.stage_index)
+}
+
 fn bloody_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     if op == "SetMouseLight" && (a.mode == num(d, "light_effect") || !flag(d, "light_effects")) { return bloody_set_brightness(h, d, a.level) }
     // Every edit starts from what the mouse has, so that everything else survives.
     let m = bloody_load(h, d)
-    if op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" {
+    if op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetStages" {
         if m.dpi.is_empty() { return false }
+        if op == "SetStages" { return bloody_set_stages(h, d, m, a) }
         let stage = if op == "SetActiveDpiStage" { a.stage_index } else { num(d, "active_dpi_index") }
         if stage > m.dpi[4] || (op == "SetStageDpi" && a.stage_index > m.dpi[4]) { return false }
         // Changing the stage often must not wear out the flash; the next edit of a value saves it.

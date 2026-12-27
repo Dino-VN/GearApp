@@ -202,10 +202,17 @@ fn bit_read_stages(h: u64, mut d: Device) needs { MousePort } {
     bit_apply_stages(mut d, bit_read_span(h, bit_target(d), 1, 7))
 }
 
+/// The stages in use are those with a DPI, as in the maker's program: the count the mouse keeps in front of them can be behind.
+fn bit_stage_count(raw: [u8]) -> u64 {
+    let count = 0u64
+    while count < 8 && mle(raw, 2 + count * 8) > 0 && mle(raw, 4 + count * 8) > 0 { count += 1 }
+    if count > 0 { count } else { std.num.clamp(mval(raw, 1), 1, 8) }
+}
+
 // Active index, stage count, then 8 bytes per stage: X and Y (little endian), B, G, R, spare.
 fn bit_apply_stages(mut d: Device, raw: [u8]) {
     if raw.len() < 66 { return }
-    let count = std.num.clamp(mval(raw, 1), 1, 8)
+    let count = bit_stage_count(raw)
     d.n.insert("dpi_count", count)
     d.n.insert("active_dpi_index", std.num.min(mval(raw, 0), count - 1))
     for k in 0..count {
@@ -346,6 +353,28 @@ fn bit_write_stage(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { Mou
     !bit_call(h, target, 2, 12, 10, bit_stage_data(k, x, y, rgb, activate)).is_empty()
 }
 
+/// Writes the stages that change; a place without DPI is not a stage. The one in use comes last.
+fn bit_set_stages(h: u64, target: u8, a: MouseArgs) -> bool needs { MousePort } {
+    let raw = bit_read_span(h, target, 1, 7)
+    if raw.len() < 66 { return false }
+    let count = bit_stage_count(raw)
+    let n = a.stages.len()
+    let old: Vec<u64> = [mle(raw, 2 + k * 8) for k in 0..count]
+    let last: Vec<u8> = []
+    for k in 0..std.num.max(n, count) {
+        let entry: Vec<u8> = bit_stage_data(k, 0, 0, [0, 0, 0], false)
+        if k < n {
+            let from = stage_source(old, a.stages, k)
+            entry = bit_stage_data(k, a.stages[k], if from < count { mle(raw, 4 + from * 8) } else { a.stages[k] }, color_bytes(a.colors[k]), false)
+        }
+        if k == a.stage_index { last = entry.clone() }
+        if entry.slice(1, 8) == raw.slice(2 + k * 8, 9 + k * 8) { continue }
+        if bit_call(h, target, 2, 12, 10, entry).is_empty() { return false }
+    }
+    last[9] = 1
+    !bit_call(h, target, 2, 12, 10, last).is_empty()
+}
+
 fn bit_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     let t = bit_target(d)
     if bit_id(h, t, false) != num(d, "mouse_id") { return false }
@@ -355,6 +384,7 @@ fn bit_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort 
         "SetActiveDpiStage" => bit_write_stage(h, d, op, a)
         "SetStageDpi" => bit_write_stage(h, d, op, a)
         "SetStageColor" => bit_write_stage(h, d, op, a)
+        "SetStages" => bit_set_stages(h, t, a)
         "SetLod" => !bit_call(h, t, 3, 4, 2, [0, mbyte(a.level - 1)]).is_empty()
         "SetProfile" => bit_set(h, t, 10, a.profile)
         "SetAngleSnapping" => bit_set(h, t, 11, on)

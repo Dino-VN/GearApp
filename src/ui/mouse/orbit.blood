@@ -15,7 +15,7 @@ enum OrbitEvent {
 
 // Everything that changes the rendered pixels.
 @derive(Copy, Eq)
-struct Frame { pose: Pose, rgb: u32, hover: u8, pressed: u32, light: u64 }
+struct Frame { pose: Pose, rgb: u32, hover: u8, pressed: u32, glow: MouseGlow }
 
 // The camera on its way to a view. It starts at the first turn of the main loop (`at` 0), after a slow load.
 @derive(Copy)
@@ -30,6 +30,7 @@ struct ModelStage {
     art: Art = Art {}
     frame: Option<Frame> = .None
     parts: Vec<u8> = []
+    pixels: Vec<u8> = []
     image: ui.ImageId = ui.ImageId.none()
     yaw: f32 = -2.4815927
     pitch: f32 = 0.81
@@ -119,6 +120,13 @@ fn glide_model(mut m: ModelStage, now: u64) -> bool {
     true
 }
 
+// Whether the picture has a light that moves by itself.
+fn model_glows(s: State) -> bool {
+    if s.hidden || s.settings || !s.prefs.show_3d_models || s.model.mesh.vertices.is_empty() { return false }
+    let .Some(i) = selected_mouse(s) else { return false }
+    s.snapshot.devices[i].t.contains("led_effects") && glow_moves(num(s.snapshot.devices[i], "led_mode"))
+}
+
 // Whether the camera is at `view` or on its way there.
 fn view_active(m: ModelStage, view: (f32, f32)) -> bool {
     let (yaw, pitch) = if m.glide is .Some(g) { (g.to_yaw, g.to_pitch) } else { (m.yaw, m.pitch) }
@@ -176,18 +184,22 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         rgb: shell_color(s, s.snapshot.devices[index])
         hover: lit_part(s)
         pressed: if held > 0 { 1u32 << (held - 1).to_u32() } else { 0 }
-        light: light_code(s.snapshot.devices[index])
+        glow: glow_of_mouse(s.snapshot.devices[index], s.now_ms)
     }
     if s.model.frame == .Some(frame) { return }
     let d = s.snapshot.devices[index].clone()
     let looks = dressing(s.model.mesh.shape, d.name, shell_color_id(s, d), frame.rgb, frame.hover, frame.pressed)
-    light_up(mut looks, frame.light)
-    let pixels = Vec.new<u8>()
-    render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut pixels, mut s.model.parts)
+    looks.glow = frame.glow
+    let only_light = if s.model.frame is .Some(old) { Frame { glow: frame.glow, ..old } == frame } else { false }
+    if only_light {
+        render_light(s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut s.model.pixels, mut s.model.parts)
+    } else {
+        render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut s.model.pixels, mut s.model.parts)
+    }
     let .Some(ix) = r.find_slot(0) else { return }
     if r.take_slot(ix) is .Some(window) {
         defer r.restore_slot(ix, move window)
-        s.model.image = window.sh.replace_image(s.model.image, pixels, frame.pose.size, frame.pose.size)
+        s.model.image = window.sh.replace_image(s.model.image, s.model.pixels, frame.pose.size, frame.pose.size)
         s.model.frame = .Some(frame)
     }
     r.invalidate_all()

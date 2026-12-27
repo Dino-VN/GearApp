@@ -2,18 +2,28 @@
 namespace gearapp
 
 @derive(Copy)
-struct MouseLed { mode: u64, color: u32, bright: u64, ms: u64, way: u64 }
+struct MouseLed { mode: u64, color: u32, bright: u64, ms: u64, way: u64, zones: [u32; 3] }
 
 /// As bright as they can be: how bright the light is has a slider of its own.
 const LED_SWATCHES: [u32; 8] = [0xff0000, 0xff8000, 0xffe600, 0x00ff40, 0x00e5ff, 0x0055ff, 0xa000ff, 0xffffff]
 
 fn mouse_led_of(d: Device) -> MouseLed {
-    MouseLed { mode: num(d, "led_mode"), color: num(d, "led_color").to_u32(), bright: num(d, "led_brightness", 100), ms: num(d, "led_ms", 5000), way: num(d, "led_way") }
+    MouseLed { mode: num(d, "led_mode"), color: num(d, "led_color").to_u32(), bright: num(d, "led_brightness", 100), ms: num(d, "led_ms", 5000), way: num(d, "led_way"), zones: [led_zone(d, 0), led_zone(d, 1), led_zone(d, 2)] }
 }
 
 fn mouse_led_args(l: MouseLed) -> str {
-    let c = rgb_parts(l.color)
-    "{\"mode\":${l.mode},\"color\":[${c[0]},${c[1]},${c[2]}],\"brightness\":${l.bright},\"ms\":${l.ms},\"level\":${l.way}}"
+    let c = ""
+    if l.mode == LED_ZONES {
+        for z in l.zones { c.push("${if c.is_empty() { "" } else { "," }}${rgb_list(z)}") }
+    } else {
+        c = rgb_list(l.color)
+    }
+    "{\"mode\":${l.mode},\"color\":[$c],\"brightness\":${l.bright},\"ms\":${l.ms},\"level\":${l.way}}"
+}
+
+fn rgb_list(rgb: u32) -> str {
+    let c = rgb_parts(rgb)
+    "${c[0]},${c[1]},${c[2]}"
 }
 
 fn mouse_led_msg(d: Device, l: MouseLed) -> Msg { write(d, "SetMouseLed", mouse_led_args(l)) }
@@ -24,6 +34,7 @@ fn mouse_led_name(s: State, effect: u64) -> str {
         3 => tr(s, "Đổi màu", "Color cycle")
         4 => tr(s, "Sóng màu", "Color wave")
         10 => tr(s, "Nhịp thở", "Breathing")
+        LED_ZONES => tr(s, "3 vùng", "3 zones")
         14 => tr(s, "Trộn màu", "Color blend")
         _ => tr(s, "Tắt", "Off")
     }
@@ -53,29 +64,74 @@ fn led_slider(mut v: ui.View<Msg>, key: str, s: State, title: str, value: str, a
     }
 }
 
+// The lamps from left to right, as they lie under the mouse. The chosen one gets the color picked below.
+fn lamp_tiles(mut v: ui.View<Msg>, s: State, l: MouseLed, at: u64, w: f32, p: Palette) {
+    let names = [tr(s, "Trái", "Left"), tr(s, "Giữa", "Middle"), tr(s, "Phải", "Right")]
+    v.row("lamps", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..3u64 {
+            let t = lit(mut v, "on$i", i == at)
+            let st = v.style(ui.Style {
+                radius: 9.0, border_w: 1.0, border: .Some(mix(p.ctrl_edge, p.active_edge, t))
+                bg: .Some(mix(p.paper, p.pale, t)), hover_bg: .Some(mix(p.soft, p.pale, t)), transition: .Snap
+            })
+            v.col("lamp$i", ui.Box { style: st, w: px((w - 12.0) / 3.0), h: px(58.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                let dot = v.style(ui.Style { radius: 4.0, bg: .Some(ink(l.zones[i])), border_w: 1.0, border: .Some(p.ctrl_edge) })
+                v.rect("color", ui.Box { style: dot, w: px((w - 12.0) / 3.0 - 28.0), h: px(8.0) })
+                say(mut v, "name", names[i], 12.5, if i == at { F_SEMI } else { F_MED }, mix(p.sub, p.deep, t))
+            }
+            v.on_click(.Pick { key: "led-lamp", value: i })
+        }
+    }
+}
+
 fn mouse_rgb(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let now = mouse_led_of(d)
     let effects = led_effects(d)
     let names = [mouse_led_name(s, e) for e in effects]
     let at: u64 = 0
     for i in 0..effects.len() { if effects[i] == now.mode { at = i } }
-    group(mut v, "rgb", false, p) { mut v =>
-        section_head(mut v, "head", tr(s, "Đèn LED", "LED lighting"), .None, if led_has_color(now.mode) { hex_color(now.color) } else { "" }, p)
+    group(mut v, "rgb", true, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Hiệu ứng", "Effect"), .None, mouse_led_name(s, now.mode), p)
         chip_flow(mut v, "effects", 5.0, w, names, at, p) { i => mouse_led_msg(d, MouseLed { mode: effects[i], ..now }) }
-        if now.mode == LED_NONE { return }
-        if led_has_color(now.mode) {
+    }
+    if now.mode == LED_NONE { return }
+    if now.mode == LED_ZONES {
+        let z = std.num.min(pick(s, "led-lamp"), 2)
+        group(mut v, "zones", false, p) { mut v =>
+            section_head(mut v, "head", tr(s, "Màu từng đèn", "Color of each lamp"), .None, hex_color(now.zones[z]), p)
+            lamp_tiles(mut v, s, now, z, w, p)
+            v.col("color", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                own_color(mut v, LED_SWATCHES, now.zones[z], true, 0.0, w, p) { rgb =>
+                    let l = now
+                    l.zones[z] = rgb
+                    mouse_led_msg(d, l)
+                }
+            }
+        }
+    }
+    if led_has_color(now.mode) {
+        group(mut v, "one", false, p) { mut v =>
+            section_head(mut v, "head", tr(s, "Màu", "Color"), .None, hex_color(now.color), p)
             v.col("color", ui.Box { gap: 10.0 }) { mut v => own_color(mut v, LED_SWATCHES, now.color, true, 0.0, w, p) { rgb => mouse_led_msg(d, MouseLed { color: rgb, ..now }) } }
         }
+    }
+    group(mut v, "how", false, p) { mut v =>
         led_slider(mut v, "bright", s, tr(s, "Độ sáng", "Brightness"), "${now.bright}%", now.bright.to_f32() / 100.0, w, p, { x =>
             mouse_led_args(MouseLed { bright: std.num.clamp(std.f32.round(x * 100.0).to_u64(), 1, 100), ..now })
         }, d.id)
-        if now.mode == LED_STATIC { return }
-        let tenths = now.ms / 100
-        let secs = "${tenths / 10}${if is_english(s) { "." } else { "," }}${tenths % 10} ${tr(s, "giây/vòng", "s per round")}"
-        led_slider(mut v, "speed", s, tr(s, "Tốc độ", "Speed"), secs, led_pace(now.ms), w, p, { x => mouse_led_args(MouseLed { ms: led_pace_ms(x), ..now }) }, d.id)
+        if glow_moves(now.mode) {
+            let tenths = now.ms / 100
+            let secs = "${tenths / 10}${if is_english(s) { "." } else { "," }}${tenths % 10} ${tr(s, "giây/vòng", "s per round")}"
+            led_slider(mut v, "speed", s, tr(s, "Tốc độ", "Speed"), secs, led_pace(now.ms), w, p, { x => mouse_led_args(MouseLed { ms: led_pace_ms(x), ..now }) }, d.id)
+        }
         if now.mode == LED_WAVE {
             seg_track(mut v, "way", w, [tr(s, "Sang phải", "To the right"), tr(s, "Sang trái", "To the left")], now.way, p) { i => mouse_led_msg(d, MouseLed { way: i, ..now }) }
         }
-        para(mut v, "kept", tr(s, "Đèn được lưu trong chuột nên giữ nguyên khi cắm sang máy khác.", "The light is saved in the mouse, so it stays the same on another computer."), 11.5, F_REG, p.mut_text, w, 15.5)
+        let kept = if now.mode == LED_ZONES {
+            tr(s, "Chuột không tự nhớ được 3 màu. GearApp gửi lại mỗi khi cắm chuột; khi GearApp không chạy, cả 3 đèn sáng theo màu ở giữa.", "The mouse cannot remember three colors. GearApp sends them again whenever it is plugged in; without GearApp all lamps show the color in the middle.")
+        } else {
+            tr(s, "Đèn được lưu trong chuột nên giữ nguyên khi cắm sang máy khác.", "The light is saved in the mouse, so it stays the same on another computer.")
+        }
+        para(mut v, "kept", kept, 11.5, F_REG, p.mut_text, w, 15.5)
     }
 }

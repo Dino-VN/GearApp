@@ -1,11 +1,13 @@
 // Center stage of a mouse: the 3D model (or a drawing), the hint, view presets and shell colors.
 namespace gearapp
 
-// The id of the chosen shell color, else the first one of the series.
+// The id of the chosen shell color, else the one the mouse has by its own word, else the first one of the series.
 fn shell_color_id(s: State, d: Device) -> str {
     let paints = color_variants(d.name)
     let chosen = s.prefs.mouse_colors.get(d.id) ?? ""
     for paint in paints { if paint.0 == chosen { return chosen } }
+    let real = txt(d, "paint")
+    for paint in paints { if paint.0 == real { return real } }
     if paints.is_empty() { "" } else { paints[0].0.clone() }
 }
 

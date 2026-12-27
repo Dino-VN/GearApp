@@ -23,6 +23,8 @@ struct Core {
     alerts: AlertMemory = AlertMemory {}
     dpi: Map<str, str> = Map.new()
     dpi_quiet: Map<str, u64> = Map.new()
+    /// Mice which refused their three colors; not asked again before they are plugged in anew.
+    dark: Vec<str> = []
     scanned: bool = false
     banner: str = ""
     banner_until: u64 = 0
@@ -54,6 +56,7 @@ fn open_view(mut s: State, name: str) {
         "perf" => ("tool", 1)
         "map" => ("tool", 2)
         "test" => ("mouse", 3)
+        "led" => ("mouse", 4)
         "key" => ("kb.tab", 2)
         "extra" => ("kb.tab", 3)
         "light" => ("kb.tab", 0)
@@ -131,6 +134,7 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
     }
     for request in core.writes.flush_due(now) {
         if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
+        if request.op == "SetMouseLed" { keep_lamps(mut s, request) }
         core.outbox.push(request.clone())
     }
     changed
@@ -186,6 +190,31 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
     for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
 }
 
+/// Three colors are gone with the cable, so the program remembers them; any other light is saved in the mouse.
+fn keep_lamps(mut s: State, request: Request) {
+    let a = std.json.Value.parse(request.args) ?? return
+    let old = s.prefs.mouse_lamps.get(request.id) ?? ""
+    let new = if arg(a, "mode") == LED_ZONES { request.args.clone() } else { "" }
+    if old == new { return }
+    if new.is_empty() { let _gone = s.prefs.mouse_lamps.remove(request.id) } else { s.prefs.mouse_lamps.insert(request.id.clone(), move new) }
+    s.effects.push(.SavePrefs)
+}
+
+/// Lights the lamps again of a mouse that was just plugged in. One that got another light elsewhere keeps that.
+fn Core.relight(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
+    core.dark.retain { id => has_device(devices, id) }
+    for i in 0..devices.len() {
+        let id = devices[i].id.clone()
+        let args = s.prefs.mouse_lamps.get(id) ?? ""
+        if args.is_empty() || !devices[i].online || num(devices[i], "led_mode") != LED_STATIC || core.dark.contains(id) { continue }
+        let .Some(a) = mouse_request(devices[i], "SetMouseLed", args) else { continue }
+        if !led_left_by(devices[i], a) { continue }
+        let request = Request { id, op: "SetMouseLed", args: args.clone() }
+        let _ = apply_to(mut devices, request)
+        for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
+    }
+}
+
 fn reset_demo_device(mut demo: Snapshot, id: str) {
     for fresh in demo_devices().devices {
         for i in 0..demo.devices.len() { if fresh.id == id && demo.devices[i].id == id { demo.devices[i] = fresh.clone() } }
@@ -206,6 +235,7 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         .Travel { id, um10 } => for i in 0..s.snapshot.devices.len() { if s.snapshot.devices[i].id == id { s.snapshot.devices[i].n.insert("travel_um10", um10) } }
         .Rejected { id, op } => {
             core.writes.forget(id)
+            if op == "SetMouseLed" { core.dark.push(id.clone()) }
             announce(mut s, refused(s), true)
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
@@ -240,6 +270,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     core.scanned = true
 
     core.writes.protect(mut snapshot.devices, now)
+    core.relight(s, mut snapshot.devices, now)
     core.note_dpi(s, snapshot.devices, now)
     if !snapshot.notice.is_empty() && snapshot.notice != core.real.notice && !s.demo { announce(mut s, snapshot.notice, true) }
     if snapshot.notice.is_empty() && s.message == NEEDS_ACCESS { s.message = ""; s.message_error = false }

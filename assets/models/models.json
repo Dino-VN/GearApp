@@ -7,7 +7,7 @@
   {"slug": "bloody-a60", "sha256": "ecb594ed7e1bd89ff15c71ad640d445df222f93bea4364969b0e14e11ab92139", "size": 397896, "app": "2.1.8", "names": []},
   {"slug": "f1-v3", "sha256": "ed60a18fd9e674d052226503c2a5c718ff3aaeca90c56b2a8833c72572b5b390", "size": 201442, "app": "", "names": []},
   {"slug": "f1", "sha256": "ecb8c74e14d063691b8e2801cbe1a27b28af27aa7cc7f88b9d12b43cbf938ab8", "size": 201955, "app": "", "names": []},
-  {"slug": "g102", "sha256": "36d2da9b19c7f7046e48d12028dc226eb26eef8bda3e355c3423dff3cd00abb4", "size": 441082, "app": "2.1.8", "names": []},
+  {"slug": "g102", "sha256": "cb707ac03040fbfe8eda6e7c5c7cf24c7dd329c146a0c4a97718d28d66afa133", "size": 407038, "app": "2.1.8", "names": []},
   {"slug": "g403", "sha256": "d145d82e2f98b4121951061b2836d113035e85089437046237391b7a93c7d116", "size": 451326, "app": "", "names": []},
   {"slug": "g502-hero", "sha256": "c29a2ad303eafc66785adf75a709c31977999c7ce568dc789706aa8acb52fa58", "size": 788472, "app": "", "names": []},
   {"slug": "g502-x", "sha256": "44a29811f8e42e2710a487124785dee4ad087e8ba6059dbd46c897678ee87495", "size": 763292, "app": "", "names": []},

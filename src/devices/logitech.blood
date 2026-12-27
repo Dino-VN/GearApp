@@ -34,6 +34,17 @@ fn logi_sensor(id: u64) -> str {
     if id is 0xc07d | 0xc332 | 0xc082 | 0xc083 | 0x405d { "Pmw3366" } else { "Hero25K" }
 }
 
+/// The color of the shell by the last byte of the model ID, as the maker's own program tells them apart.
+/// Empty where that is not known.
+fn logi_paint(id: u64, variant: u64) -> str {
+    match id {
+        0xc092 | 0xc09d => match variant { 0 | 1 | 6 => "black", 2 | 3 | 7 => "white", 4 | 5 => "blue", 8 | 9 => "lilac", _ => "" }
+        0xc084 => match variant { 0 | 3 => "white", 1 | 2 | 4 => "black", _ => "" }
+        0xc099 | 0xc098 | 0x409f => match variant { 0 => "black", 1 => "white", _ => "" }
+        _ => ""
+    }
+}
+
 fn logi_receiver(pid: u64) -> bool {
     pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d
 }
@@ -221,7 +232,7 @@ fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     d.n.insert("sleep_secs", 300)
     if logi_g102(id) {
         d.n.insert("no_angle_snapping", 1)
-        d.t.insert("led_effects", if id == 0xc084 { "0 1 3 10" } else { "0 1 3 4 10 14" })
+        d.t.insert("led_effects", if id == 0xc084 { "0 1 3 10" } else { "0 1 15 3 4 10 14" })
         logi_apply_led(mut d, [3u8, 0, 0, 0, 0, 0, 0x15, 0x7c, 100, 0, 0])
     }
     if logi_g403(id) || logi_g102(id) {
@@ -256,6 +267,8 @@ fn logi_read_firmware(link: LogiLink, mut d: Device) needs { MousePort } {
     if f == 0 { return }
     let ids = hidpp(link, f, 0, [], 350)
     if ids.is_empty() { return }
+    let paint = logi_paint(num(d, "hidpp_id"), mval(ids, 13))
+    if !paint.is_empty() { d.t.insert("paint", move paint) }
     let serial = [hex_text(mval(ids, i), 2) for i in 1..5u64]
     let unit = std.text.join(serial, "")
     if unit != "00000000" { d.t.insert("serial", move unit) }
@@ -356,6 +369,11 @@ fn logi_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort
             if a.stage_index == num(d, "active_dpi_index") {
                 let _live = hidpp(link, f, 0x0c, [mbyte(a.stage_index)], 350)
             }
+            true
+        }
+        "SetStages" => {
+            if !logi_edit_profile(link, f, d, op, a) { return false }
+            let _live = hidpp(link, f, 0x0c, [mbyte(a.stage_index)], 350)
             true
         }
         "SetAngleSnapping" => logi_edit_profile(link, f, d, op, a)

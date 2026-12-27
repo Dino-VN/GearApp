@@ -1,14 +1,33 @@
 namespace gearapp
 
-// Blood delivers only Left, Right, Middle and wheel events to on_input.
-const WHEEL_UP: u64 = 3
-const WHEEL_DOWN: u64 = 4
-const RELEASE: u64 = 5
-const CLEAR_TEST: u64 = 6
+// 0 to 4 are presses, in the order of the parts of a model: left, right, middle, back and forward.
+const WHEEL_UP: u64 = 5
+const WHEEL_DOWN: u64 = 6
+const RELEASE: u64 = 7
+const CLEAR_TEST: u64 = 8
+
+/// Blood delivers only Left, Right, Middle and the wheel to on_input. The window tells about the side
+/// buttons on Windows and macOS; nothing does on Linux.
+fn hears_sides() -> bool { std.os.target() is .Windows || std.os.target() is .MacOs }
+
+/// What a report of a side button means to the test, see `TraySys.side`.
+fn side_action(event: u64) -> u64 { if (event & 4) == 0 { RELEASE } else { 2 + (event & 3) } }
+
+/// Counts the side buttons while the test page is open. True when something changed.
+fn side_turn(mut s: State) -> bool needs { TraySys } {
+    if !hears_sides() { return false }
+    let testing = if s.hidden || s.settings { false } else if selected_mouse(s) is .Some(i) { active_tool(s, s.snapshot.devices[i]) == .Test } else { false }
+    let changed = false
+    loop {
+        let event = TraySys.side()
+        if event == 0 { return changed }
+        if testing { mouse_event(mut s, side_action(event), event >> 3); changed = true }
+    }
+}
 
 fn mouse_event(mut s: State, action: u64, time_ns: u64) {
     if action == CLEAR_TEST {
-        for i in 0..5u64 {
+        for i in 0..WHEEL_DOWN + 1 {
             for field in ["count", "last", "min", "bounce"] {
                 let _old = s.picks.remove("mt-$field$i")
             }
@@ -51,24 +70,25 @@ fn mouse_tester(s: State, mut v: ui.View<Msg>) {
     let p = pal(s)
     let w = panel_width(mut v)
     let pressed = pick(s, "mt-pressed")
-    let total = pick(s, "mt-count0") + pick(s, "mt-count1") + pick(s, "mt-count2")
-    let noise = pick(s, "mt-bounce0") + pick(s, "mt-bounce1") + pick(s, "mt-bounce2")
+    let names = [t(s, "buttons.left"), t(s, "buttons.right"), t(s, "buttons.middle"), t(s, "buttons.back"), t(s, "buttons.forward")]
+    let shown = if hears_sides() { 5u64 } else { 3u64 }
+    let total = 0u64
+    let noise = 0u64
+    for i in 0..shown { total += pick(s, "mt-count$i"); noise += pick(s, "mt-bounce$i") }
     group(mut v, "test", true, p) { mut v =>
         section_head(mut v, "head", tr(s, "Kiểm tra switch & double-click", "Switch & chatter test"), .None, "", p)
         let pad = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(if pressed > 0 { p.accent } else { p.ctrl_edge }), bg: .Some(if pressed > 0 { p.pale } else { p.soft }) })
         v.col("pad", ui.Box { style: pad, h: px(140.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
             say(mut v, "t", tr(s, "Nhấn hoặc cuộn tại đây để kiểm tra", "Click or scroll here to test"), 13.0, F_SEMI, p.ink)
-            say(mut v, "n", "${tr(s, "Tổng nhấn", "Total clicks")}: $total  ·  ${tr(s, "Cuộn", "Scroll")} ↑${pick(s, "mt-count3")} / ↓${pick(s, "mt-count4")}", 12.0, F_REG, p.mut_text)
+            say(mut v, "n", "${tr(s, "Tổng nhấn", "Total clicks")}: $total  ·  ${tr(s, "Cuộn", "Scroll")} ↑${pick(s, "mt-count$WHEEL_UP")} / ↓${pick(s, "mt-count$WHEEL_DOWN")}", 12.0, F_REG, p.mut_text)
         }
         mouse_test_input(mut v)
         if noise > 0 {
             let text = tr(s, "Phát hiện xung double-click bất thường (<80 ms). Hãy thử tăng độ trễ chống dội phím.", "Double-click chatter detected (<80 ms). Try increasing debounce time.")
             notice(mut v, "chatter", "$text ($noise)", w, p)
         }
-        // The ui package reports three buttons only, so the side buttons of the Rust app are missing.
-        let names = [t(s, "buttons.left"), t(s, "buttons.right"), t(s, "buttons.middle")]
         v.col("rows", ui.Box { gap: 5.0 }) { mut v =>
-            for i in 0..3u64 {
+            for i in 0..shown {
                 let down = pressed == i + 1
                 let edge = if pick(s, "mt-bounce$i") > 0 { p.danger } else if down { p.accent } else { p.edge }
                 let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge), bg: .Some(if down { p.pale } else { p.surface }) })

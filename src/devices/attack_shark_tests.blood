@@ -161,7 +161,7 @@ test "Attack Shark X11 wakes up, is read and written" {
         assert num(d, "sleep_secs") == 30 && num(d, "debounce_ms") == 8 && num(d, "polling_rate_hz") == 1000 && num(d, "dpi_led_enabled") == 0
         assert txt(d, "sensor") == "PAW3311" && num(d, "max_dpi") == 22000 && txt(d, "firmware") == "1.12" && num(d, "battery") == 84
         assert txt(d, "binding_3") == "SideBack" && txt(d, "binding_4") == "SideForward" && txt(d, "binding_5") == "DpiCycle"
-        assert !has_profiles(d) && tools_for(d).len() == 4
+        assert !has_profiles(d) && tools_for(d) == [Tool.Dpi, Tool.MousePerf, Tool.MouseLight, Tool.Buttons, Tool.Test]
         // Nothing the mouse does not have.
         for op in ["SetMotionSync", "SetLod", "SetSensorMode", "SetProfile", "SetLongRange"] { assert !mouse_supports(d, op) || !shark_send(1, 2, mut d, op, "{\"enabled\":true,\"mode\":1,\"level\":1,\"profile\":0}") }
         assert writes_of(state).is_empty()
@@ -375,10 +375,36 @@ test "Attack Shark R6 reads and writes one value at a time" {
         assert m.store[3].1 == [2u8, 3, 4, 0xb0, 4, 0xb0, 3, 0x20, 3, 0x20, 0xa4, 0x10, 0xa4, 0x10]
         assert m.store[4].1 == [2u8, 3] && m.store[5].1 == [2u8, 0x40] && m.store[7].1 == [2u8, 1] && m.store[9].1 == [2u8, 255, 255]
         assert m.store[6].1.slice(1, 8) == [255u8, 0, 0, 7, 8, 9, 0]
+        std.hot.box_put<FakeR>(state, move m)
+        // Three stages, six at most.
+        assert mouse_usb_send(1, mut d, "SetStages", stages_without(d, 0)) && num(d, "dpi_count") == 2 && num(d, "dpi_0") == 800 && num(d, "active_dpi_index") == 1 && num(d, "color_0") == 0x070809
+        for want in 3..7u64 { assert mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d)) && num(d, "dpi_count") == want }
+        assert stage_max(d) == 6 && !mouse_usb_send(1, mut d, "SetStages", stages_with_one_more(d))
+        m = std.hot.box_take<FakeR>(state)
+        assert m.store[3].1.slice(0, 10) == [2u8, 6, 3, 0x20, 3, 0x20, 0xa4, 0x10, 0xa4, 0x10]
         m.awake = false
         std.hot.box_put<FakeR>(state, move m)
         assert mouse_usb_send(1, mut d, "PollStatus", "{}") && !d.online
         assert !mouse_usb_send(1, mut d, "SetPollingRate", "{\"hz\":1000}")
     }
     std.hot.box_drop<FakeR>(state)
+}
+
+test "Attack Shark X11 turns stages off and on in its mask, six at most" {
+    let state = std.hot.box_new<FakeShark>(x11())
+    provide { SharkPort(state) } {
+        let d = found(0xfa60)
+        assert shark_hear(mut d, [3, 0x55, 0x40, 1, 84]) && shark_send(1, 2, mut d, "RefreshDevice", "{}")
+        assert stage_max(d) == 6 && !shark_send(1, 2, mut d, "SetStages", stages_with_one_more(d))
+        let last = num(d, "dpi_5")
+        assert shark_send(1, 2, mut d, "SetStages", stages_without(d, 0))
+        let w = writes_of(state)[0].clone()
+        assert w[5] == 0x1f && w[24] == 1 && num(d, "dpi_count") == 5 && num(d, "active_dpi_index") == 0 && num(d, "dpi_4") == last && num(d, "stage_mask") == 0x1f
+        // Read back from the report it reads the same.
+        let again = d.clone()
+        shark_read_stages(mut again, w)
+        assert again == d
+        assert shark_send(1, 2, mut d, "SetStages", stages_with_one_more(d)) && num(d, "dpi_count") == 6 && writes_of(state)[0][5] == 0x3f
+    }
+    let _gone = std.hot.box_take<FakeShark>(state)
 }

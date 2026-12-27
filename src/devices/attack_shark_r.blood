@@ -167,6 +167,30 @@ fn shark_r_set_stage(h: u64, d: Device, k: u64, dpi: u64) -> bool needs { MouseP
     !now.is_empty() && mbe(now, 2 + k * 4) == dpi
 }
 
+fn shark_r_set_stages(h: u64, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+    let profile = mbyte(num(d, "profile_index") + 1)
+    let was = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
+    let colors = shark_r_get(h, d, 2, 1, 19)
+    if was.is_empty() || was[1] < 1 || was[1] > 6 || colors.is_empty() { return false }
+    let count = mval(was, 1)
+    let n = a.stages.len()
+    let old: Vec<u64> = [mbe(was, 2 + k * 4) for k in 0..count]
+    let data: Vec<u8> = [profile, mbyte(n)]
+    let paint = colors.slice(1, 19)
+    for k in 0..n {
+        let from = stage_source(old, a.stages, k)
+        let y = if from < count { mbe(was, 4 + from * 4) } else { a.stages[k] }
+        for value in [a.stages[k], y] { data.push(mbyte(value / 256)); data.push(mbyte(value)) }
+        let rgb = color_bytes(a.colors[k])
+        for i in 0..3u64 { paint[k * 3 + i] = rgb[i] }
+    }
+    let _answer = shark_r(h, 2, 1, 1, mbyte(data.len()), data)
+    let now = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
+    if now.is_empty() || now.slice(1, data.len()) != data.slice(1, data.len()) { return false }
+    if paint != colors.slice(1, 19) && !shark_r_put(h, d, 2, 1, paint, []) { return false }
+    shark_r_put(h, d, 1, 2, [mbyte(a.stage_index + 1)], [])
+}
+
 fn shark_r_set_color(h: u64, d: Device, k: u64, color: Vec<u8>) -> bool needs { MousePort } {
     let old = shark_r_get(h, d, 2, 1, 19)
     if old.is_empty() || k > 5 { return false }
@@ -180,6 +204,7 @@ fn shark_r_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MouseP
     match op {
         "SetStageDpi" => shark_r_set_stage(h, d, a.stage_index, a.dpi)
         "SetStageColor" => shark_r_set_color(h, d, a.stage_index, a.color)
+        "SetStages" => shark_r_set_stages(h, d, a)
         "SetActiveDpiStage" => shark_r_put(h, d, 1, 2, [mbyte(a.stage_index + 1)], [])
         "SetPollingRate" => shark_r_put(h, d, 1, 0, [mbyte(shark_r_rate_code(a.hz))], [])
         "SetLod" => shark_r_put(h, d, 1, 8, [if a.level == 3 { 135 } else { mbyte(a.level) }], [])

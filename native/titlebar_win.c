@@ -22,6 +22,24 @@ typedef struct {
 
 static TitleBar g_bar;
 
+// The two side buttons, which the ui package leaves out. The window and its reader share one thread.
+#define SIDE_ROOM 64u
+static uint64_t g_side[SIDE_ROOM];
+static uint32_t g_side_in, g_side_out;
+
+static void side_event(WPARAM wp, bool down) {
+    LARGE_INTEGER now, per;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&per);
+    uint64_t t = (uint64_t)now.QuadPart, f = (uint64_t)per.QuadPart;
+    uint64_t ns = t / f * 1000000000u + t % f * 1000000000u / f;
+    if (g_side_in - g_side_out == SIDE_ROOM) g_side_out++;
+    g_side[g_side_in++ % SIDE_ROOM] = ns << 3 | (down ? 4u : 0u) | (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 2u : 1u);
+}
+
+// The oldest press or release not taken yet, 0 for none: 1 back or 2 forward, 4 for a press, then the time in ns.
+uint64_t gearapp_side_take(void) { return g_side_in == g_side_out ? 0 : g_side[g_side_out++ % SIDE_ROOM]; }
+
 static int scaled(HWND h, int v) { return MulDiv(v, (int)GetDpiForWindow(h), 96); }
 
 static int frame_y(HWND h) {
@@ -118,6 +136,14 @@ static LRESULT CALLBACK title_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
         case WM_NCLBUTTONUP:
             if (wp == HTMAXBUTTON) return DefSubclassProc(h, WM_LBUTTONUP, 0, to_client(h, lp));
             break;
+        // Answered here, or Windows would also send "back" to the shell.
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONDBLCLK:
+            side_event(wp, true);
+            return TRUE;
+        case WM_XBUTTONUP:
+            side_event(wp, false);
+            return TRUE;
         case WM_NCDESTROY:
             RemoveWindowSubclass(h, title_proc, id);
             g_bar.hwnd = NULL;
