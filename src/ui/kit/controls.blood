@@ -14,9 +14,9 @@ fn card_shadow(p: Palette, st: ui.Style) -> ui.Style {
 
 
 // GPUI kit springs are critically damped with stiffness `k`: choice 720, tools 420, toggle 900, slider 540.
-fn crit(k: f32) -> ui.motion.Token {
-    let sp = ui.motion.Spring { duration: 6.2831855 / k.sqrt(), bounce: 0.0 }
-    ui.motion.Token { enter: sp, exit: sp }
+fn crit(k: f32) -> motion.Token {
+    let sp = motion.Spring { duration: 6.2831855 / k.sqrt(), bounce: 0.0 }
+    motion.Token { enter: sp, exit: sp }
 }
 
 // Smoothstep of `ms` over `dur`, the curve of the theme (200) and language (160) fades.
@@ -202,7 +202,7 @@ fn toggle<Msg>(mut v: ui.View<Msg>, key: str, is_on: bool, p: Palette, move msg:
 // `send` gets true while the finger moves; a mere press glides there.
 fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, p: Palette, send: |f32, bool| -> Msg) {
     v.stack(key, ui.Box { w: px(w), h: px(22.0) }) { mut v =>
-        let t = v.spring("t", ratio, if direct { ui.motion.INSTANT } else { crit(540.0) })
+        let t = v.spring("t", ratio, if direct { motion.INSTANT } else { crit(540.0) })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w, 5.0), radius: 2.5, fill: p.track })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w * t, 5.0), radius: 2.5, fill: p.accent })
         let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(p.thumb), border_w: 2.0, border: .Some(p.accent), transition: .Snap }))

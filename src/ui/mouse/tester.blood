@@ -1,6 +1,6 @@
 namespace gearapp
 
-// Blood 0.0.22 delivers Left, Right, Middle and wheel events to on_input.
+// Blood delivers only Left, Right, Middle and wheel events to on_input.
 const WHEEL_UP: u64 = 3
 const WHEEL_DOWN: u64 = 4
 const RELEASE: u64 = 5

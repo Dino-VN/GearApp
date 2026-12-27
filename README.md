@@ -129,7 +129,7 @@ Vào Cài đặt > Chung và bật **Chế độ Demo**. GearApp hiện các thi
 
 ## Dành cho người phát triển
 
-GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.22 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
+GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.25 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
 
 Cần có Blood, clang, `hidapi` và `libsodium`. Thêm `--demo` để chạy với thiết bị mẫu, không cần phần cứng.
 
