@@ -102,7 +102,7 @@ fn check_models(dir: str) -> ModelNews needs { std.sys.Fs, std.sys.Process } {
 /// Whether `file` is some copy of the model `slug`, of any hash.
 fn copy_of(file: str, slug: str) -> bool { file.starts_with("$slug-") && file.ends_with(".gm3d.enc") && file.len() == slug.len() + 26 }
 
-/// Removes models that are no longer listed, and the lists of versions before 2.1.9. An older copy of a
+/// Removes models that are no longer listed, and the lists of earlier versions. An older copy of a
 /// model stays until the newer one is here.
 fn tidy_models(dir: str, index: ModelIndex) needs { std.sys.Fs } {
     for f in std.sys.Fs.list(dir) ?? [] {
