@@ -34,7 +34,7 @@ pub struct AppSettings {
     pub update_check_minutes: u32 = 0
     /// Whether the first steps were shown. They come up on their own only once.
     pub setup_done: bool = false
-    /// The version whose news were shown or had none, empty for versions that did not write it.
+    /// The version whose news were read or put away.
     pub news_version: str = ""
     /// The three lamps of a mouse which cannot remember them, as the command that sets them.
     pub mouse_lamps: Map<str, str> = Map.new()

@@ -1,0 +1,189 @@
+// A little Markdown: `# headings` of three sizes, paragraphs, `- lists` with one level below, `1. numbers`, **bold**,
+// `code` and [links](https://…). Pictures, tables and HTML comments are left out; other marks stay as they are written.
+namespace gearapp
+
+@derive(Copy, Eq, Show)
+enum MdLook { Plain, Bold, Code, Link }
+
+@derive(Eq, Show)
+struct MdSpan { text: str, look: MdLook = .Plain, url: str = "" }
+
+/// `head`: 1 to 3 for a heading. `mark`: what stands before a line of a list.
+@derive(Eq, Show)
+struct MdBlock { head: u64 = 0, mark: str = "", deep: bool = false, spans: Vec<MdSpan> = [] }
+
+/// Only pages of the web, and nothing a shell could take for more than an address.
+fn is_web_link(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() < 10 { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        let plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        let mark = c == '-' || c == '.' || c == '_' || c == '~' || c == ':' || c == '/' || c == '?' || c == '#' || c == '=' || c == '%'
+        if !plain && !mark { return false }
+    }
+    true
+}
+
+fn find_at(text: str, what: str) -> Option<u64> { (try std.text.find(text, what)).ok() }
+
+fn md_push(mut out: Vec<MdSpan>, text: str, look: MdLook, url: str) {
+    if !text.is_empty() { out.push(MdSpan { text: text.clone(), look, url: url.clone() }) }
+}
+
+fn md_spans(text: str) -> Vec<MdSpan> {
+    let out: Vec<MdSpan> = []
+    let rest = text.clone()
+    let plain = ""
+    while !rest.is_empty() {
+        // The next mark; what stands before it is plain.
+        let at = rest.len()
+        for mark in ["**", "`", "["] { if find_at(rest, mark) is .Some(i) && i < at { at = i } }
+        plain.push(rest[..at])
+        rest = rest[at..].clone()
+        if rest.is_empty() { break }
+        if rest.starts_with("[") {
+            if find_at(rest, "](") is .Some(mid) && find_at(rest[mid..], ")") is .Some(end) {
+                let url = rest[mid + 2..mid + end].clone()
+                md_push(mut out, plain, .Plain, "")
+                plain = ""
+                md_push(mut out, rest[1..mid].clone(), if is_web_link(url) { .Link } else { .Plain }, url)
+                rest = rest[mid + end + 1..].clone()
+                continue
+            }
+        } else {
+            let mark = if rest.starts_with("`") { "`" } else { "**" }
+            let inner = rest[mark.len()..].clone()
+            if find_at(inner, mark) is .Some(end) && end > 0 {
+                md_push(mut out, plain, .Plain, "")
+                plain = ""
+                md_push(mut out, inner[..end].clone(), if mark == "`" { .Code } else { .Bold }, "")
+                rest = inner[end + mark.len()..].clone()
+                continue
+            }
+        }
+        // A mark without its end.
+        let one: u64 = if rest.starts_with("**") { 2 } else { 1 }
+        plain.push(rest[..one])
+        rest = rest[one..].clone()
+    }
+    md_push(mut out, plain, .Plain, "")
+    out
+}
+
+fn md_blocks(text: str) -> Vec<MdBlock> {
+    let out: Vec<MdBlock> = []
+    // Lines without an empty one between them belong together.
+    let body = ""
+    let open = MdBlock {}
+    let lines = text.lines()
+    lines.push("")
+    for raw in lines {
+        let line = raw.trim()
+        let head: u64 = if line.starts_with("### ") { 3 } else if line.starts_with("## ") { 2 } else if line.starts_with("# ") { 1 } else { 0 }
+        let mark = ""
+        let skip: u64 = if head > 0 { head + 1 } else { 0 }
+        if line.starts_with("- ") || line.starts_with("* ") { mark = "•"; skip = 2 }
+        else if find_at(line, ". ") is .Some(dot) && dot > 0 && dot < 3 && (std.num.parse_u64(line[..dot]) ?? 0) > 0 { mark = line[..dot + 1].clone(); skip = dot + 2 }
+        let none = line.is_empty() || line.starts_with("![") || line.starts_with("<!--") || line == "---"
+        if none || head > 0 || !mark.is_empty() || open.head > 0 {
+            if !body.is_empty() { out.push(MdBlock { spans: md_spans(body), ..open.clone() }) }
+            body = ""
+            open = MdBlock { head, mark, deep: raw.starts_with("  ") || raw.starts_with("\t") }
+        }
+        if none { continue }
+        if !body.is_empty() { body.push(" ") }
+        body.push(line[skip..].trim())
+    }
+    out
+}
+
+@derive(std.Default)
+struct MdLine { spans: Vec<MdSpan> = [] }
+
+fn md_font(look: MdLook, size: f32, head: bool) -> ui.Font { font(size, if head || look == .Bold { F_SEMI } else if look == .Plain { F_REG } else { F_MED }) }
+
+/// Breaks at spaces only, so that a comma stays with the bold word before it.
+fn md_wrap(mut v: ui.View<Msg>, spans: [MdSpan], size: f32, head: bool, w: f32) -> Vec<MdLine> {
+    // The pieces of one word.
+    let words: Vec<Vec<MdSpan>> = [[]]
+    for span in spans {
+        let first = true
+        for piece in span.text.split(" ") {
+            if !first && !words[words.len() - 1].is_empty() { words.push([]) }
+            first = false
+            if !piece.is_empty() { words[words.len() - 1].push(MdSpan { text: piece.clone(), look: span.look, url: span.url.clone() }) }
+        }
+    }
+    let lines: Vec<MdLine> = []
+    let line = MdLine {}
+    let wide = 0.0f32
+    let gap = v.measure_text("a a", md_font(.Plain, size, head)) - v.measure_text("aa", md_font(.Plain, size, head))
+    for word in words {
+        if word.is_empty() { continue }
+        let long = 0.0f32
+        for piece in word { long += v.measure_text(piece.text, md_font(piece.look, size, head)) }
+        if !line.spans.is_empty() && wide + gap + long > w {
+            lines.push(std.mem.take(mut line))
+            wide = 0.0
+        }
+        let start = !line.spans.is_empty()
+        if start { wide += gap }
+        wide += long
+        for piece in word {
+            let n = line.spans.len()
+            // One box for neighbours that look the same. The space goes to the one before.
+            if n > 0 && start { line.spans[n - 1].text.push(" ") }
+            start = false
+            if n > 0 && line.spans[n - 1].look == piece.look && line.spans[n - 1].url == piece.url { line.spans[n - 1].text.push(piece.text) } else { line.spans.push(piece.clone()) }
+        }
+    }
+    if !line.spans.is_empty() { lines.push(move line) }
+    lines
+}
+
+fn md_line(mut v: ui.View<Msg>, line: MdLine, size: f32, head: bool, h: f32, p: Palette) {
+    v.row("spans", ui.Box { h: px(h), align: .Center }) { mut v =>
+        for i in 0..line.spans.len() {
+            let span = line.spans[i]
+            let f = md_font(span.look, size, head)
+            let color = match span.look { .Link => p.deep, .Code => p.sub, _ => p.ink }
+            let st = v.style(ui.Style { font: f, color: .Some(color) })
+            // Spaces at the end have no width of their own.
+            let w = v.measure_text("${span.text}|", f) - v.measure_text("|", f)
+            v.row_ix(i, ui.Box { w: px(w), h: px(h) }) { mut v => v.text_box("t", span.text, .Fill, .Fill, st) }
+            if span.look == .Link { v.on_click(.Link { url: span.url.clone() }) }
+        }
+    }
+}
+
+/// `w` wide and as high as it needs, up to `most`; then it scrolls.
+fn markdown(mut v: ui.View<Msg>, key: str, text: str, w: f32, most: f32, p: Palette) {
+    let parts: Vec<(MdBlock, Vec<MdLine>, f32, f32, f32)> = []
+    let high = 0.0f32
+    for block in md_blocks(text) {
+        let size: f32 = match block.head { 1 => 16.0, 2 => 14.5, 3 => 13.5, _ => 13.5 }
+        let inset: f32 = if block.mark.is_empty() { 0.0 } else if block.deep { 36.0 } else { 18.0 }
+        let lines = md_wrap(mut v, block.spans, size, block.head > 0, w - inset - 8.0)
+        let above: f32 = if parts.is_empty() { 0.0 } else if block.head > 0 { 16.0 } else { 7.0 }
+        high += above + lines.len().to_f32() * (size + 6.5)
+        parts.push((block.clone(), lines, size, inset, above))
+    }
+    v.scroll(key, ui.Box { w: px(w), h: px(std.f32.min(high, most)) }) { mut v =>
+        for i in 0..parts.len() {
+            let (block, lines, size, inset, above) = parts[i]
+            v.row_ix(i, ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if inset > 0.0 {
+                    v.row("mark", ui.Box { w: px(inset), h: px(size + 6.5), align: .Center, pad: ui.Insets { left: inset - 18.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        if block.mark == "•" {
+                            let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if block.deep { p.mut_text } else { p.accent }) })
+                            v.rect("dot", ui.Box { style: dot, w: px(6.0), h: px(6.0) })
+                        } else { say(mut v, "n", block.mark, 12.5, F_SEMI, p.deep) }
+                    }
+                }
+                v.col("lines", ui.Box { h: .Hug }) { mut v =>
+                    for n in 0..lines.len() { v.col("l$n", ui.Box { h: .Hug }) { mut v => md_line(mut v, lines[n], size, block.head > 0, size + 6.5, p) } }
+                }
+            }
+        }
+    }
+}

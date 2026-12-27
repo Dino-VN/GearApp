@@ -56,8 +56,12 @@ struct State {
     tour_aimed: bool = true
     /// The step of the first start, see ui/modals/welcome.blood, and its stage on the desktop, see ui/modals/welcome.blood.
     welcome: u64 = 0
-    /// What is new since this version, and whether it still waits to be shown.
-    news_after: str = ""
+    /// What this version brought, empty while unknown, and whether the title bar still offers it.
+    news: News = News {}
+    /// The settings asked for it and wait.
+    news_asked: bool = false
+    /// A web page to open.
+    link: str = ""
     news_due: bool = false
     intro: Intro = Intro {}
     /// Where the last frame put the main scroll area and the control the guide points at, see `probe`.
@@ -136,6 +140,7 @@ enum Msg {
     Tour { step: u64 }
     Dismiss
     News { open: bool }
+    Link { url: str }
     MouseTest { action: u64, time_ns: u64 }
     Pick { key: str, value: u64 }
     Write { id: str, op: str, args: str }

@@ -20,7 +20,7 @@ fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
             } else {
                 if s.demo { demo_badge(p, mut v) }
                 drag_area(mut v)
-                if s.news_due { header_pill(mut v, "news", .Info, tr(s, "Có gì mới", "What’s new"), .News { open: true }, .News { open: false }, p) }
+                if s.news_due { header_pill(mut v, "news", .Gift, tr(s, "Có gì mới", "What’s new"), .News { open: true }, .News { open: false }, p) }
                 guide_entry(s, p, mut v)
                 if s.demo { btn_ghost(mut v, "exit-demo", .Some(Icon.Exit), tr(s, "Thoát Demo", "Exit Demo"), p.ink, p.paper, p, .Demo) }
                 v.stack("gear", ui.Box { w: px(32.0), h: px(32.0) }) { mut v =>

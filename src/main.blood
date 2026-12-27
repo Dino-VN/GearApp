@@ -53,7 +53,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
     // Set by a version that only kept it in the settings.
     if s.prefs.setup_done && !gearapp.settings.setup_marked() { s.effects.push(.SavePrefs) }
-    if !o.setup.force_demo { news_start(mut s, NEWS, gearapp.updater.CURRENT_VERSION) }
+    if !o.setup.force_demo { news_start(mut s, gearapp.updater.CURRENT_VERSION) }
     core.start(mut s)
     let shown = false
     let rest = Rest {}
@@ -71,6 +71,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
         let now = std.sys.Clock.now()
         let changed = core.turn(mut s, now)
+        news_drop(mut s)
         while move hid.try_recv() is .Ok(event) { core.on_hid(mut s, move event, now); changed = true }
         while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
         while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }

@@ -32,6 +32,8 @@ struct Core {
     last_check: u64 = 0
     notified_version: str = ""
     attempted_version: str = ""
+    /// GitHub has answered what this version brought, if only that there is nothing.
+    news_known: bool = false
     /// A new version is in place; it starts once no edit waits to be applied.
     installed: bool = false
     relaunch: bool = false
@@ -307,6 +309,7 @@ fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
     if manual { core.attempted_version = "" }
     s.update = .Checking
     core.jobs.push(.Check { manual })
+    if !core.news_known && news_wanted(s, gearapp.updater.CURRENT_VERSION) { core.jobs.push(.News) }
     ask_models(mut s)
 }
 
@@ -348,6 +351,15 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             s.update = .InstalledRestarting { version }
             core.installed = true
         }
+        .News { news } => {
+            core.news_known = true
+            if s.news_asked { news_answer(mut s, move news) } else if move news is .Some(news) { news_came(mut s, move news, gearapp.updater.CURRENT_VERSION) }
+        }
+        // Asked again with the next check.
+        .NewsFailed => if s.news_asked {
+            s.news_asked = false
+            show_toast(mut s, tr(s, "Không tải được. Kiểm tra mạng rồi thử lại.", "Could not load it. Check your connection and try again."))
+        }
         .InstallFailed { message } => {
             announce(mut s, message, true)
             s.update = .Error { message }
@@ -375,6 +387,11 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { std.sys.Env,
             }
             .TestNotification => core.notices.push(test_notice(s))
             .OpenRelease => { let _ = gearapp.process.open("https://github.com/Dino-VN/GearApp/releases/tag/v${gearapp.updater.CURRENT_VERSION}") }
+            .FetchNews => if !s.news_asked {
+                s.news_asked = true
+                core.jobs.push(.News)
+            }
+            .OpenLink => { let _ = gearapp.process.open(std.mem.take(mut s.link)) }
             .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
         }
     }

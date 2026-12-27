@@ -320,13 +320,22 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     }
 }
 
-enum UpdateJob { Check { manual: bool }, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str } }
+enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str } }
 
 enum UpdateEvent {
     Checked { release: Option<gearapp.updater.ReleaseInfo>, manual: bool }
     CheckFailed { message: str, manual: bool }
     Installed { version: str }
     InstallFailed { message: str }
+    News { news: Option<News> }
+    NewsFailed
+}
+
+fn fetch_news(version: str, temp: str) -> UpdateEvent needs { std.sys.Process, std.sys.Fs } {
+    let req = gearapp.net.Get { url: news_url(version), user_agent: "GearApp/$version", max_bytes: NEWS_MOST, dir: temp.clone() }
+    let reply = gearapp.net.get(req) ?? return .NewsFailed
+    if reply.status != 200 && reply.status != 404 { return .NewsFailed }
+    .News { news: read_news(reply.status, std.text.from_utf8_lossy(reply.body)) }
 }
 
 fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<UpdateEvent>, temp: str) needs { std.sys.Process, std.sys.Fs } {
@@ -337,6 +346,7 @@ fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<Updat
                 let release = gearapp.updater.check_latest_release(temp)?
                 UpdateEvent.Checked { release, manual }
             } catch { gearapp.updater.UpdateError { message } => UpdateEvent.CheckFailed { message, manual } }
+            .News => fetch_news(gearapp.updater.CURRENT_VERSION, temp)
             .Install { release, temp_dir } => try {
                 gearapp.updater.download_and_install(release, temp_dir)?
                 UpdateEvent.Installed { version: release.version.clone() }

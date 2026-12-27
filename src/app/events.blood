@@ -78,6 +78,10 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Orbit { event } => orbit(mut s, event)
         .MouseTest { action, time_ns } => mouse_event(mut s, action, time_ns)
         .Quit => cmds.quit()
+        .Link { url } => if is_web_link(url) {
+            s.link = move url
+            s.effects.push(.OpenLink)
+        }
         .News { open } => news_seen(mut s, open, gearapp.updater.CURRENT_VERSION)
         .Dismiss => { s.message = ""; s.message_error = false }
         .Desktop { op } => legacy_switch(mut s, op)
