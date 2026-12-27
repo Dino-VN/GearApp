@@ -140,6 +140,7 @@ pub fn main() -> u8 {
         let photos = std.sync.Channel.unbounded<Photo>()
         let models = std.sync.Channel.unbounded<ModelJob>()
         let news = std.sync.Channel.unbounded<ModelNews>()
+        let temp = std.sys.temp_dir()
         let kept_photos = cache_folder("photos") ?? ""
         let kept_models = cache_folder("models") ?? ""
         let code = 0u8
@@ -147,7 +148,7 @@ pub fn main() -> u8 {
         scope {
             let scripted = o.setup.force_demo
             let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
-            let update_task = fork { run_updater(jobs, updates) }
+            let update_task = fork { run_updater(jobs, updates, temp) }
             let photo_task = fork { run_photos(names, photos, kept_photos) }
             let model_task = fork { run_models(models, news, kept_models) }
             let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news)

@@ -66,7 +66,7 @@ fn model_fits(raw: [u8], e: ModelEntry) -> bool needs { Crypto } { same_model(ra
 fn index_file() -> str { "models-${gearapp.updater.CURRENT_VERSION}.json" }
 
 fn check_models(dir: str) -> Option<ModelIndex> needs { std.sys.Fs, std.sys.Process } {
-    let reply = gearapp.net.get(gearapp.net.Get { url: "${MODEL_SOURCE}models.json", max_bytes: 262_144, timeout_ms: 10_000 }) ?? return .None
+    let reply = gearapp.net.get(gearapp.net.Get { url: "${MODEL_SOURCE}models.json", max_bytes: 262_144, timeout_ms: 10_000, dir: dir.clone() }) ?? return .None
     if reply.status != 200 { return .None }
     let text = std.text.from_utf8_lossy(reply.body)
     let index = read_model_index(text, gearapp.updater.CURRENT_VERSION)
@@ -101,7 +101,7 @@ fn get_model(e: ModelEntry, dir: str) -> ModelNews needs { std.sys.Fs, std.sys.P
     if dir.is_empty() { return .Failed { slug: e.slug.clone() } }
     let path = std.path.join(dir, model_file(e))
     if !model_fits(std.sys.Fs.read(path) ?? [], e) {
-        let reply = gearapp.net.get(gearapp.net.Get { url: "$MODEL_SOURCE${e.slug}.gm3d.enc", max_bytes: MODEL_MAX_BYTES, timeout_ms: 30_000 }) ?? return .Failed { slug: e.slug.clone() }
+        let reply = gearapp.net.get(gearapp.net.Get { url: "$MODEL_SOURCE${e.slug}.gm3d.enc", max_bytes: MODEL_MAX_BYTES, timeout_ms: 30_000, dir: dir.clone() }) ?? return .Failed { slug: e.slug.clone() }
         // GitHub may still hand out the old file for some minutes after a change.
         if reply.status != 200 || !model_fits(reply.body, e) { return .Failed { slug: e.slug.clone() } }
         std.sys.Fs.make_dir_all(dir) ?? ()

@@ -14,3 +14,32 @@ jobs:
         run: blood check
       - name: Check the list of 3D models
         run: python3 scripts/gen-models.py --check
+
+  # A Windows without the roots GitHub is signed with, as testers have them: the ones src/app/roots.blood brings have to do.
+  windows-roots:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reach GitHub without the roots of the machine
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot'
+          New-Item -Force $key | Out-Null
+          New-ItemProperty -Force $key DisableRootAutoUpdate -Value 1 -PropertyType DWord | Out-Null
+          foreach ($store in 'Root', 'AuthRoot') {
+            Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object Subject -Match 'ISRG|USERTRUST|Sectigo|DigiCert|AAA Certificate' | ForEach-Object { $_.Subject; Remove-Item -Force $_.PSPath }
+          }
+          if ((Get-Content -Raw src/app/roots.blood) -notmatch '(?s)r#"(.*)"#') { throw 'no roots' }
+          Set-Content -NoNewline roots.pem $Matches[1]
+          $curl = "$env:SystemRoot\System32\curl.exe"
+          $bad = 0; $refused = 0
+          foreach ($url in 'https://api.github.com/zen', 'https://github.com', 'https://raw.githubusercontent.com/Dino-VN/GearApp/v2/README.md', 'https://release-assets.githubusercontent.com') {
+            & $curl --ssl-no-revoke -sS -o NUL --max-time 20 $url; $before = $LASTEXITCODE
+            & $curl --ssl-no-revoke -sS -o NUL --max-time 20 --cacert roots.pem $url; $after = $LASTEXITCODE
+            "$url without: $before, with: $after"
+            if ($before -eq 60) { $refused++ }
+            if ($after -ne 0) { $bad++ }
+          }
+          if ($refused -eq 0) { 'the machine still trusted them all, so this says little' }
+          exit $bad

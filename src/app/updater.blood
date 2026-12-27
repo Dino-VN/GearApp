@@ -6,6 +6,8 @@ pub const GITHUB_REPO: str = "Dino-VN/GearApp"
 /// Keep equal to `version` in package.blood (Blood has no `env!("CARGO_PKG_VERSION")`).
 pub const CURRENT_VERSION: str = "2.1.7"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
+/// Shown as it is, and translated like a label.
+pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
 /// With this argument GearApp ends at once and well: an update has to start here before it replaces the running program.
 pub const PROBE: str = "--probe"
 const PROBE_TIME_NS: u64 = 30_000_000_000
@@ -85,15 +87,20 @@ pub fn is_github_asset_url(url: str) -> bool {
 }
 
 /// `None`: up to date, or nothing published yet.
-pub fn check_latest_release() -> Option<ReleaseInfo> needs { std.sys.Process } fails { UpdateError } {
+pub fn check_latest_release(temp_dir: str) -> Option<ReleaseInfo> needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     let req = gearapp.net.Get {
         url: "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
         user_agent: "GearApp/$CURRENT_VERSION"
         accept: "application/vnd.github+json"
         max_bytes: 4_194_304
         timeout_ms: 12_000
+        dir: temp_dir.clone()
     }
-    let reply = try { gearapp.net.get(req)? } catch { e => fail UpdateError { message: "Update check failed: $e" } }
+    let reply = try { gearapp.net.get(req)? } catch {
+        gearapp.net.NetError.Untrusted => fail UpdateError { message: UNTRUSTED }
+        gearapp.net.NetError.Failed { detail } => fail UpdateError { message: "Update check failed: $detail" }
+        gearapp.net.NetError.TooLarge { .. } => fail UpdateError { message: "Update check failed: the answer is too long" }
+    }
     if reply.status == 404 { return .None }
     if reply.status != 200 { fail UpdateError { message: "Update check failed: http status: ${reply.status}" } }
     read_release(reply.body, platform_asset_name(), CURRENT_VERSION)?
@@ -123,9 +130,10 @@ pub fn download_and_install(release: ReleaseInfo, temp_dir: str) needs { std.sys
         fail UpdateError { message: "No release asset matching ${platform_asset_name()} found in v${release.version}" }
     }
     if !is_github_asset_url(url) { fail UpdateError { message: "Update asset URL is not a trusted GearApp GitHub release URL" } }
-    let req = gearapp.net.Get { url: url.clone(), user_agent: "GearApp/$CURRENT_VERSION", max_bytes: MAX_UPDATE_BYTES, timeout_ms: 120_000 }
+    let req = gearapp.net.Get { url: url.clone(), user_agent: "GearApp/$CURRENT_VERSION", max_bytes: MAX_UPDATE_BYTES, timeout_ms: 120_000, dir: temp_dir.clone() }
     let reply = try { gearapp.net.get(req)? } catch {
         gearapp.net.NetError.TooLarge { .. } => fail UpdateError { message: "Update archive exceeds the 128 MiB safety limit" }
+        gearapp.net.NetError.Untrusted => fail UpdateError { message: UNTRUSTED }
         gearapp.net.NetError.Failed { detail } => fail UpdateError { message: "Download failed: $detail" }
     }
     if reply.status != 200 { fail UpdateError { message: "Download failed: http status: ${reply.status}" } }

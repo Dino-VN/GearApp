@@ -4,7 +4,15 @@ namespace gearapp.net
 pub struct Reply { pub status: u16, pub body: Vec<u8> }
 
 @derive(Show)
-pub enum NetError { TooLarge { max: u64 }, Failed { detail: str } }
+pub enum NetError {
+    TooLarge { max: u64 }
+    Failed { detail: str }
+    /// Nobody this computer trusts vouches for the server.
+    Untrusted
+}
+
+/// What `curl` ends with then.
+const NOT_TRUSTED: u8 = 60
 
 pub struct Get {
     pub url: str
@@ -12,20 +20,38 @@ pub struct Get {
     pub accept: str = ""
     pub max_bytes: u64 = 16_777_216
     pub timeout_ms: u64 = 15_000
+    /// A folder to write into, for the roots below.
+    pub dir: str
 }
 
 /// Follows redirects. A 4xx/5xx is a `Reply`, not an error, so callers can tell 404 apart.
-/// `curl` writes the body, then the status as the last three bytes.
-pub fn get(req: Get) -> Reply needs { std.sys.Process } fails { NetError } {
+/// Some Windows lack the newer roots, as Windows only gets them when it updates. They are tried after those of the
+/// machine and not instead: a company or an antivirus may have its own. Without either there is no answer.
+pub fn get(req: Get) -> Reply needs { std.sys.Process, std.sys.Fs } fails { NetError } {
+    let first = try fetch(req, "")
+    if !(first is .Err(.Untrusted)) || !(std.os.target() is .Windows) || req.dir.is_empty() { return first? }
+    std.sys.Fs.make_dir_all(req.dir) ?? fail .Untrusted
+    let path = std.path.join(req.dir, "github-roots.pem")
+    if (std.sys.Fs.read_text(path) ?? "") != ROOTS { std.sys.write_text(path, ROOTS) ?? fail .Untrusted }
+    // Where it does not help, or this `curl` is too old for it, the first reason stays.
+    let second = try fetch(req, path)
+    if second is .Err(.Failed { .. }) { fail .Untrusted }
+    second?
+}
+
+/// `curl` writes the body, then the status as the last three bytes. `roots`: a file to trust instead of the machine.
+fn fetch(req: Get, roots: str) -> Reply needs { std.sys.Process } fails { NetError } {
     let cmd = std.sys.command(if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" })
     if std.os.target() is .Windows { std.sys.arg(mut cmd, "--ssl-no-revoke") }
     for a in ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "${(req.timeout_ms + 999) / 1000}", "-A", req.user_agent.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     if !req.accept.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Accept: ${req.accept}") }
+    if !roots.is_empty() { std.sys.arg(mut cmd, "--cacert"); std.sys.arg(mut cmd, roots) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, req.url)
     std.sys.timeout(mut cmd, (req.timeout_ms + 2_000) * 1_000_000)
     let out = std.sys.run_bytes(cmd, req.max_bytes + 3) ?? fail NetError.Failed { detail: "curl did not start" }
     if out.truncated { fail .TooLarge { max: req.max_bytes } }
+    if out.status is .Code(code) && code == NOT_TRUSTED { fail .Untrusted }
     if !(out.status is .Code(0)) || out.stdout.len() < 3 { fail .Failed { detail: std.text.from_utf8_lossy(out.stderr).trim() } }
     let body = out.stdout
     let cut = body.len() - 3

@@ -61,7 +61,7 @@ fn load_photo(name: str, dir: str) -> Photo needs { std.sys.Fs, std.sys.Process 
         let photo = decode_photo(name, raw)
         if !photo.rgba.is_empty() { return photo }
     }
-    let reply = gearapp.net.get(gearapp.net.Get { url: "$PHOTO_SOURCE$name.webp", max_bytes: PHOTO_MAX_BYTES, timeout_ms: 10_000 }) ?? return Photo { name: name.clone() }
+    let reply = gearapp.net.get(gearapp.net.Get { url: "$PHOTO_SOURCE$name.webp", max_bytes: PHOTO_MAX_BYTES, timeout_ms: 10_000, dir: dir.clone() }) ?? return Photo { name: name.clone() }
     if reply.status != 200 { return Photo { name: name.clone() } }
     let photo = decode_photo(name, reply.body)
     if !photo.rgba.is_empty() && !dir.is_empty() {
