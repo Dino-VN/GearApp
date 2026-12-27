@@ -135,6 +135,7 @@ enum Msg {
     Hide
     Tour { step: u64 }
     Dismiss
+    News { open: bool }
     MouseTest { action: u64, time_ns: u64 }
     Pick { key: str, value: u64 }
     Write { id: str, op: str, args: str }
@@ -162,10 +163,7 @@ fn write(d: Device, op: str, args: str) -> Msg {
 
 fn select_device(mut s: State, id: str) {
     if s.selected != id {
-        // At the start the devices arrive while the news are open.
-        let news = pick(s, "dialog") == DIALOG_NEWS
         s.picks = Map.new<str,u64>()
-        if news { s.picks.insert("dialog", DIALOG_NEWS) }
         s.pending = ""
         s.confirm = ""
         s.ask = .None

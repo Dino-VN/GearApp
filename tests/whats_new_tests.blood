@@ -24,15 +24,14 @@ test "news come up once, after an update, and only when the version has some" {
     let s = updated("2.1.9")
     news_start(mut s, all, "2.1.10")
     assert s.news_due && s.prefs.news_version == "2.1.9"
-    // In the tray they wait.
-    s.hidden = true
-    assert !news_turn(mut s, "2.1.10") && s.news_due
-    s.hidden = false
-    assert news_turn(mut s, "2.1.10") && pick(s, "dialog") == DIALOG_NEWS && s.prefs.news_version == "2.1.10"
-    assert !news_turn(mut s, "2.1.10")
-    // The devices arrive a moment later and one is selected.
-    select_device(mut s, "m1")
-    assert pick(s, "dialog") == DIALOG_NEWS
+    // Nothing opens on its own. Reading them, or closing the button, settles it.
+    assert pick(s, "dialog") == DIALOG_NONE
+    news_seen(mut s, true, "2.1.10")
+    assert !s.news_due && pick(s, "dialog") == DIALOG_NEWS && s.prefs.news_version == "2.1.10" && s.effects.len() == 1
+    let closed = updated("2.1.9")
+    news_start(mut closed, all, "2.1.10")
+    news_seen(mut closed, false, "2.1.10")
+    assert !closed.news_due && pick(closed, "dialog") == DIALOG_NONE && closed.prefs.news_version == "2.1.10"
     let again = updated("2.1.10")
     news_start(mut again, all, "2.1.10")
     assert !again.news_due && again.effects.is_empty()

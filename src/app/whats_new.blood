@@ -1,4 +1,4 @@
-/// "What's new", once after an update. The lines come from assets/whats-new.json, each under its version:
+/// "What's new", a button in the title bar after an update until it is used. The lines come from assets/whats-new.json, each under its version:
 /// a version without an entry shows nothing, and an old entry never comes up again.
 namespace gearapp
 
@@ -36,12 +36,11 @@ fn news_start(mut s: State, all: [News], now: str) {
     if s.prefs.setup_done { s.effects.push(.SavePrefs) }
 }
 
-/// Opens it when the devices are on the screen and nothing else is. From then on it counts as seen.
-fn news_turn(mut s: State, now: str) -> bool {
-    if !s.news_due || s.hidden || s.settings || s.welcome > 0 || s.tour > 0 || pick(s, "dialog") != DIALOG_NONE { return false }
+/// The button in the title bar was used, to read them or to be rid of them. Nothing opens on its own.
+fn news_seen(mut s: State, open: bool, now: str) {
+    if open { s.picks.insert("dialog", DIALOG_NEWS) }
+    if !s.news_due { return }
     s.news_due = false
     s.prefs.news_version = now.clone()
-    s.picks.insert("dialog", DIALOG_NEWS)
     s.effects.push(.SavePrefs)
-    true
 }

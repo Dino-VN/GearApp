@@ -71,7 +71,6 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
         let now = std.sys.Clock.now()
         let changed = core.turn(mut s, now)
-        if news_turn(mut s, gearapp.updater.CURRENT_VERSION) { changed = true }
         while move hid.try_recv() is .Ok(event) { core.on_hid(mut s, move event, now); changed = true }
         while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
         while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }
