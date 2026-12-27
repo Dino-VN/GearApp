@@ -90,7 +90,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         s.now_ms = (now - started) / MS
         if lab_turn(mut s) { changed = true }
         if side_turn(mut s) { changed = true }
-        if run_intro(mut s, mut r) { changed = true }
+        // Asked here and not inside, so that the Linux build leaves out what only the other two have.
+        if (std.os.target() is .Windows || std.os.target() is .MacOs) && run_intro(mut s, mut r) { changed = true }
         let moving = s.lab.sim_at > 0 || board_moves(s)
         // Short movements the engine does not run itself: the theme, the camera and the refresh icons.
         let gliding = theme_turn(mut s)
