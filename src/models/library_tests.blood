@@ -13,24 +13,38 @@ test "the list of models gives newer ones, and nothing that harms" {
     let s = State { selected: "m", now_ms: 1000 }
     s.snapshot.devices.push(Device { id: "m", name: "ATK A9", kind: "mouse" })
     want_model(mut s)
-    assert s.library.jobs.is_empty()
+    want_model(mut s)
+    // Without the list there is nothing to ask for but the list.
+    assert s.library.jobs.len() == 1 && s.library.jobs[0] is .Check && model_coming(s, s.snapshot.devices[0])
+    take_model(mut s, .NoIndex { why: "curl 60" })
+    want_model(mut s)
+    assert s.library.jobs.len() == 1 && s.library.why == "curl 60" && !model_coming(s, s.snapshot.devices[0])
+    s.now_ms += MODEL_RETRY
+    want_model(mut s)
+    assert s.library.jobs.len() == 2
+    s.library.jobs = []
     take_model(mut s, .Index { index })
     want_model(mut s)
     want_model(mut s)
     assert s.library.jobs.len() == 1
-    take_model(mut s, .Failed { slug: "a9" })
+    take_model(mut s, .Failed { slug: "a9", why: "curl 6" })
     want_model(mut s)
     assert s.library.jobs.len() == 1
     s.now_ms += MODEL_RETRY
     want_model(mut s)
-    assert s.library.jobs.len() == 2
-    // One that the program has already is not loaded again, a downloaded one is.
+    // The list as well, in case the model is another since.
+    assert s.library.jobs.len() == 3 && s.library.jobs[1] is .Check
+    take_model(mut s, .NoIndex { why: "curl 6" })
+    assert !s.library.failed
+    // One of the source folder is not loaded again, a downloaded one is.
     s.model.slug = "a9"
     take_model(mut s, .Ready { slug: "a9", sha256: sha.clone(), path: "" })
     want_model(mut s)
-    assert s.model.slug == "a9" && s.library.jobs.len() == 2
+    assert s.model.slug == "a9" && s.library.jobs.len() == 3 && s.library.why.is_empty()
     take_model(mut s, .Ready { slug: "a9", sha256: sha, path: "kept" })
     assert s.model.slug.is_empty()
+    assert copy_of("x1-e58d79ba04bde972.gm3d.enc", "x1") && !copy_of("x1-v2-e58d79ba04bde972.gm3d.enc", "x1")
+    assert gearapp.net.brief(.Failed { detail: "curl: (6) Could not resolve host" }) == "curl 6"
 }
 
 // The signature is not tested here: with libsodium in one test, those without the system find no DLL.

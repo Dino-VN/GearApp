@@ -3,7 +3,6 @@
 /// an earlier download, else GitHub.
 namespace gearapp
 
-const PHOTO_SOURCE: str = "https://raw.githubusercontent.com/Dino-VN/GearApp/v2/assets/photos/"
 const PHOTO_MAX_BYTES: u64 = 1_048_576
 /// How long after a failed download it is tried again.
 const PHOTO_RETRY: u64 = 60_000
@@ -61,15 +60,19 @@ fn load_photo(name: str, dir: str) -> Photo needs { std.sys.Fs, std.sys.Process 
         let photo = decode_photo(name, raw)
         if !photo.rgba.is_empty() { return photo }
     }
-    let reply = gearapp.net.get(gearapp.net.Get { url: "$PHOTO_SOURCE$name.webp", max_bytes: PHOTO_MAX_BYTES, timeout_ms: 10_000, dir: dir.clone() }) ?? return Photo { name: name.clone() }
-    if reply.status != 200 { return Photo { name: name.clone() } }
-    let photo = decode_photo(name, reply.body)
-    if !photo.rgba.is_empty() && !dir.is_empty() {
-        // Without the copy it is only downloaded again.
-        std.sys.Fs.make_dir_all(dir) ?? ()
-        std.sys.Fs.write(kept, reply.body) ?? ()
+    for source in gearapp.net.sources() {
+        let reply = gearapp.net.get(gearapp.net.Get { url: "${source}assets/photos/$name.webp", max_bytes: PHOTO_MAX_BYTES, timeout_ms: 10_000, dir: dir.clone() }) ?? continue
+        if reply.status != 200 { continue }
+        let photo = decode_photo(name, reply.body)
+        if photo.rgba.is_empty() { continue }
+        if !dir.is_empty() {
+            // Without the copy it is only downloaded again.
+            std.sys.Fs.make_dir_all(dir) ?? ()
+            std.sys.Fs.write(kept, reply.body) ?? ()
+        }
+        return photo
     }
-    photo
+    Photo { name: name.clone() }
 }
 
 /// `dir`: the folder that keeps downloads, empty for none.
@@ -90,7 +93,7 @@ fn want_photo(mut s: State) {
     if s.hidden || s.settings { return }
     let .Some(index) = selected_mouse(s) else { return }
     let d = s.snapshot.devices[index].clone()
-    if shows_solid(s, d) { return }
+    if shows_solid(s, d) || model_coming(s, d) { return }
     let name = photo_name(d.name, shell_color_id(s, d))
     let again = s.photo.failed && s.now_ms >= s.photo.retry_at
     if s.photo.wanted == name && !again { return }

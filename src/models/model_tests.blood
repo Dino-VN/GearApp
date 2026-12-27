@@ -11,7 +11,7 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("Logitech G502 X Plus") == "g502-x"
     assert model_slug("Logitech G502 HERO") == "g502-hero"
     assert model_slug("Logitech G403 HERO") == "g403" && model_slug("Logitech G403 Wireless") == "g403"
-    assert model_slug("Bloody A60") == "bloody-a60" && model_slug("Bloody A60 / A70") == "" && model_slug("Bloody A70") == ""
+    assert model_slug("Bloody A60") == "bloody-a60" && model_slug("Bloody A60 / A70") == "bloody-a60" && model_slug("Bloody A70") == ""
     assert model_slug("FX11") == ""
     assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "attack-r1" && model_slug("Attack Shark X11 Pro") == ""
     assert model_slug("Attack Shark X11") == "attack-x11" && model_slug("Attack Shark X11 SE") == "attack-x11"

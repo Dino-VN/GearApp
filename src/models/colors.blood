@@ -72,7 +72,7 @@ fn mouse_series(name: str) -> Series {
     // Attack Shark reuses names of ATK and VXE.
     if m.starts_with("attack shark") { return shark_series(m) }
     // The A60 and A70 share their insides, not their shells.
-    if m.starts_with("bloody") { return if m.contains("a60") && !m.contains("/") { Series { id: "bloody-a60", paints: a60_paints() } } else { Series {} } }
+    if m.starts_with("bloody") { return if m.contains("a60") { Series { id: "bloody-a60", paints: a60_paints() } } else { Series {} } }
     let v2 = m.contains("2.0") || m.contains("v2") || m.contains("v3")
     if m.contains("g502") {
         let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))

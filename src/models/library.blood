@@ -1,9 +1,7 @@
-/// Newer 3D models than those inside the program, without an update of the program: a list in the
-/// repository names the hash of every model, and the one of the selected mouse is downloaded when
-/// its hash is another. Every model is signed, so neither the list nor the download has to be trusted.
+/// The 3D models, which are not in the program: a list in the repository names the hash of every model, and the
+/// one of the selected mouse is downloaded and kept, and again when its hash is another. Every model is signed, so neither the list nor the download has to be trusted.
 namespace gearapp
 
-const MODEL_SOURCE: str = "https://raw.githubusercontent.com/Dino-VN/GearApp/v2/assets/models/"
 const MODEL_MAX_BYTES: u64 = 2_097_152
 const MODEL_RETRY: u64 = 120_000
 
@@ -17,8 +15,11 @@ struct ModelIndex { models: Vec<ModelEntry> = [] }
 
 enum ModelJob { Check, Get { entry: ModelEntry } }
 
-/// `path` is empty when the program itself has the newest one.
-enum ModelNews { Index { index: ModelIndex }, Ready { slug: str, sha256: str, path: str }, Failed { slug: str } }
+/// `path` is empty when it is in the source folder. `why`: few words, for people who help.
+enum ModelNews { Index { index: ModelIndex }, NoIndex { why: str }, Ready { slug: str, sha256: str, path: str }, Failed { slug: str, why: str } }
+
+@derive(Show)
+struct ModelError { why: str }
 
 struct KeptModel { sha256: str = "", path: str = "" }
 
@@ -28,6 +29,10 @@ struct ModelLibrary {
     /// The model and hash asked for last.
     asked: str = ""
     failed: bool = false
+    /// Why the last try failed, until one works.
+    why: str = ""
+    /// Whether the list was asked for and did not come yet.
+    listing: bool = false
     retry_at: u64 = 0
     jobs: Vec<ModelJob> = []
 }
@@ -62,92 +67,169 @@ fn same_model(raw: [u8], e: ModelEntry) -> bool { raw.len() == e.size && gearapp
 
 fn model_fits(raw: [u8], e: ModelEntry) -> bool needs { Crypto } { same_model(raw, e) && signed_model(raw, e.slug) }
 
-/// Lists are kept for the version that got them: after an update the program may have newer models itself.
-fn index_file() -> str { "models-${gearapp.updater.CURRENT_VERSION}.json" }
+const INDEX_FILE: str = "models.json"
 
-fn check_models(dir: str) -> Option<ModelIndex> needs { std.sys.Fs, std.sys.Process } {
-    let reply = gearapp.net.get(gearapp.net.Get { url: "${MODEL_SOURCE}models.json", max_bytes: 262_144, timeout_ms: 10_000, dir: dir.clone() }) ?? return .None
-    if reply.status != 200 { return .None }
-    let text = std.text.from_utf8_lossy(reply.body)
-    let index = read_model_index(text, gearapp.updater.CURRENT_VERSION)
-    if index.models.is_empty() { return .None }
-    if !dir.is_empty() {
-        std.sys.Fs.make_dir_all(dir) ?? ()
-        std.sys.Fs.write_atomic(std.path.join(dir, index_file()), text) ?? ()
-        tidy_models(dir, index)
+/// The answer of one source, or why there is none.
+fn model_reply(source: str, file: str, max_bytes: u64, timeout_ms: u64, dir: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { ModelError } {
+    let reply = try { gearapp.net.get(gearapp.net.Get { url: "${source}assets/models/$file", max_bytes, timeout_ms, dir: dir.clone() })? } catch {
+        e => fail ModelError { why: gearapp.net.brief(e) }
     }
-    .Some(index)
+    if reply.status != 200 { fail ModelError { why: "HTTP ${reply.status}" } }
+    reply.body
 }
 
-/// Removes models and lists that were replaced.
+fn check_models(dir: str) -> ModelNews needs { std.sys.Fs, std.sys.Process } {
+    let reasons: Vec<str> = []
+    for source in gearapp.net.sources() {
+        match try model_reply(source, INDEX_FILE, 262_144, 10_000, dir) {
+            .Err(e) => reasons.push(e.why.clone())
+            .Ok(body) => {
+                let text = std.text.from_utf8_lossy(body)
+                let index = read_model_index(text, gearapp.updater.CURRENT_VERSION)
+                if index.models.is_empty() { reasons.push("list"); continue }
+                if !dir.is_empty() {
+                    std.sys.Fs.make_dir_all(dir) ?? ()
+                    std.sys.Fs.write_atomic(std.path.join(dir, INDEX_FILE), text) ?? ()
+                    tidy_models(dir, index)
+                }
+                return .Index { index }
+            }
+        }
+    }
+    .NoIndex { why: std.text.join(reasons, ", ") }
+}
+
+/// Whether `file` is some copy of the model `slug`, of any hash.
+fn copy_of(file: str, slug: str) -> bool { file.starts_with("$slug-") && file.ends_with(".gm3d.enc") && file.len() == slug.len() + 26 }
+
+/// Removes models that are no longer listed, and the lists of versions before 2.1.9. An older copy of a
+/// model stays until the newer one is here.
 fn tidy_models(dir: str, index: ModelIndex) needs { std.sys.Fs } {
-    let keep: Vec<str> = [index_file()]
-    for e in index.models { keep.push(model_file(e)) }
     for f in std.sys.Fs.list(dir) ?? [] {
-        let ours = f.name.ends_with(".gm3d.enc") || (f.name.starts_with("models-") && f.name.ends_with(".json"))
-        if ours && !keep.contains(f.name) { std.sys.Fs.remove(std.path.join(dir, f.name)) ?? () }
+        let old = f.name.starts_with("models-") && f.name.ends_with(".json")
+        let model = f.name.ends_with(".gm3d.enc")
+        for e in index.models { if copy_of(f.name, e.slug) { model = false } }
+        if old || model { std.sys.Fs.remove(std.path.join(dir, f.name)) ?? () }
     }
 }
 
-fn get_model(e: ModelEntry, dir: str) -> ModelNews needs { std.sys.Fs, std.sys.Process, Crypto, Vault } {
-    let own = own_model(e.slug)
-    if own.is_empty() {
-        let roots = model_roots()
-        own = read_model(roots, e.slug)
-        // Started from the source folder: what is worked on there counts.
-        for root in roots { if std.sys.Fs.exists("$root/assets/models/models.json") ?? false { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: "" } } }
-    }
-    if model_fits(own, e) { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: "" } }
-    if dir.is_empty() { return .Failed { slug: e.slug.clone() } }
+fn get_model(e: ModelEntry, dir: str) -> ModelNews needs { std.sys.Fs, std.sys.Process, Crypto } {
+    // Started from the source folder: what is worked on there counts.
+    for root in model_roots() { if std.sys.Fs.exists("$root/assets/models/$INDEX_FILE") ?? false { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: "" } } }
+    if dir.is_empty() { return .Failed { slug: e.slug.clone(), why: "no folder" } }
     let path = std.path.join(dir, model_file(e))
-    if !model_fits(std.sys.Fs.read(path) ?? [], e) {
-        let reply = gearapp.net.get(gearapp.net.Get { url: "$MODEL_SOURCE${e.slug}.gm3d.enc", max_bytes: MODEL_MAX_BYTES, timeout_ms: 30_000, dir: dir.clone() }) ?? return .Failed { slug: e.slug.clone() }
-        // GitHub may still hand out the old file for some minutes after a change.
-        if reply.status != 200 || !model_fits(reply.body, e) { return .Failed { slug: e.slug.clone() } }
-        std.sys.Fs.make_dir_all(dir) ?? ()
-        std.sys.Fs.write_atomic(path, reply.body) ?? return .Failed { slug: e.slug.clone() }
+    if model_fits(std.sys.Fs.read(path) ?? [], e) { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path } }
+    let reasons: Vec<str> = []
+    for source in gearapp.net.sources() {
+        match try model_reply(source, "${e.slug}.gm3d.enc", MODEL_MAX_BYTES, 30_000, dir) {
+            .Err(x) => reasons.push(x.why.clone())
+            .Ok(body) => {
+                // For some time after a change the old file may still be handed out.
+                if !model_fits(body, e) { reasons.push("hash"); continue }
+                std.sys.Fs.make_dir_all(dir) ?? ()
+                if (try std.sys.Fs.write_atomic(path, body)) is .Err(_) { reasons.push("disk"); break }
+                for f in std.sys.Fs.list(dir) ?? [] { if copy_of(f.name, e.slug) && f.name != model_file(e) { std.sys.Fs.remove(std.path.join(dir, f.name)) ?? () } }
+                return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path }
+            }
+        }
     }
-    .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path }
+    // Better the one of before than none.
+    for f in std.sys.Fs.list(dir) ?? [] {
+        let old = std.path.join(dir, f.name)
+        if copy_of(f.name, e.slug) && signed_model(std.sys.Fs.read(old) ?? [], e.slug) { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: old } }
+    }
+    .Failed { slug: e.slug.clone(), why: std.text.join(reasons, ", ") }
+}
+
+/// What the downloads answer, for the report of `--check`.
+fn models_check(dir: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = "Models in $dir\n"
+    for source in gearapp.net.sources() {
+        let said = match try gearapp.net.get(gearapp.net.Get { url: "${source}assets/models/$INDEX_FILE", max_bytes: 262_144, timeout_ms: 10_000, dir: dir.clone() }) {
+            .Ok(reply) => "HTTP ${reply.status}, ${reply.body.len()} bytes"
+            .Err(.Failed { detail }) => detail.clone()
+            .Err(e) => gearapp.net.brief(e)
+        }
+        out.push("$source: $said\n")
+    }
+    for f in std.sys.Fs.list(dir) ?? [] { out.push("  ${f.name}\n") }
+    move out
 }
 
 /// `dir`: the folder that keeps downloads, empty for none.
-fn run_models(jobs: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, dir: str) needs { std.sys.Fs, std.sys.Process, Crypto, Vault } {
+fn run_models(jobs: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, dir: str) needs { std.sys.Fs, std.sys.Process, Crypto } {
     if !dir.is_empty() {
-        let index = read_model_index(std.sys.Fs.read_text(std.path.join(dir, index_file())) ?? "", gearapp.updater.CURRENT_VERSION)
+        let index = read_model_index(std.sys.Fs.read_text(std.path.join(dir, INDEX_FILE)) ?? "", gearapp.updater.CURRENT_VERSION)
         if !index.models.is_empty() { let _ = news.send(.Index { index }) }
     }
     loop {
         let job = jobs.recv() ?? return
         match job {
-            .Check => if check_models(dir) is .Some(index) { let _ = news.send(.Index { index }) }
+            .Check => { let _ = news.send(check_models(dir)) }
             .Get { entry } => { let _ = news.send(get_model(entry, dir)) }
         }
     }
 }
 
-/// Asks once for the model of the selected mouse when the list has another one, and again a while after a failure.
+/// Asks for the list, unless that is under way.
+fn ask_models(mut s: State) {
+    if s.library.listing { return }
+    s.library.listing = true
+    s.library.jobs.push(.Check)
+}
+
+fn model_failed(mut s: State, why: str) {
+    s.library.failed = true
+    s.library.why = why.clone()
+    s.library.retry_at = s.now_ms + MODEL_RETRY
+}
+
+/// Asks once for the list and for the model of the selected mouse, and again a while after a failure.
 fn want_model(mut s: State) {
     if s.hidden || s.settings || !s.prefs.show_3d_models { return }
     let .Some(index) = selected_mouse(s) else { return }
+    if s.library.failed {
+        if s.now_ms < s.library.retry_at { return }
+        s.library.failed = false
+        s.library.asked = ""
+        // It may have failed because the model is another since.
+        ask_models(mut s)
+    }
+    if s.library.index.models.is_empty() { ask_models(mut s); return }
     let slug = slug_for(s.library.index, s.snapshot.devices[index].name)
     for e in s.library.index.models {
         if e.slug != slug { continue }
         if (s.library.kept.get(slug) ?? KeptModel {}).sha256 == e.sha256 { return }
         let key = "$slug ${e.sha256}"
-        if s.library.asked == key && !(s.library.failed && s.now_ms >= s.library.retry_at) { return }
+        if s.library.asked == key { return }
         s.library.asked = key
-        s.library.failed = false
         s.library.jobs.push(.Get { entry: e.clone() })
         return
     }
 }
 
+/// Whether the model of this mouse is on its way for the first time, so that nothing else has to stand in for it.
+fn model_coming(s: State, d: Device) -> bool {
+    if !s.prefs.show_3d_models || !s.library.why.is_empty() { return false }
+    let slug = slug_for(s.library.index, d.name)
+    if slug.is_empty() || s.library.kept.contains(slug) || (s.model.slug == slug && !s.model.mesh.vertices.is_empty()) { return false }
+    if s.library.index.models.is_empty() { return true }
+    for e in s.library.index.models { if e.slug == slug { return true } }
+    false
+}
+
 fn take_model(mut s: State, move news: ModelNews) {
     match move news {
-        .Index { index } => s.library.index = index
-        .Failed { .. } => { s.library.failed = true; s.library.retry_at = s.now_ms + MODEL_RETRY }
+        .Index { index } => { s.library.index = index; s.library.listing = false; if !s.library.failed { s.library.why = "" } }
+        .NoIndex { why } => {
+            s.library.listing = false
+            // With the list of before the models can still be had.
+            if s.library.index.models.is_empty() { model_failed(mut s, why) }
+        }
+        .Failed { why, .. } => model_failed(mut s, why)
         .Ready { slug, sha256, path } => {
             let before = s.library.kept.get(slug) ?? KeptModel {}
+            s.library.why = ""
             // Loaded again at the next turn.
             if before.path != path && s.model.slug == slug { s.model.slug = "" }
             s.library.kept.insert(slug, KeptModel { sha256, path })

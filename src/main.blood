@@ -123,7 +123,7 @@ pub fn main() -> u8 {
         if std.os.args().contains(gearapp.updater.PROBE) { return 0 }
         if std.os.args().contains("--check") {
             // Started by the system and not by a terminal it has no output, so the answer is a file as well.
-            let report = usb_check()
+            let report = "${usb_check()}${models_check(cache_folder("models") ?? "")}"
             std.sys.Stdio.write_out(report) ?? ()
             let place = if std.os.target() is .MacOs { "/tmp" } else { std.sys.temp_dir() }
             std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()

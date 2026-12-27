@@ -13,7 +13,7 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 - Chỉnh DPI, polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
 - Chỉnh phím, điểm kích hoạt, Rapid Trigger và đèn RGB trên bàn phím Hall Effect và bàn phím cơ.
 - Chức năng phím và nút chuột chỉ được ghi vào thiết bị khi bạn bấm **Áp dụng**.
-- Xem chuột bằng mô hình 3D hoặc ảnh sản phẩm, đổi được theo màu vỏ.
+- Xem chuột bằng mô hình 3D hoặc ảnh sản phẩm, đổi được theo màu vỏ. Mô hình và ảnh được tải về khi cắm chuột lần đầu, sau đó không cần mạng.
 - Hiện pin ngay trên thanh taskbar Windows hoặc menu bar macOS. Có thể kéo để sắp xếp và ẩn bớt thiết bị.
 - Chạy nền, khởi động cùng máy, báo pin yếu, sạc và đổi DPI.
 - Tự cập nhật từ GitHub Releases. Bản mới được chạy thử trước khi thay bản đang dùng.

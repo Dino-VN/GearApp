@@ -36,10 +36,6 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/gearapp"
 chmod +x "$APP_DIR/Contents/MacOS/gearapp"
-mkdir -p "$APP_DIR/Contents/Resources/models"
-cp "$REPO_ROOT"/assets/models/*.gm3d.enc "$APP_DIR/Contents/Resources/models/"
-# Private copies, see .gitignore.
-rm -f "$APP_DIR"/Contents/Resources/models/shark-*.gm3d.enc
 
 # Prefer compiling GearApp.icon with Xcode actool for macOS 26 Tahoe Liquid Glass & Tinted icons;
 # fall back to the precompiled Assets.car + transparent GearApp.icns checked into assets/icons/.

@@ -11,6 +11,26 @@ pub enum NetError {
     Untrusted
 }
 
+/// Where the files of the repository can be had, the first one first: some networks do not let GitHub's through, and
+/// jsDelivr hands out copies of public repositories, up to some hours old.
+pub fn sources() -> [str; 2] {
+    ["https://raw.githubusercontent.com/Dino-VN/GearApp/v2/", "https://cdn.jsdelivr.net/gh/Dino-VN/GearApp@v2/"]
+}
+
+/// Few words for a small place: what `curl` ends with, without its sentence.
+pub fn brief(e: NetError) -> str {
+    match e {
+        .Untrusted => "curl 60"
+        .TooLarge { .. } => "size"
+        .Failed { detail } => {
+            let from = std.text.find(detail, "curl: (") ?? return "curl"
+            let rest = detail[from + 7..].clone()
+            let to = std.text.find(rest, ")") ?? return "curl"
+            "curl ${rest[..to]}"
+        }
+    }
+}
+
 /// What `curl` ends with then.
 const NOT_TRUSTED: u8 = 60
 
@@ -28,24 +48,27 @@ pub struct Get {
 /// Some Windows lack the newer roots, as Windows only gets them when it updates. They are tried after those of the
 /// machine and not instead: a company or an antivirus may have its own. Without either there is no answer.
 pub fn get(req: Get) -> Reply needs { std.sys.Process, std.sys.Fs } fails { NetError } {
-    let first = try fetch(req, "")
+    let first = try fetch(req, false)
     if !(first is .Err(.Untrusted)) || !(std.os.target() is .Windows) || req.dir.is_empty() { return first? }
     std.sys.Fs.make_dir_all(req.dir) ?? fail .Untrusted
-    let path = std.path.join(req.dir, "github-roots.pem")
+    let path = std.path.join(req.dir, ROOTS_FILE)
     if (std.sys.Fs.read_text(path) ?? "") != ROOTS { std.sys.write_text(path, ROOTS) ?? fail .Untrusted }
     // Where it does not help, or this `curl` is too old for it, the first reason stays.
-    let second = try fetch(req, path)
+    let second = try fetch(req, true)
     if second is .Err(.Failed { .. }) { fail .Untrusted }
     second?
 }
 
-/// `curl` writes the body, then the status as the last three bytes. `roots`: a file to trust instead of the machine.
-fn fetch(req: Get, roots: str) -> Reply needs { std.sys.Process } fails { NetError } {
+const ROOTS_FILE: str = "github-roots.pem"
+
+/// `curl` writes the body, then the status as the last three bytes. `own_roots`: trust the file in `req.dir` instead of
+/// the machine. It runs in that folder, as the `curl` of Windows cannot open a path with letters of another language.
+fn fetch(req: Get, own_roots: bool) -> Reply needs { std.sys.Process } fails { NetError } {
     let cmd = std.sys.command(if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" })
     if std.os.target() is .Windows { std.sys.arg(mut cmd, "--ssl-no-revoke") }
     for a in ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "${(req.timeout_ms + 999) / 1000}", "-A", req.user_agent.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     if !req.accept.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Accept: ${req.accept}") }
-    if !roots.is_empty() { std.sys.arg(mut cmd, "--cacert"); std.sys.arg(mut cmd, roots) }
+    if own_roots { std.sys.arg(mut cmd, "--cacert"); std.sys.arg(mut cmd, ROOTS_FILE); std.sys.in_dir(mut cmd, req.dir.clone()) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, req.url)
     std.sys.timeout(mut cmd, (req.timeout_ms + 2_000) * 1_000_000)

@@ -19,7 +19,8 @@ fn shell_color(s: State, d: Device, fallback: u32 = 0x141414) -> u32 {
 fn model_stage(s: State, d: Device, wide: bool, mut v: ui.View<Msg>) {
     let p = pal(s)
     let slug = slug_for(s.library.index, d.name)
-    let loading = s.prefs.show_3d_models && s.model.slug != slug
+    let coming = model_coming(s, d)
+    let loading = coming || (s.prefs.show_3d_models && s.model.slug != slug)
     let solid = s.prefs.show_3d_models && !loading && !s.model.mesh.vertices.is_empty()
     let photo = !solid && !loading && !s.photo.wanted.is_empty() && s.photo.shown == s.photo.wanted
     // Nothing for the moment a photo takes to load.
@@ -32,7 +33,11 @@ fn model_stage(s: State, d: Device, wide: bool, mut v: ui.View<Msg>) {
             else if photo { photo_view(s, size, mut v) }
             else if drawn { mouse_diagram(d, if wide { 1.38 } else { 1.12 }, p, mut v) }
         }
-        let hint = if solid || loading {
+        let hint = if coming {
+            tr(s, "Đang tải mô hình 3D…", "Downloading the 3D model…")
+        } else if !solid && s.prefs.show_3d_models && !slug.is_empty() && !s.library.why.is_empty() {
+            "${tr(s, "Chưa tải được mô hình 3D, GearApp sẽ tự thử lại", "The 3D model did not download, GearApp will try again")} (${s.library.why})"
+        } else if solid || loading {
             tr(s, "Kéo để xoay 360° · Nhấp đúp để đặt lại · Chọn nút để gán", "Drag to rotate · Double-click to reset · Select a button to assign")
         } else if s.prefs.show_3d_models || slug.is_empty() {
             if drawn { tr(s, "Xem trước 2D", "2D preview") } else { tr(s, "Ảnh sản phẩm", "Product photo") }
