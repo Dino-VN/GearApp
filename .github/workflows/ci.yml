@@ -28,8 +28,9 @@ jobs:
           New-Item -Force $key | Out-Null
           New-ItemProperty -Force $key DisableRootAutoUpdate -Value 1 -PropertyType DWord | Out-Null
           foreach ($store in 'Root', 'AuthRoot') {
-            Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object Subject -Match 'ISRG|USERTRUST|Sectigo|DigiCert|AAA Certificate' | ForEach-Object { $_.Subject; Remove-Item -Force $_.PSPath }
+            Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object Subject -Match 'ISRG|USERTRUST|Sectigo|DigiCert|AAA Certificate' | ForEach-Object { $_.Subject; Remove-Item -Force -ErrorAction SilentlyContinue $_.PSPath }
           }
+          $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
           if ((Get-Content -Raw src/app/roots.blood) -notmatch '(?s)r#"(.*)"#') { throw 'no roots' }
           Set-Content -NoNewline roots.pem $Matches[1]
           $curl = "$env:SystemRoot\System32\curl.exe"
