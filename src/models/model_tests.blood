@@ -185,7 +185,7 @@ test "a light that moves gives the same picture as drawing everything again" {
     raw.push_bytes([0, 2, 2])
     let mesh = gm_mesh(raw.view_of(), "g102")
     let pose = Pose { yaw: 0.0, pitch: 0.0, size: 64, fine: true }
-    let looks = Looks { parts: finishes(mesh.shape, 0x80ff80, PART_NONE, 0) }
+    let looks = Looks { parts: finishes(mesh.shape, 0x80ff80, PART_NONE, 0), band: true }
     let r = Raster {}
     let (pixels, parts): (Vec<u8>, Vec<u8>) = ([], [])
     render_mesh(mut r, mesh, pose, looks, Art {}, mut pixels, mut parts)
@@ -200,6 +200,83 @@ test "a light that moves gives the same picture as drawing everything again" {
         render_mesh(mut r, mesh, pose, looks, Art {}, mut again, mut same)
         assert pixels == again && parts == same && pixels != dark
     }
+}
+
+test "the lamp for the DPI stage has the color of the stage, and none is made up where the photo has none" {
+    let d = Device { name: "ATK X1 Ultra Max 2.0", online: true }
+    for (key, value) in [("has_dpi_led", 1u64), ("dpi_led_enabled", 1), ("dpi_led_mode", 1), ("dpi_led_brightness", 2), ("active_dpi_index", 1), ("color_0", 0xff0000), ("color_1", 0x00ff00)] { d.n.insert(key.clone(), value) }
+    let up = M3 { y: 1.0 }
+    let at = M3 { y: 5.0, z: 55.86 }
+    let looks = dressing(.X1, d.name, "black", 0x141414, PART_NONE, 0)
+    looks.glow = shown_glow(d, 0)
+    let on = dress(looks, Art {}, PART_SHELL, at, up)
+    let beside = dress(looks, Art {}, PART_SHELL, M3 { x: 3.4, ..at }, up)
+    assert on.live && on.glow > 0.8 && on.diffuse.y > 0.9 && on.diffuse.y > on.diffuse.x + 0.4
+    assert beside.live && beside.diffuse.y > beside.diffuse.x + 0.05 && beside.diffuse.y < on.diffuse.y
+    assert !dress(looks, Art {}, PART_SHELL, M3 { x: 20.0, ..at }, up).live
+    d.n.insert("active_dpi_index", 0)
+    assert shown_glow(d, 0).mid == 0xff0000
+    d.n.insert("dpi_led_enabled", 0)
+    looks.glow = shown_glow(d, 0)
+    let off = dress(looks, Art {}, PART_SHELL, at, up)
+    assert off.live && off.glow == 0.0 && off.diffuse.x < 0.2 && off.diffuse.y < 0.2
+    // Breathing: dark at first, bright half a round later.
+    d.n.insert("dpi_led_enabled", 1)
+    d.n.insert("dpi_led_mode", 2)
+    d.n.insert("dpi_led_speed", 2)
+    assert glow_level(shown_glow(d, 0)) < 0.01 && glow_level(shown_glow(d, 750)) > 0.99
+    // The same on a photo, which keeps its shape and everything away from the lamp.
+    let photo = Vec.filled<u8>(242 * 480 * 4, 255)
+    let .Some(spot) = led_spot("x1-v2") else { assert false; return }
+    let lit = photo_lit(photo, 242, 480, spot, shown_glow(d, 750))
+    let mid = (30 * 242 + 121) * 4
+    assert lit.len() == photo.len() && lit[mid] > lit[mid + 1] + 40 && lit[(300 * 242 + 121) * 4 + 1] == 255
+    let dark = photo_lit(photo, 242, 480, spot, shown_glow(d, 0))
+    assert dark[mid] == dark[mid + 1] && dark[mid] < 240 && dark[(300 * 242 + 121) * 4] == 255
+    d.online = false
+    assert shown_glow(d, 750).mode == LED_NONE
+    d.name = "ATK Z1 Pro"
+    assert shown_glow(d, 750) == MouseGlow {}
+}
+
+test "the page of the lights turns a lamp at the nose into sight, and back afterwards" {
+    let s = State {}
+    let d = Device { name: "ATK X1 Ultra Max 2.0", online: true }
+    d.n.insert("has_dpi_led", 1)
+    s.picks.insert("mouse", 4)
+    show_lamp(mut s, d)
+    assert view_active(s.model, VIEW_TOP)
+    s.picks.insert("mouse", 0)
+    show_lamp(mut s, d)
+    assert view_active(s.model, VIEW_THREE_QUARTER) && s.model.before is .None
+    // A view chosen by hand stays.
+    s.picks.insert("mouse", 4)
+    show_lamp(mut s, d)
+    set_view(mut s.model, VIEW_SIDE)
+    s.picks.insert("mouse", 0)
+    show_lamp(mut s, d)
+    assert view_active(s.model, VIEW_SIDE)
+    d.name = "ATK Z1 Pro"
+    s.picks.insert("mouse", 4)
+    show_lamp(mut s, d)
+    assert view_active(s.model, VIEW_SIDE)
+}
+
+test "the light of the A60 follows its level and its effect" {
+    let d = Device { name: "Bloody A60", online: true }
+    for (key, value) in [("has_light", 1u64), ("light_effects", 1), ("light_level", 3), ("light_effect", 2)] { d.n.insert(key.clone(), value) }
+    let band = M3 { x: 28.0, z: 28.0 }
+    let wheel = M3 { y: 12.0, z: 40.0 }
+    let still = glow_of_mouse(d, 0)
+    assert a60_lamp(band, still).diffuse.y == a60_lamp(band, MouseGlow {}).diffuse.y
+    d.n.insert("light_level", 1)
+    assert a60_lamp(band, glow_of_mouse(d, 0)).diffuse.y < a60_lamp(band, still).diffuse.y
+    d.n.insert("light_effect", 0)
+    assert a60_lamp(band, glow_of_mouse(d, 0)).glow == 0.0 && a60_lamp(wheel, glow_of_mouse(d, 0)).glow > 0.7
+    d.n.insert("light_effect", 1)
+    assert glow_moves(glow_of_mouse(d, 0).mode) && a60_lamp(band, glow_of_mouse(d, 0)).diffuse.x != a60_lamp(band, glow_of_mouse(d, 2000)).diffuse.x
+    d.n.insert("light_level", 0)
+    assert a60_lamp(wheel, glow_of_mouse(d, 0)).glow == 0.0
 }
 
 test "the models of an installed app are found beside the program" {

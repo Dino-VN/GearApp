@@ -22,6 +22,10 @@ struct PhotoStage {
     /// Names for `run_photos`, and what came back.
     asks: Vec<str> = []
     arrived: Option<Photo> = .None
+    /// The pixels of the photo shown, and the light drawn into it.
+    rgba: Vec<u8> = []
+    glow: MouseGlow = MouseGlow {}
+    stale: bool = false
 }
 
 /// The folder for downloads of one `kind`: "photos" or "models".
@@ -115,15 +119,29 @@ fn take_photo(mut s: State, move photo: Photo) {
 
 /// Hands the photo that arrived to the window.
 fn upload_photo(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
-    let .Some(photo) = s.photo.arrived else { return }
-    let .Some(ix) = r.find_slot(0) else { return }
-    if r.take_slot(ix) is .Some(window) {
-        defer r.restore_slot(ix, move window)
-        s.photo.image = window.sh.replace_image(s.photo.image, photo.rgba, photo.w.to_u64(), photo.h.to_u64())
+    if s.photo.arrived is .Some(photo) {
+        s.photo.rgba = photo.rgba.clone()
         s.photo.shown = photo.name.clone()
         s.photo.w = photo.w.to_f32()
         s.photo.h = photo.h.to_f32()
         s.photo.arrived = .None
+        s.photo.stale = true
+    }
+    if s.photo.rgba.is_empty() || s.photo.shown != s.photo.wanted || s.hidden || s.settings { return }
+    let .Some(index) = selected_mouse(s) else { return }
+    let d = s.snapshot.devices[index].clone()
+    if shows_solid(s, d) { return }
+    let glow = shown_glow(d, s.now_ms)
+    if !s.photo.stale && glow == s.photo.glow { return }
+    let (w, h) = (s.photo.w.to_u64(), s.photo.h.to_u64())
+    let at = led_spot(mouse_series(d.name).id)
+    let lit = if glow.kind == .Dot && at is .Some(spot) { photo_lit(s.photo.rgba, w, h, spot, glow) } else { s.photo.rgba.clone() }
+    let .Some(ix) = r.find_slot(0) else { return }
+    if r.take_slot(ix) is .Some(window) {
+        defer r.restore_slot(ix, move window)
+        s.photo.image = window.sh.replace_image(s.photo.image, lit, w, h)
+        s.photo.glow = glow
+        s.photo.stale = false
     }
     r.invalidate_all()
 }

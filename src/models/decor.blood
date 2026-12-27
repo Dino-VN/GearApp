@@ -58,7 +58,12 @@ struct Looks {
     grip: Option<Finish> = .None
     /// The lamps of the Bloody A60, each with a color of its own.
     lamps: bool = false
-    /// The light of the G102, off when there is none.
+    /// The light around the G102.
+    band: bool = false
+    /// The lamp for the DPI stage, and how it looks when it is off.
+    spot: Option<LedSpot> = .None
+    spot_off: Finish = Finish {}
+    /// The light as it is set.
     glow: MouseGlow = MouseGlow {}
 }
 
@@ -85,6 +90,7 @@ fn over(below: Finish, ink: Finish, k: f32) -> Finish {
         reflection: M3 { x: below.reflection.x * d + ink.reflection.x * k, y: below.reflection.y * d + ink.reflection.y * k, z: below.reflection.z * d + ink.reflection.z * k }
         a2: below.a2 * d + ink.a2 * k
         glow: below.glow * d + ink.glow * k
+        live: below.live || ink.live
     }
 }
 
@@ -116,9 +122,20 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
 
 /// The finish at a point of the model, in the common reference box.
 fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
+    let f = dress_part(looks, art, part, p, n)
+    let .Some(at) = looks.spot else { return f }
+    if looks.glow.kind != .Dot || part == PART_WHEEL || n.y < 0.05 { return f }
+    spot_finish(f, looks.spot_off, at, looks.glow, 0.5 - p.x / 64.245, 0.5 - p.z / 127.671)
+}
+
+fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
-    if looks.lamps && part == A60_LIGHT { return a60_lamp(p) }
-    if looks.glow.mode != LED_NONE && part == G403_LIGHT { return g102_lamp(looks.glow, looks.parts[G403_LIGHT.to_u64()], p) }
+    if looks.lamps && part == A60_LIGHT { return Finish { live: true, ..a60_lamp(p, looks.glow) } }
+    if looks.band && part == G403_LIGHT {
+        let unlit = looks.parts[G403_LIGHT.to_u64()]
+        let shown = if looks.glow.kind == .Band && looks.glow.mode != LED_NONE { g102_lamp(looks.glow, unlit, p) } else { unlit }
+        return Finish { live: true, ..shown }
+    }
     let f = looks.parts[part.to_u64()]
     let main = part == PART_SHELL || part < PART_WHEEL
     let u = 0.5 - p.x / 64.245
@@ -141,15 +158,20 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
             let (cover, color) = art_at(art, d.art, (u - d.u0) / (d.u1 - d.u0), (y - d.v0) / (d.v1 - d.v0))
             let ink = d.ink
             if own_colors(d.art) { ink.diffuse = color }
+            if looks.lamps && cover > 0.0 { ink = a60_print(ink, looks.glow) }
             f = over(f, ink, std.f32.min(cover * 1.25, 1.0))
         }
     }
     f
 }
 
+/// `Band` is the light around the G102, `Whole` that of the A60, `Dot` the lamp for the DPI stage.
+@derive(Copy, Eq)
+enum LightKind { Unknown, Band, Whole, Dot }
+
 /// The light of a mouse as it is set, at one moment. `turn` is how far its round has come, in thousandths.
 @derive(Copy, Eq)
-struct MouseGlow { mode: u64 = 0, bright: u64 = 0, left: u32 = 0, mid: u32 = 0, right: u32 = 0, back: bool = false, turn: u64 = 0 }
+struct MouseGlow { kind: LightKind = .Unknown, wheel_only: bool = false, mode: u64 = 0, bright: u64 = 0, left: u32 = 0, mid: u32 = 0, right: u32 = 0, back: bool = false, turn: u64 = 0 }
 
 /// How often the picture of a moving light changes, in milliseconds.
 const GLOW_STEP: u64 = 50
@@ -157,19 +179,42 @@ const GLOW_STEP: u64 = 50
 fn glow_moves(mode: u64) -> bool { mode is LED_CYCLE | LED_WAVE | LED_BREATH | LED_BLEND }
 
 fn glow_of_mouse(d: Device, now_ms: u64) -> MouseGlow {
-    if !d.t.contains("led_effects") { return MouseGlow {} }
+    if !d.t.contains("led_effects") { return if flag(d, "has_light") { whole_glow(d, now_ms) } else if flag(d, "has_dpi_led") { dot_glow(d, now_ms) } else { MouseGlow {} } }
     let mode = num(d, "led_mode")
     let one = num(d, "led_color").to_u32()
     let zones = mode == LED_ZONES
     let ms = std.num.max(num(d, "led_ms", 5000), GLOW_STEP)
     MouseGlow {
-        mode, bright: num(d, "led_brightness", 100)
+        kind: .Band, mode, bright: num(d, "led_brightness", 100)
         left: if zones { led_zone(d, 0) } else { one }
         mid: if zones { led_zone(d, 1) } else { one }
         right: if zones { led_zone(d, 2) } else { one }
         back: num(d, "led_way") == 1
-        turn: if glow_moves(mode) { now_ms % ms / GLOW_STEP * GLOW_STEP * 1000 / ms } else { 0 }
+        turn: glow_turn(mode, ms, now_ms)
     }
+}
+
+fn glow_turn(mode: u64, ms: u64, now_ms: u64) -> u64 { if glow_moves(mode) { now_ms % ms / GLOW_STEP * GLOW_STEP * 1000 / ms } else { 0 } }
+
+/// The A60 does not say how fast its effects run, so the picture has a pace of its own.
+fn whole_glow(d: Device, now_ms: u64) -> MouseGlow {
+    let level = std.num.min(num(d, "light_level"), 3)
+    let effect = if flag(d, "light_effects") { num(d, "light_effect") } else { 2 }
+    let mode = if level == 0 || !d.online { LED_NONE } else if effect == 1 { LED_CYCLE } else if effect == 3 { LED_BREATH } else { LED_STATIC }
+    MouseGlow { kind: .Whole, wheel_only: effect == 0, mode, bright: [0u64, 45, 70, 100][level], turn: glow_turn(mode, if mode == LED_CYCLE { 8000 } else { 4000 }, now_ms) }
+}
+
+/// The lamp has the color of the stage in use. The mice know three paces but no times for them.
+fn dot_glow(d: Device, now_ms: u64) -> MouseGlow {
+    let mode = if !d.online || !flag(d, "dpi_led_enabled") { LED_NONE } else if num(d, "dpi_led_mode") == 2 { LED_BREATH } else { LED_STATIC }
+    let color = num(d, "color_${num(d, "active_dpi_index")}", 0xff886c).to_u32()
+    let ms = [5000u64, 3000, 1500][std.num.min(num(d, "dpi_led_speed"), 2)]
+    MouseGlow { kind: .Dot, mode, bright: [50u64, 75, 100][std.num.min(num(d, "dpi_led_brightness"), 2)], left: color, mid: color, right: color, turn: glow_turn(mode, ms, now_ms) }
+}
+
+/// How much of the light is on at this moment, 0 to 1.
+fn glow_level(g: MouseGlow) -> f32 {
+    match g.mode { LED_NONE => 0.0, LED_BREATH => 0.5 - 0.5 * std.f32.cos(g.turn.to_f32() / 1000.0 * std.f32.TAU), _ => 1.0 }
 }
 
 // The band runs from the thumb over the tail to the other side. The logo lies over the lamp in the middle,
@@ -206,11 +251,28 @@ fn between(a: M3, b: M3, t: f32) -> M3 {
 
 /// Red around the wheel, blue around the buttons behind it, and a band that goes from white over green and red
 /// to a warm white at the tail.
-fn a60_lamp(p: M3) -> Finish {
+fn a60_lamp(p: M3, g: MouseGlow) -> Finish {
+    if g.kind != .Whole { return a60_own(p) }
+    let unlit = finish(0x8f9594, 0.5, 0.05, 0.0)
+    let wheel = a60_wheel(p)
+    let f = a60_own(p)
+    if g.mode == LED_CYCLE { f.diffuse = linear_rgb(hue_rgb(g.turn.to_f32() / 1000.0 + if wheel { 0.0 } else { p.z / 127.671 }, 1.0)) }
+    over(unlit, dimmed(f, g.bright.to_f32() / 100.0), if g.wheel_only && !(wheel && p.z > 28.0) { 0.0 } else { glow_level(g) })
+}
+
+/// The prints on the A60 shine with the lamps below them.
+fn a60_print(ink: Finish, g: MouseGlow) -> Finish {
+    let k = if g.kind != .Whole { 1.0f32 } else if g.wheel_only { 0.0 } else { glow_level(g) * g.bright.to_f32() / 100.0 }
+    Finish { live: true, glow: ink.glow * k, ..dimmed(ink, 0.22 + 0.78 * k) }
+}
+
+fn a60_wheel(p: M3) -> bool { std.f32.abs(p.x) < 5.6 && (p.y > 4.0 || p.z > 50.0) }
+
+fn a60_own(p: M3) -> Finish {
     let f = lamp(0xffffff)
     let pale = linear_rgb(0xdfe3e0)
     let red = linear_rgb(0xff4a42)
-    if std.f32.abs(p.x) < 5.6 && (p.y > 4.0 || p.z > 50.0) {
+    if a60_wheel(p) {
         f.diffuse = if p.z > 28.0 { red } else { between(linear_rgb(0x4a5cff), linear_rgb(0xc040ff), (p.z - 6.0) / 20.0) }
         return f
     }
@@ -313,6 +375,13 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
             looks.decals.push(Decal { on: .All, ..led(0.5, 0.5555, 0.026, 0.0135, lamp(0x35e4ee)) })
         }
         _ => ()
+    }
+    looks.band = shape == .G102
+    looks.spot = led_spot(mouse_series(name).id)
+    if looks.spot is .Some(_) {
+        // The marks on the photos are lit or white; an unlit one is a little window, darker than the shell around it or lighter than a black one.
+        let c = shell.diffuse
+        looks.spot_off = finish(if c.x + c.y + c.z > 0.9 { 0x9da0a4 } else { 0x4a4c50 }, 0.5, 0.05, 0.0)
     }
     if shape == .Marked { dress_shark(mut looks, mouse_series(name).id, color, silver) }
     highlight(mut looks.parts, hover, pressed)

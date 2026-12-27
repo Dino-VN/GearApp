@@ -3,8 +3,9 @@ namespace gearapp
 
 const CORAL: u32 = 0xff9478
 
+/// `live`: part of a light that may change by itself.
 @derive(Copy)
-struct Finish { diffuse: M3 = M3 {}, reflection: M3 = M3 {}, a2: f32 = 0.0, glow: f32 = 0.0 }
+struct Finish { diffuse: M3 = M3 {}, reflection: M3 = M3 {}, a2: f32 = 0.0, glow: f32 = 0.0, live: bool = false }
 
 // Approximately linear light (gamma 2).
 fn linear_rgb(rgb: u32) -> M3 {

@@ -1,0 +1,101 @@
+/// The small lamp on top of a mouse that shows the DPI stage, on the 3D model and on the photo.
+namespace gearapp
+
+/// Middle and size as fractions of the product photo, measured on the photos.
+@derive(Copy)
+struct LedSpot { u: f32, v: f32, w: f32, h: f32 }
+
+/// `.None` for mice whose photo shows no lamp on top: theirs is below or missing, and none is made up.
+fn led_spot(series: str) -> Option<LedSpot> {
+    .Some(match series {
+        "a9" | "a9-mag" => LedSpot { u: 0.5, v: 0.0627, w: 0.059, h: 0.0098 }
+        "x1" | "x1-v2" => LedSpot { u: 0.5, v: 0.0625, w: 0.060, h: 0.0088 }
+        "r1" => LedSpot { u: 0.5, v: 0.080, w: 0.060, h: 0.0092 }
+        "v3" => LedSpot { u: 0.512, v: 0.0545, w: 0.060, h: 0.0080 }
+        "shark-x1" => LedSpot { u: 0.499, v: 0.0745, w: 0.051, h: 0.0105 }
+        "shark-x3" => LedSpot { u: 0.5, v: 0.3655, w: 0.022, h: 0.026 }
+        "shark-x6" => LedSpot { u: 0.5, v: 0.5557, w: 0.026, h: 0.0135 }
+        "shark-x8" => LedSpot { u: 0.499, v: 0.062, w: 0.063, h: 0.0085 }
+        "shark-x11" => LedSpot { u: 0.5, v: 0.509, w: 0.066, h: 0.0095 }
+        "shark-g3" => LedSpot { u: 0.506, v: 0.3635, w: 0.020, h: 0.024 }
+        "shark-r6" => LedSpot { u: 0.499, v: 0.350, w: 0.031, h: 0.0175 }
+        "shark-v3" => LedSpot { u: 0.494, v: 0.0719, w: 0.046, h: 0.0075 }
+        "shark-v5" => LedSpot { u: 0.502, v: 0.386, w: 0.020, h: 0.0105 }
+        "shark-v6" => LedSpot { u: 0.5615, v: 0.530, w: 0.034, h: 0.0115 }
+        _ => return .None
+    })
+}
+
+/// How far the light reaches over the shell, in millimeters from the edge of the lamp.
+const HALO: f32 = 7.0
+
+/// Millimeters to the edge of the lamp, negative inside.
+fn spot_edge(at: LedSpot, u: f32, v: f32) -> f32 {
+    let w = at.w * 32.12
+    let h = at.h * 63.84
+    rounded_box((u - at.u) * 64.245, (v - at.v) * 127.671, w, h, std.f32.min(w, h) * 0.9)
+}
+
+/// How much of the lamp and how much of its light on the shell there is at a distance from its edge.
+fn spot_shares(g: MouseGlow, edge: f32) -> (f32, f32) {
+    let k = glow_level(g) * g.bright.to_f32() / 100.0
+    let out = std.f32.max(edge, 0.0)
+    (std.f32.clamp(0.5 - edge * 6.0, 0.0, 1.0), if edge >= HALO { 0.0 } else { k * (0.42 * bump(out, 1.3) + 0.14 * bump(out, 3.4)) })
+}
+
+/// The lamp itself is so bright that its color pales in the middle.
+fn spot_core(g: MouseGlow, edge: f32) -> M3 {
+    let c = linear_rgb(g.mid)
+    let pale = std.f32.clamp(0.0 - edge * 0.9, 0.0, 0.5)
+    let k = 0.35 + 0.65 * g.bright.to_f32() / 100.0
+    let m = between(c, M3 { x: 1.0, y: 1.0, z: 1.0 }, pale)
+    M3 { x: m.x * k, y: m.y * k, z: m.z * k }
+}
+
+fn spot_finish(f: Finish, off: Finish, at: LedSpot, g: MouseGlow, u: f32, v: f32) -> Finish {
+    let edge = spot_edge(at, u, v)
+    if edge >= HALO { return f }
+    let (core, halo) = spot_shares(g, edge)
+    let out = over(f, lamp(g.mid), halo)
+    if core > 0.0 {
+        let shining = lamp(0xffffff)
+        shining.diffuse = spot_core(g, edge)
+        out = over(out, over(off, shining, glow_level(g)), core)
+    }
+    out.live = true
+    out
+}
+
+/// The light of a mouse, unless it is a lamp that cannot be seen from above.
+fn shown_glow(d: Device, now_ms: u64) -> MouseGlow {
+    let g = glow_of_mouse(d, now_ms)
+    if g.kind == .Dot && led_spot(mouse_series(d.name).id) is .None { MouseGlow {} } else { g }
+}
+
+/// The photo with its lamp as it is set. The lamp in the photo is lit or white, so it goes first.
+fn photo_lit(rgba: Vec<u8>, w: u64, h: u64, at: LedSpot, g: MouseGlow) -> Vec<u8> {
+    let out = rgba.clone()
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let reach_x = (at.w * 0.5 + HALO / 64.245) * fw
+    let reach_y = (at.h * 0.5 + HALO / 127.671) * fh
+    // The shell a little beside the lamp says what color an unlit one has.
+    let beside = (std.num.min((at.v * fh).to_u64(), h - 1) * w + std.num.min(((at.u + at.w * 0.5 + 0.028) * fw).to_u64(), w - 1)) * 4
+    let shell = linear_rgb(rgba[beside].to_u32() * 65536 + rgba[beside + 1].to_u32() * 256 + rgba[beside + 2].to_u32())
+    let off = between(shell, M3 { x: 0.09, y: 0.09, z: 0.1 }, 0.35)
+    for y in to_cell(at.v * fh - reach_y, h)..to_cell(at.v * fh + reach_y + 1.0, h) {
+        for x in to_cell(at.u * fw - reach_x, w)..to_cell(at.u * fw + reach_x + 1.0, w) {
+            let edge = spot_edge(at, (x.to_f32() + 0.5) / fw, (y.to_f32() + 0.5) / fh)
+            let i = (y * w + x) * 4
+            if edge >= HALO || rgba[i + 3] == 0 { continue }
+            let c = linear_rgb(rgba[i].to_u32() * 65536 + rgba[i + 1].to_u32() * 256 + rgba[i + 2].to_u32())
+            // The photo is coarser than the model, so the edges are softer.
+            let hidden = std.f32.clamp(1.3 - edge * 1.6, 0.0, 1.0)
+            c = between(between(c, shell, hidden), off, std.f32.clamp(0.5 - edge * 2.0, 0.0, 1.0))
+            let (_, halo) = spot_shares(g, edge)
+            c = between(c, linear_rgb(g.mid), halo)
+            c = between(c, spot_core(g, edge), std.f32.clamp(0.5 - edge * 2.0, 0.0, 1.0) * glow_level(g))
+            put_pixel(mut out, i / 4, c, rgba[i + 3])
+        }
+    }
+    out
+}
