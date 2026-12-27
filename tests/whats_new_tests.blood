@@ -1,0 +1,67 @@
+namespace gearapp
+
+fn some_news() -> Vec<News> {
+    [News { version: "2.3.0", vi: "d", en: "d" }, News { version: "2.1.10", vi: "b", en: "b" }, News { version: "2.1.10", vi: "c", en: "c" }, News { version: "2.1.8", vi: "a", en: "a" }]
+}
+
+fn updated(from: str) -> State {
+    let s = State {}
+    s.prefs.setup_done = true
+    s.prefs.news_version = from.clone()
+    s
+}
+
+test "news: only of versions between the last one and this one" {
+    let all = some_news()
+    assert news_between(all, "2.1.9", "2.1.10") == [1, 2]
+    assert news_between(all, "2.1.7", "2.1.10") == [1, 2, 3]
+    assert news_between(all, "2.1.10", "2.2.0").is_empty()
+    assert news_between(all, "", "2.1.10") == [1, 2] && news_between(all, "", "2.2.0").is_empty()
+}
+
+test "news come up once, after an update, and only when the version has some" {
+    let all = some_news()
+    let s = updated("2.1.9")
+    news_start(mut s, all, "2.1.10")
+    assert s.news_due && s.prefs.news_version == "2.1.9"
+    // In the tray they wait.
+    s.hidden = true
+    assert !news_turn(mut s, "2.1.10") && s.news_due
+    s.hidden = false
+    assert news_turn(mut s, "2.1.10") && pick(s, "dialog") == DIALOG_NEWS && s.prefs.news_version == "2.1.10"
+    assert !news_turn(mut s, "2.1.10")
+    // The devices arrive a moment later and one is selected.
+    select_device(mut s, "m1")
+    assert pick(s, "dialog") == DIALOG_NEWS
+    let again = updated("2.1.10")
+    news_start(mut again, all, "2.1.10")
+    assert !again.news_due && again.effects.is_empty()
+    // A version nobody wrote anything for: quiet, and written down.
+    let quiet = updated("2.1.10")
+    news_start(mut quiet, all, "2.2.0")
+    assert !quiet.news_due && quiet.prefs.news_version == "2.2.0"
+    let skipped = updated("2.1.7")
+    news_start(mut skipped, all, "2.2.0")
+    assert !skipped.news_due && skipped.prefs.news_version == "2.2.0"
+    // From a version that did not write it down, and back to an older one.
+    let old = updated("")
+    news_start(mut old, all, "2.1.10")
+    assert old.news_due
+    let back = updated("2.3.0")
+    news_start(mut back, all, "2.1.10")
+    assert !back.news_due && back.prefs.news_version == "2.1.10"
+}
+
+test "who is new here sees the first steps and no news" {
+    let s = State {}
+    news_start(mut s, some_news(), "2.1.10")
+    assert !s.news_due && s.prefs.news_version == "2.1.10"
+}
+
+test "the list in the program is the one of assets/whats-new.json" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("assets/whats-new.json")?
+        for one in NEWS { assert raw.contains("\"${one.version}\"") && raw.contains(one.vi) && raw.contains(one.en) }
+        assert raw.split("\"vi\"").len() - 1 <= NEWS.len()
+    }
+}

@@ -56,6 +56,9 @@ struct State {
     tour_aimed: bool = true
     /// The step of the first start, see ui/modals/welcome.blood, and its stage on the desktop, see ui/modals/welcome.blood.
     welcome: u64 = 0
+    /// What is new since this version, and whether it still waits to be shown.
+    news_after: str = ""
+    news_due: bool = false
     intro: Intro = Intro {}
     /// Where the last frame put the main scroll area and the control the guide points at, see `probe`.
     scroller: Scroller = Scroller {}
@@ -159,7 +162,10 @@ fn write(d: Device, op: str, args: str) -> Msg {
 
 fn select_device(mut s: State, id: str) {
     if s.selected != id {
+        // At the start the devices arrive while the news are open.
+        let news = pick(s, "dialog") == DIALOG_NEWS
         s.picks = Map.new<str,u64>()
+        if news { s.picks.insert("dialog", DIALOG_NEWS) }
         s.pending = ""
         s.confirm = ""
         s.ask = .None

@@ -63,6 +63,7 @@ fn open_view(mut s: State, name: str) {
         "help" => ("dialog", DIALOG_HELP)
         "explainer:rt" => ("dialog", DIALOG_HELP_TOPIC + HELP_RT)
         "info" => ("dialog", DIALOG_INFO)
+        "news" => ("dialog", DIALOG_NEWS)
         "explainer:dks" => ("dialog", DIALOG_HELP_TOPIC + HELP_DKS)
         "explainer:motion" => ("dialog", DIALOG_HELP_TOPIC + HELP_MOTION)
         _ => if name.starts_with("explainer:") { ("dialog", DIALOG_HELP_TOPIC + (std.num.parse_u64(name[10..]) ?? 0)) } else { ("", 0) }
@@ -373,6 +374,7 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { std.sys.Env,
                 let _ = gearapp.process.open(dir)
             }
             .TestNotification => core.notices.push(test_notice(s))
+            .OpenRelease => { let _ = gearapp.process.open("https://github.com/Dino-VN/GearApp/releases/tag/v${gearapp.updater.CURRENT_VERSION}") }
             .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
         }
     }

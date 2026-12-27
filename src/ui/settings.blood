@@ -290,6 +290,7 @@ fn settings_updates(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
             let (line, color) = update_line(s, p)
             say_fill(mut v, "state", line, 13.0, F_REG, color)
         }
+        if !(s.update is .Available { .. }) && !news_lines(s).is_empty() { btn_ghost(mut v, "news", .None, tr(s, "Có gì mới", "What’s new"), p.sub, p.soft, p, open_dialog(DIALOG_NEWS)) }
         if s.update is .Available { release } {
             if release.asset_download_url is .Some(_) {
                 btn_primary(mut v, "install", tr(s, "Cài đặt v${release.version}", "Install v${release.version}"), p, .Run { effect: .InstallUpdate })

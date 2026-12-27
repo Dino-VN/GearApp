@@ -1,0 +1,16 @@
+{
+  "2.1.9": {
+    "vi": [
+      "Nhận Logitech G102 và G203: chỉnh DPI, nút, tần số quét và đèn, có mô hình 3D.",
+      "Thêm, xóa và sửa từng mức DPI trên mọi chuột có chỉnh DPI. Số mức tối đa tùy chuột.",
+      "Chuột có đèn có trang Đèn LED riêng.",
+      "Trang Kiểm tra đếm được cả 2 nút hông."
+    ],
+    "en": [
+      "Logitech G102 and G203 are supported: DPI, buttons, polling rate and lighting, with a 3D model.",
+      "Add, remove and edit each DPI stage on every mouse with adjustable DPI. The most stages depend on the mouse.",
+      "Mice with lights have a Lighting page of their own.",
+      "The Test page also counts the two side buttons."
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+/// Generated from assets/whats-new.json by scripts/gen-data.py, newest first. Do not edit.
+namespace gearapp
+
+const NEWS: [News; 4] = [
+    News { version: "2.1.9", vi: r#"Nhận Logitech G102 và G203: chỉnh DPI, nút, tần số quét và đèn, có mô hình 3D."#, en: r#"Logitech G102 and G203 are supported: DPI, buttons, polling rate and lighting, with a 3D model."# }
+    News { version: "2.1.9", vi: r#"Thêm, xóa và sửa từng mức DPI trên mọi chuột có chỉnh DPI. Số mức tối đa tùy chuột."#, en: r#"Add, remove and edit each DPI stage on every mouse with adjustable DPI. The most stages depend on the mouse."# }
+    News { version: "2.1.9", vi: r#"Chuột có đèn có trang Đèn LED riêng."#, en: r#"Mice with lights have a Lighting page of their own."# }
+    News { version: "2.1.9", vi: r#"Trang Kiểm tra đếm được cả 2 nút hông."#, en: r#"The Test page also counts the two side buttons."# }
+]

@@ -1,0 +1,47 @@
+/// "What's new", once after an update. The lines come from assets/whats-new.json, each under its version:
+/// a version without an entry shows nothing, and an old entry never comes up again.
+namespace gearapp
+
+/// One line of a version.
+struct News { version: str, vi: str, en: str }
+
+const NEWS_MOST: u64 = 5
+
+/// What came after version `after`, up to and with `now`, newest first. Without `after` only what `now` itself brought.
+fn news_between(all: [News], after: str, now: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() {
+        let v = all[i].version
+        let wanted = if after.is_empty() { v == now } else { gearapp.updater.is_newer_version(v, after) && !gearapp.updater.is_newer_version(v, now) }
+        if wanted && out.len() < NEWS_MOST { out.push(i) }
+    }
+    out
+}
+
+fn news_lines(s: State) -> Vec<u64> { news_between(NEWS, s.news_after, gearapp.updater.CURRENT_VERSION) }
+
+/// Once at the start: whether this version is a new one to the user, and whether it has something to tell.
+/// Without an entry of its own it stays quiet, even when older entries were never shown.
+fn news_start(mut s: State, all: [News], now: str) {
+    let last = s.prefs.news_version.clone()
+    if last == now { return }
+    // Versions up to 2.1.9 did not write theirs down. Who sees the first steps is new here and has no older one.
+    let after = if last.is_empty() { "0.0.0" } else { last }
+    if s.prefs.setup_done && gearapp.updater.is_newer_version(now, after) && !news_between(all, "", now).is_empty() {
+        s.news_after = after
+        s.news_due = true
+        return
+    }
+    s.prefs.news_version = now.clone()
+    if s.prefs.setup_done { s.effects.push(.SavePrefs) }
+}
+
+/// Opens it when the devices are on the screen and nothing else is. From then on it counts as seen.
+fn news_turn(mut s: State, now: str) -> bool {
+    if !s.news_due || s.hidden || s.settings || s.welcome > 0 || s.tour > 0 || pick(s, "dialog") != DIALOG_NONE { return false }
+    s.news_due = false
+    s.prefs.news_version = now.clone()
+    s.picks.insert("dialog", DIALOG_NEWS)
+    s.effects.push(.SavePrefs)
+    true
+}

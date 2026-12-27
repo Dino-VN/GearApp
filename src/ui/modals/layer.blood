@@ -5,6 +5,7 @@ const DIALOG_NONE: u64 = 0
 const DIALOG_INFO: u64 = 1
 const DIALOG_HELP: u64 = 2
 const DIALOG_CHANGED: u64 = 3
+const DIALOG_NEWS: u64 = 4
 
 const BANNER_H: f32 = 41.0
 
@@ -28,6 +29,7 @@ fn modal_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     if pick(s, "dialog") == DIALOG_HELP { help_menu(s, p, mut v); return }
+    if pick(s, "dialog") == DIALOG_NEWS { news_modal(s, p, mut v); return }
     if pick(s, "dialog") == DIALOG_INFO {
         for d in s.snapshot.devices {
             if d.id == s.selected { info_modal(s, d, p, mut v) }

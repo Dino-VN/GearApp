@@ -1,0 +1,25 @@
+namespace gearapp
+
+fn news_modal(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let w = 460.0f32
+    let close = open_dialog(DIALOG_NONE)
+    let now = gearapp.updater.CURRENT_VERSION
+    modal(mut v, "news", tr(s, "Có gì mới trong GearApp $now", "What’s new in GearApp $now"), w, p, close) { mut v =>
+        v.col("lines", ui.Box { gap: 11.0 }) { mut v =>
+            for i in news_lines(s) {
+                v.row("line$i", ui.Box { gap: 11.0 }) { mut v =>
+                    v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(p.accent) })
+                        v.rect("dot", ui.Box { style: dot, w: px(6.0), h: px(6.0) })
+                    }
+                    para(mut v, "t", if is_english(s) { NEWS[i].en } else { NEWS[i].vi }, 13.5, F_REG, p.ink, w - 59.0, 20.0)
+                }
+            }
+        }
+        v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            btn_ghost(mut v, "all", .None, tr(s, "Xem đầy đủ trên GitHub", "Full notes on GitHub"), p.sub, p.paper, p, .Run { effect: .OpenRelease })
+            v.space()
+            btn_primary(mut v, "done", tr(s, "Đã hiểu", "Got it"), p, close.clone())
+        }
+    }
+}
