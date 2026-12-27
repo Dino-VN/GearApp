@@ -94,8 +94,6 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
         }
         if count < most { btn(mut v, "add", tr(s, "+  Thêm mức", "+  Add stage"), p, .Fill, 32.0, write(d, "SetStages", stages_with_one_more(d))) }
     }
-    // Shown here as well as on the page of the lights: it is the lamp for these stages.
-    if flag(d, "has_dpi_led") { mouse_led(s, d, false, w, p, mut v) }
 }
 
 // Which field is open, as `dpi-field`: 1 to 8 a stage in the list, this one the large value.

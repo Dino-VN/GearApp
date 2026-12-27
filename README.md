@@ -10,7 +10,8 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 
 - Tự nhận thiết bị khi cắm USB hoặc kết nối qua đầu thu 2.4 GHz.
 - Xem pin, trạng thái sạc, kiểu kết nối và firmware, tùy thiết bị.
-- Chỉnh, thêm và xóa mức DPI (tối đa 5, 6 hoặc 8 mức tùy chuột), chỉnh polling rate, profile, LOD, debounce, cảm biến và chức năng nút chuột.
+- Chỉnh, thêm và xóa mức DPI. Số mức tối đa là 5, 6 hoặc 8, tùy chuột.
+- Chỉnh polling rate, profile, LOD, debounce, cảm biến, đèn và chức năng nút chuột.
 - Chỉnh phím, điểm kích hoạt, Rapid Trigger và đèn RGB trên bàn phím Hall Effect và bàn phím cơ.
 - Chức năng phím và nút chuột chỉ được ghi vào thiết bị khi bạn bấm **Áp dụng**.
 - Xem chuột bằng mô hình 3D hoặc ảnh sản phẩm, đổi được theo màu vỏ. Mô hình và ảnh được tải về khi cắm chuột lần đầu, sau đó không cần mạng.
@@ -154,4 +155,4 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 
 GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark, Logitech và A4Tech Bloody.
 
-Mô hình 3D của G102 và G203 dựa trên [Mouse Logitech G203](https://sketchfab.com/3d-models/none-6b70ace291c44735bed3309b05f44bba) của JorgeAlfredOwO, giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Mô hình đã được làm mịn, sửa bên của hai nút hông, thêm logo, dải đèn và gân con lăn.
+Mô hình 3D của G102 và G203 dựa trên [Mouse Logitech G203](https://sketchfab.com/3d-models/none-6b70ace291c44735bed3309b05f44bba) của JorgeAlfredOwO, giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Mô hình đã được làm mịn, chuyển hai nút hông về đúng bên trái, thêm logo, dải đèn và gân con lăn.

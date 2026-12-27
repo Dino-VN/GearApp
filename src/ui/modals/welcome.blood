@@ -430,7 +430,7 @@ fn step_body(s: State, step: u64) -> str {
     let any = false
     for d in s.snapshot.devices { if d.n.contains("battery") { any = true } }
     if !any { return tr(s, "Khi có thiết bị dùng pin, mức pin hiện ở đây.", "The level of a device with a battery shows here.") }
-    if mac { tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt.", "The level of each device, always in view.") }
+    if mac { tr(s, "Mức pin của từng thiết bị, ngay trên thanh menu.", "The level of each device, right in the menu bar.") }
     else { tr(s, "Mức pin của từng thiết bị. Bạn có thể tự sắp xếp:", "The level of each device. Arrange them as you like:") }
 }
 

@@ -79,7 +79,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         kb_group(mut v, "debounce", p) { mut v =>
             kb_head_pill(mut v, tr(s, "Chống dội phím", "Key debounce"), .None, "${tr(s, "Mức", "Lv")} $level · ~${level + 1} ms", p)
             segments_fill(mut v, "o", w, ["1ms", "2ms", "3ms", "4ms", "5ms"], level, p) { i => write(d, "KbSetAulaDebounce", "{\"level\":$i}") }
-            kb_hint(mut v, "t", tr(s, "Mức thấp phản hồi nhanh hơn; tăng mức nếu gặp lỗi nhấp đúp (~1–5 ms).", "Lower levels feel snappier; raise if you notice chatter (~1–5 ms)."), 11.5, w, p)
+            kb_hint(mut v, "t", tr(s, "Mức thấp phản hồi nhanh hơn. Tăng lên nếu một lần bấm bị nhận thành hai (~1–5 ms).", "Lower levels respond faster. Raise it if single presses register twice (~1–5 ms)."), 11.5, w, p)
         }
     }
     kb_group(mut v, "options", p) { mut v =>
@@ -136,7 +136,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         if hall {
             btn(mut v, "calibrate", tr(s, "Hiệu chuẩn cảm biến", "Calibrate sensors"), p, .Fill, 32.0, .Ask { ask: Ask {
                 title: tr(s, "Hiệu chuẩn cảm biến từ?", "Calibrate magnetic sensors?"), ok: tr(s, "Bắt đầu", "Start")
-                body: tr(s, "Nhấn hết hành trình từng phím một lần trong quá trình hiệu chuẩn để cảm biến đọc chính xác nhất.", "Press every key fully once during calibration for accurate travel readings.")
+                body: tr(s, "Trong lúc hiệu chuẩn, hãy nhấn từng phím xuống hết một lần.", "During calibration, press every key all the way down once.")
                 commands: [command(d.id, "KbCalibrateStart", "{}")]
             } })
         }

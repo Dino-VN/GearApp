@@ -84,7 +84,7 @@ fn mouse_tester(s: State, mut v: ui.View<Msg>) {
         }
         mouse_test_input(mut v)
         if noise > 0 {
-            let text = tr(s, "Phát hiện xung double-click bất thường (<80 ms). Hãy thử tăng độ trễ chống dội phím.", "Double-click chatter detected (<80 ms). Try increasing debounce time.")
+            let text = tr(s, "Có hai lần bấm cách nhau dưới 80 ms, có thể do switch bị dội. Hãy thử tăng độ trễ chống dội phím.", "Two clicks came less than 80 ms apart, so the switch may be bouncing. Try a longer debounce time.")
             notice(mut v, "chatter", "$text ($noise)", w, p)
         }
         v.col("rows", ui.Box { gap: 5.0 }) { mut v =>

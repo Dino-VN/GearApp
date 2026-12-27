@@ -64,23 +64,23 @@ fn help_text(s: State, topic: u64) -> (str, str, str) {
             tr(s, "Số lần thiết bị gửi dữ liệu trạng thái về máy tính mỗi giây. Tần số càng cao, độ trễ giữa hai gói càng nhỏ.", "How many times per second the device reports to your computer. Higher rates lower input intervals."),
             polling_tip(s))
         HELP_LOD => (tr(s, "Nhấc chuột khỏi bàn (LOD)", "Lift-off distance (LOD)"),
-            tr(s, "LOD là độ cao mà cảm biến ngừng theo dõi khi bạn nhấc chuột. LOD thấp hạn chế lệch tâm ngắm khi nhấc đặt lại chuột.", "LOD is the height where tracking cuts off when lifting. Lower LOD reduces cursor drift when repositioning."),
+            tr(s, "LOD là độ cao mà cảm biến ngừng theo dõi khi bạn nhấc chuột. LOD thấp giúp con trỏ ít bị lệch lúc đó.", "LOD is the height where tracking cuts off when lifting. Lower LOD reduces cursor drift when repositioning."),
             tr(s, "Nếu cảm biến bị mất dấu trên lót chuột của bạn, hãy tăng LOD lên từng nấc nhỏ.", "If tracking skips on your mousepad, raise LOD one step at a time."))
         HELP_DEBOUNCE => (tr(s, "Lọc tín hiệu nhấp (Debounce)", "Debounce filter"),
-            tr(s, "Công tắc chuột có thể nảy tiếp điểm khi bấm một lần. Độ trễ lọc giúp bỏ qua các xung nhiễu thừa trong vài mili giây.", "Switches can bounce briefly on click. Debounce filters stray duplicate signals within a few milliseconds."),
+            tr(s, "Switch chuột có thể bị dội và gửi hai tín hiệu cho một lần bấm. Debounce bỏ qua tín hiệu thừa trong vài mili giây.", "A switch can bounce and send two signals for one click. Debounce ignores the extra one for a few milliseconds."),
             tr(s, "Nếu một lần bấm bị nhận thành hai (double-click), hãy tăng nhẹ Debounce rồi thử lại ở mục Kiểm tra.", "If single clicks register twice, raise debounce slightly and retest in the Tester tab."))
         HELP_MOTION => (tr(s, "Motion Sync", "Motion Sync"),
             tr(s, "Chuột đọc cảm biến nhiều lần giữa hai lần gửi dữ liệu. Motion Sync căn thời điểm lấy mẫu trùng nhịp gửi USB để chuyển động đều đặn hơn.", "Motion Sync aligns sensor sampling with USB polling intervals for smoother, more consistent motion timing."),
             tr(s, "Mỗi chấm tròn là một mẫu cảm biến; các vạch đứng là lúc chuột gửi báo cáo về máy.", "Each dot represents a sensor sample; vertical lines mark USB report intervals."))
         HELP_RIPPLE => (tr(s, "Lọc rung (Ripple Control)", "Ripple Control"),
-            tr(s, "Làm mượt các dao động siêu nhỏ trên đường rê ở DPI rất cao trong khi vẫn giữ nguyên đường cong của tay bạn.", "Smooths micro-jitter at very high DPI while preserving the overall curve of your hand motion."),
-            tr(s, "Bật nếu con trỏ hơi rung ở DPI cao; tắt nếu bạn muốn tín hiệu thô tuyệt đối khi ngắm bắn.", "Try enabling at high DPI if tracking jitters; turn off for raw unfiltered aim."))
+            tr(s, "Giảm các rung nhỏ của con trỏ ở DPI rất cao.", "Reduces small pointer jitter at very high DPI."),
+            tr(s, "Bật nếu con trỏ hơi rung ở DPI cao. Tắt nếu bạn không muốn chuột lọc tín hiệu khi ngắm bắn.", "Turn it on if the pointer jitters at high DPI. Turn it off if you want no filtering while aiming."))
         HELP_SNAP => (tr(s, "Gióng thẳng (Angle Snapping)", "Angle Snapping"),
             tr(s, "Khi bạn rê gần ngang hoặc gần dọc, cảm biến tự kéo nhẹ đường đi về trục thẳng hơn.", "When moving nearly horizontally or vertically, the sensor nudges tracking toward a straight axis."),
-            tr(s, "Hữu ích khi vẽ đường thẳng trong thiết kế. Nên tắt khi chơi game FPS để giữ trọn điều chỉnh nhỏ.", "Helpful for drawing straight lines; keep off in FPS games to preserve micro-adjustments."))
+            tr(s, "Hữu ích khi vẽ đường thẳng. Nên tắt khi chơi game bắn súng, vì nó kéo lệch những chỉnh tâm nhỏ.", "Helps when drawing straight lines. Keep it off in shooters, where it pulls small aim corrections off course."))
         HELP_RANGE => (tr(s, "Chế độ tầm xa (Ultra Long Range)", "Ultra Long Range"),
             tr(s, "Tăng công suất thu phát không dây khi chuột đặt xa đầu thu 2.4 GHz hoặc có nhiều vật cản.", "Boosts wireless radio stability when the mouse is farther from the 2.4 GHz receiver."),
-            tr(s, "Ưu tiên đặt đầu thu gần chuột hơn bằng cáp nối dài; bật chế độ này nếu vẫn cần khoảng cách xa.", "Placing the receiver closer is best; turn this on when you must sit farther away."))
+            tr(s, "Nên dùng cáp nối để đặt đầu thu gần chuột. Chỉ bật chế độ này nếu bạn vẫn phải ngồi xa.", "Placing the receiver closer is best; turn this on when you must sit farther away."))
         _ => ("", "", "")
     }
 }

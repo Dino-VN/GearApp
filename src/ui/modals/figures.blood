@@ -180,11 +180,11 @@ fn example_text(s: State, topic: u64, e: Example) -> (str, str) {
             tr(s, "Thả trước ${e.ms} ms để gửi ${e.tap}. Giữ từ ${e.ms} ms trở lên để gửi ${e.hold}.", "Release before ${e.ms} ms to send ${e.tap}. Hold for ${e.ms} ms or longer to send ${e.hold}."))
     }
     if e.mode == 5 {
-        return (tr(s, "Bấm $k một lần để bàn phím tự động nhấn lặp $k liên tục. Bấm lần nữa để dừng.", "Tap $k once for continuous automatic rapid-fire presses. Tap again to stop."),
-            tr(s, "Nếu muốn giữ chặt phím liên tục (ví dụ chạy/ngồi), hãy chọn Giữ liên tục.", "Choose Toggle hold if you want the key held continuously (e.g., sprint or crouch)."))
+        return (tr(s, "Bấm $k một lần để bàn phím lặp lại $k. Bấm lần nữa để dừng.", "Tap $k once and the keyboard repeats it. Tap again to stop."),
+            tr(s, "Nếu muốn giữ phím, ví dụ khi chạy hoặc ngồi trong game, hãy chọn Giữ liên tục.", "Choose Toggle hold if you want the key held continuously (e.g., sprint or crouch)."))
     }
     (tr(s, "Bấm $k một lần rồi thả tay: bàn phím vẫn giữ tín hiệu $k liên tục như khi bạn đè phím. Bấm lần nữa để nhả.", "Tap $k once to keep it held down continuously after lifting your finger. Tap again to release it."),
-        tr(s, "Nếu muốn tự động nhấn lặp liên tục thay vì giữ chặt, hãy chọn Nhấn lặp.", "Choose Auto-repeat if you want repeated rapid-fire presses instead of a continuous hold."))
+        tr(s, "Nếu muốn lặp phím thay vì giữ, hãy chọn Nhấn lặp.", "Choose Auto-repeat to repeat the key instead of holding it."))
 }
 
 fn example_figure(s: State, topic: u64, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {

@@ -215,7 +215,7 @@ fn socd_editor(s: State, d: Device, a: u64, b: u64, w: f32, p: Palette, mut v: u
     kb_group(mut v, "pair", p) { mut v =>
         say(mut v, "t", tr(s, "Cặp Snap Tap đang bật", "Active Snap Tap pair"), 13.0, F_SEMI, p.ink)
         pair_figure(mut v, w, 82.0, one, tr(s, "Phím 1", "Key 1"), two, tr(s, "Phím 2", "Key 2"), true, p)
-        kb_hint(mut v, "d", tr(s, "Khi nhấn đồng thời $one và $two, phím bấm sau sẽ được ưu tiên ngay lập tức mà không cần nhả phím trước.", "When $one and $two are held at the same time, the most recently pressed key takes priority immediately without needing to release the first key."), 12.0, w, p)
+        kb_hint(mut v, "d", tr(s, "Khi giữ cả $one và $two, máy chỉ nhận phím bấm sau. Bạn không cần nhả phím trước.", "When you hold both $one and $two, only the one pressed last counts. You do not need to release the first."), 12.0, w, p)
     }
     v.col("clear", ui.Box { pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
         btn_danger_w(mut v, "b", tr(s, "Gỡ cặp SOCD", "Unpair SOCD"), p, .Fill, kb_send(.Socd { a, b, on: false }))
@@ -258,7 +258,7 @@ fn toggle_editor(s: State, d: Device, slot: u64, mode: u64, w: f32, p: Palette, 
     seg_track(mut v, "mode", w, [tr(s, "Giữ liên tục", "Toggle hold"), tr(s, "Nhấn lặp", "Auto-repeat")], if hold { 0 } else { 1 }, p) { i => kb_send(.Toggle { hold: i == 0 }) }
     pair_figure(mut v, w, 78.0, if hold { "$out ↓" } else { "$out ×∞" }, tr(s, "Lần bấm 1", "1st tap"), if hold { "$out ↑" } else { tr(s, "Dừng", "Stop") }, tr(s, "Lần bấm 2", "2nd tap"), false, p)
     kb_hint(mut v, "d", if hold { tr(s, "Bấm 1 lần để giữ phím liên tục kể cả khi thả tay. Bấm lần nữa để nhả.", "Tap once to keep the key held down after lifting your finger. Tap again to release.") }
-        else { tr(s, "Bấm 1 lần để tự động nhấn lặp phím liên tục. Bấm lần nữa để dừng.", "Tap once for continuous automatic rapid-fire presses. Tap again to stop.") }, 11.5, w, p)
+        else { tr(s, "Bấm 1 lần để bàn phím lặp lại phím này. Bấm lần nữa để dừng.", "Tap once and the keyboard repeats the key. Tap again to stop.") }, 11.5, w, p)
 }
 
 // Chooses the action of a DKS stage, a Mod-Tap half or a Toggle key.

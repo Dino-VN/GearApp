@@ -15,7 +15,7 @@ fn tour_step(s: State) -> TourStep {
         if d.id == s.selected { return TourStep { at, ..tour_page_of(s, d, at) } }
     }
     TourStep { target: .Connect, title: tr(s, "Kết nối thiết bị", "Connect your device"), at: 0, total: 1
-        body: tr(s, "Cắm chuột hoặc bàn phím rồi bấm Quét lại. Bạn cũng có thể chọn Xem thử Demo để khám phá các thiết bị mẫu.", "Connect a mouse or keyboard and rescan, or try Demo to explore sample devices.") }
+        body: tr(s, "Cắm chuột hoặc bàn phím rồi bấm Quét lại. Bạn cũng có thể chọn Xem thử Demo để xem các thiết bị mẫu.", "Connect a mouse or keyboard and rescan, or try Demo to see sample devices.") }
 }
 
 fn tour_page_of(s: State, d: Device, at: u64) -> TourStep {

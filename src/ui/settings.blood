@@ -165,7 +165,7 @@ fn strip_way(p: Palette, mut v: ui.View<Msg>, key: str, hand: str, gets: str) {
 fn battery_row(s: State, p: Palette, mut v: ui.View<Msg>) {
     let row = match std.os.target() {
         .Windows => PrefRow { label: tr(s, "Hiện pin trên thanh tác vụ", "Battery on the taskbar"), hint: tr(s, "Mức pin của từng thiết bị, cạnh đồng hồ hoặc ở góc trái.", "The level of each device, beside the clock or in the left corner.") }
-        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Mức pin của từng thiết bị, luôn trong tầm mắt.", "The level of each device, always in view.") }
+        .MacOs => PrefRow { label: tr(s, "Hiện pin trên thanh menu", "Battery in the menu bar"), hint: tr(s, "Mức pin của từng thiết bị, ngay trên thanh menu.", "The level of each device, right in the menu bar.") }
         _ => return
     }
     pref_row(mut v, "taskbar", row, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
@@ -222,8 +222,8 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
     let login = s.prefs.launch_at_login
     pref_group(mut v, "start", tr(s, "Khởi động và chạy nền", "Startup & background"), false, p) { mut v =>
         pref_row(mut v, "login", PrefRow { label: tr(s, "Khởi chạy cùng hệ thống", "Launch at login") }, p) { mut v => pref_switch(s, mut v, .LaunchAtLogin, true, p) }
-        let quiet = if login { tr(s, "Mở GearApp trong khay hệ thống mà không hiện cửa sổ.", "Launch quietly into the system tray.") }
-            else { tr(s, "Bật khởi chạy cùng hệ thống để sử dụng.", "Enable launch at login to use this option.") }
+        let quiet = if login { tr(s, "Mở GearApp trong khay hệ thống mà không hiện cửa sổ.", "Open in the system tray without a window.") }
+            else { tr(s, "Cần bật Khởi chạy cùng hệ thống trước.", "Enable launch at login to use this option.") }
         pref_row(mut v, "hidden", PrefRow { label: tr(s, "Khởi động ẩn", "Start hidden"), hint: quiet, nested: true, disabled: !login }, p) { mut v => pref_switch(s, mut v, .StartMinimized, login, p) }
         background_row(s, p, mut v)
         battery_row(s, p, mut v)
@@ -257,7 +257,7 @@ fn settings_alerts(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
     }
     pref_group(mut v, "try", tr(s, "Xem thử", "Preview"), false, p) { mut v =>
-        pref_row(mut v, "sample", PrefRow { label: tr(s, "Thông báo mẫu", "Sample notification"), hint: tr(s, "Gửi thử một thông báo hệ thống ngay bây giờ.", "Send a test OS notification right now.") }, p) { mut v =>
+        pref_row(mut v, "sample", PrefRow { label: tr(s, "Thông báo mẫu", "Sample notification"), hint: tr(s, "Gửi thử một thông báo.", "Send a test notification.") }, p) { mut v =>
             btn(mut v, "send", tr(s, "Gửi thử", "Send test"), p, .Hug, 32.0, .Run { effect: .TestNotification })
         }
     }
@@ -320,7 +320,7 @@ fn settings_updates(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
         pref_row(mut v, "every", PrefRow { label: tr(s, "Chu kỳ kiểm tra", "Check interval"), nested: true, disabled: !auto }, p) { mut v =>
             interval_picker(s, p, 216.0, mut v)
         }
-        let hint = if auto { tr(s, "Cài đặt phiên bản mới ngay khi tìm thấy.", "Install new versions automatically when found.") } else { tr(s, "Bật kiểm tra tự động để sử dụng.", "Enable automatic checks to use this option.") }
+        let hint = if auto { tr(s, "Cài đặt phiên bản mới ngay khi tìm thấy.", "Install new versions automatically when found.") } else { tr(s, "Cần bật Tự động kiểm tra cập nhật trước.", "Enable automatic checks to use this option.") }
         pref_row(mut v, "install", PrefRow { label: tr(s, "Tự tải và cài đặt", "Auto-download and install"), hint, nested: true, disabled: !auto }, p) { mut v => pref_switch(s, mut v, .AutoInstall, auto, p) }
     }
 }

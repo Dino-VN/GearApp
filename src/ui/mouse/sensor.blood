@@ -35,7 +35,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
         polling_segments(d, w, p, mut v)
         say(mut v, "note", polling_note(s, d), 12.0, F_REG, p.mut_text)
         if hz >= 4000 && !is_wired(d) {
-            notice(mut v, "warn", tr(s, "4K–8K không dây tiêu thụ pin nhanh hơn đáng kể so với 1K Hz.", "4K–8K wireless consumes battery significantly faster than 1K Hz."), w, p)
+            notice(mut v, "warn", tr(s, "Khi dùng không dây, 4K–8K tốn pin hơn nhiều so với 1K.", "On wireless, 4K–8K uses much more battery than 1K."), w, p)
         }
     } }
     if !logitech && !flag(d, "no_debounce") {
@@ -73,7 +73,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
         }
         if !logitech && !flag(d, "no_ripple") {
             let ripple = flag(d, "ripple_control")
-            toggle_row(mut v, "ripple", tr(s, "Lọc rung (Ripple Control)", "Ripple Control"), tr(s, "Giảm rung li ti ở mức DPI rất cao", "Smooth micro-jitter at high DPI"),
+            toggle_row(mut v, "ripple", tr(s, "Lọc rung (Ripple Control)", "Ripple Control"), tr(s, "Giảm rung con trỏ ở DPI rất cao", "Less pointer jitter at high DPI"),
                 .Some(help_msg(HELP_RIPPLE)), ripple, w, p, set_flag(d, "SetRippleControl", !ripple))
         }
         if !flag(d, "no_angle_snapping") {

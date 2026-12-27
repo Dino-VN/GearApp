@@ -11,7 +11,7 @@ fn lab_signal(s: State, d: Device, k: KbMag) -> str {
     if l.done { return tr(s, "Đã nhả phím. Thử đổi điểm nhận rồi bấm lại.", "Released. Change the trigger point and try again.") }
     if l.depth <= 0.005 {
         if !wired && !l.live { return tr(s, "Thử hành trình theo từng mm cần kết nối USB-C có dây.", "Millimeter travel testing requires a wired USB-C connection.") }
-        if l.live && !s.demo && flag(d, "sensor_attached") { return tr(s, "Cảm biến hành trình đang bật · Nhấn chậm phím bất kỳ để xem từng mm.", "Analog travel sensor live · Press any key slowly to see real-time mm.") }
+        if l.live && !s.demo && flag(d, "sensor_attached") { return tr(s, "Cảm biến hành trình đang bật · Nhấn chậm một phím để xem độ sâu theo mm.", "Travel sensor on · Press a key slowly to see its depth in mm.") }
         if l.live { return tr(s, "Đang chờ phím thật… Nhấn một phím trên bàn phím để kiểm tra.", "Waiting for a real key… Press a key on your keyboard to test it.") }
         let at = kb_mm(d, k.actuation_um10)
         return tr(s, "Nhấn sâu $at để máy nhận phím. Không cần nhấn hết hành trình.", "The key registers at $at. You can stop there.")
