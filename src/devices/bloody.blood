@@ -1,0 +1,466 @@
+namespace gearapp
+
+// Mice of A4Tech Bloody (USB 09DA) with an SN8 controller: the A60, and the A70 with the same board.
+// Everything goes through feature report 7 of the third interface: `07 command ...`, data from byte 8.
+// Settings live in two records in the flash of the mouse, one for the DPI and one for the buttons. The mouse
+// uses its factory records until the custom ones carry a marker, which is written last: a write that breaks
+// off leaves the mouse on its factory settings and never without any.
+// Only the commands below are ever sent: 0x00 and the loader commands would restart the mouse into its loader.
+
+const BLOODY_STATUS: u8 = 1
+const BLOODY_MEMORY: u8 = 2
+const BLOODY_PLACES: u8 = 5
+const BLOODY_ASK_STATUS: u8 = 6
+const BLOODY_REPORTING: u8 = 9
+const BLOODY_SAVE: u8 = 0x0a
+const BLOODY_APPLY_BUTTONS: u8 = 0x0c
+const BLOODY_APPLY_DPI: u8 = 0x0d
+const BLOODY_BRIGHTNESS: u8 = 0x11
+const BLOODY_RELOAD_LIGHT: u8 = 0x17
+const BLOODY_IDENTITY: u8 = 0x1f
+const BLOODY_WRITE_MODE: u8 = 0x20
+const BLOODY_FLASH: u8 = 0x2f
+const BLOODY_OPEN_MEMORY: u8 = 0x25
+
+const BLOODY_MARK: u64 = 0xa4a4
+const BLOODY_NOTHING: u64 = 0x262e
+const BLOODY_DPI_WORDS: u64 = 128
+const BLOODY_RATE_AT: u64 = 30
+/// The mouse needs this long for each piece it writes to its flash.
+const BLOODY_SETTLE: i64 = 30
+
+/// The sensor of a mouse by the usage of its settings interface, which also tells its firmware. Empty for all
+/// others: where they keep their settings, and how, is not known well enough to write to them.
+fn bloody_sensor(usage: u64) -> str {
+    match usage / 4 * 4 {
+        0x04ec | 0x00b8 => "Bc3332"
+        0x00b4 | 0x00e0 | 0x0184 | 0x0298 => "A3050"
+        _ => ""
+    }
+}
+
+fn bloody_usb(vid: u64, pid: u64, page: u64, usage: u64) -> bool {
+    vid == 0x09da && page >= 0xff00 && (!bloody_sensor(usage).is_empty() || !bloody_name(pid, "").is_empty())
+}
+
+/// The same firmware is on several mice, and they use more IDs than are known.
+fn bloody_name(pid: u64, product: str) -> str {
+    if pid is 0x72e7 | 0x3e1d || product.contains("A60") { return "Bloody A60" }
+    if pid is 0x5575 | 0x518b || product.contains("A70") { return "Bloody A70" }
+    ""
+}
+
+fn bloody_request(d: Device, cmd: u8, head: [u8], data: [u8]) -> Vec<u8> {
+    let q = Vec.filled<u8>(num(d, "report_len", 64), 0)
+    q[0] = 7
+    q[1] = cmd
+    for i in 0..head.len() { q[2 + i] = head[i] }
+    for i in 0..data.len() { q[8 + i] = data[i] }
+    move q
+}
+
+fn bloody_tell(h: u64, d: Device, cmd: u8, head: [u8], data: [u8]) -> bool needs { MousePort } {
+    MousePort.feature(h, bloody_request(d, cmd, head, data)) >= 0
+}
+
+/// The whole answer with its 8-byte header, or nothing.
+fn bloody_ask(h: u64, d: Device, cmd: u8, head: [u8]) -> Vec<u8> needs { MousePort } {
+    for _try in 0..2u64 {
+        if bloody_tell(h, d, cmd, head, []) {
+            let b = Vec.filled<u8>(72, 0)
+            b[0] = 7
+            if MousePort.get_feature(h, mut b) >= 40 && b[0] == 7 && b[1] == cmd { return move b }
+        }
+        MousePort.wait(10)
+    }
+    []
+}
+
+/// Words of the memory. The mouse answers zeros unless it was opened for reading, which ends with `bloody_close`.
+fn bloody_words(h: u64, d: Device, at: u64, count: u64) -> Vec<u64> needs { MousePort } {
+    let out: Vec<u64> = []
+    while out.len() < count {
+        let word = at + out.len()
+        let r = bloody_ask(h, d, BLOODY_MEMORY, [0, mbyte(word / 256), mbyte(word), 0x60])
+        if r.is_empty() || mbe(r, 3) != word || r[5] != 0x60 { return [] }
+        for i in 0..std.num.min(count - out.len(), 24) { out.push(mle(r, 8 + i * 2)) }
+    }
+    move out
+}
+
+fn bloody_open(h: u64, d: Device, on: bool) needs { MousePort } {
+    let _done = bloody_tell(h, d, BLOODY_OPEN_MEMORY, [0, 0, 0x52, 0x49, 0x18, 0x22], [mbyte(mflag(on))])
+}
+
+// Two sums over the words from the fifth on, the second one weighted by their places.
+fn bloody_sums(w: Vec<u64>) -> (u64, u64) {
+    let plain = 0u64
+    let weighted = 0u64
+    for i in 4..w.len() {
+        plain += w[i]
+        weighted += i * w[i]
+    }
+    (plain % 65536, weighted % 65536)
+}
+
+fn bloody_seal(mut w: Vec<u64>) {
+    let (plain, weighted) = bloody_sums(w)
+    w[2] = plain
+    w[3] = weighted
+}
+
+/// Whether a custom record is in use and undamaged.
+fn bloody_intact(w: Vec<u64>) -> bool {
+    if w.len() < 16 || w[0] != BLOODY_MARK { return false }
+    let (plain, weighted) = bloody_sums(w)
+    w[2] == plain && w[3] == weighted
+}
+
+/// A record as the mouse has it, and the two that it can fall back to.
+struct BloodyMemory {
+    dpi_at: u64 = 0
+    buttons_at: u64 = 0
+    /// Ready to be edited: the custom record, or one made from the factory record.
+    dpi: Vec<u64> = []
+    /// The custom record as it is now, in use or not.
+    dpi_now: Vec<u64> = []
+    /// Empty without a custom record: making one takes parts whose meaning is not known.
+    buttons: Vec<u64> = []
+}
+
+fn bloody_load(h: u64, d: Device) -> BloodyMemory needs { MousePort } {
+    let places = bloody_ask(h, d, BLOODY_PLACES, [])
+    if places.is_empty() { return BloodyMemory {} }
+    let dpi_at = mle(places, 12)
+    let buttons_at = mle(places, 14)
+    let settings_at = mle(places, 16)
+    let factory_at = mle(places, 18)
+    // Custom DPI, custom buttons and the other settings follow each other on pages of their own.
+    if dpi_at < 0x1a00 || dpi_at % 128 != 0 || buttons_at < dpi_at + BLOODY_DPI_WORDS || buttons_at % 128 != 0 || settings_at < buttons_at + 256 || settings_at > 0x3f00 || factory_at >= dpi_at { return BloodyMemory {} }
+    bloody_open(h, d, true)
+    let now = bloody_words(h, d, dpi_at, BLOODY_DPI_WORDS)
+    let dpi = if bloody_intact(now) { now.clone() } else { bloody_from_factory(txt(d, "sensor_kind"), bloody_words(h, d, factory_at, 32)) }
+    let buttons: Vec<u64> = []
+    let head = bloody_words(h, d, buttons_at, 16)
+    if head.len() == 16 && head[0] == BLOODY_MARK {
+        let len = (head[13] + 25) / 16 * 16
+        if len >= 128 && len <= settings_at - buttons_at { buttons = bloody_words(h, d, buttons_at, len) }
+    }
+    bloody_open(h, d, false)
+    if !bloody_intact(buttons) || bloody_table(buttons) == 0 { buttons = [] }
+    BloodyMemory { dpi_at, buttons_at, dpi, dpi_now: now, buttons }
+}
+
+/// Two values and the code of the sensor for one DPI, the same on both axes.
+fn bloody_encode(sensor: str, dpi: u64) -> (u64, u64) {
+    if sensor == "Bc3332" { return (64, std.num.max((std.num.min(dpi, 6200) + 22) / 44, 1) - 1) }
+    let want = std.num.min(dpi, 3900)
+    for step in 1..=8u64 {
+        let native = step * 250
+        if want + 50 >= native && want <= native + 50 { return (16, 0x80 + step) }
+    }
+    let step = std.num.clamp((want + 249) / 250, 1, 8)
+    let part = step * 250 / 16
+    ((want + part / 2) / part, 0x80 + step)
+}
+
+fn bloody_gap(a: u64, b: u64) -> u64 { std.num.max(a, b) - std.num.min(a, b) }
+
+/// The DPI behind a stored stage, 0 when it makes no sense. Different DPI can share one code; hundreds win.
+/// The factory record holds the codes of the sensor's own table, which the maker's program does not use:
+/// there 74 is 3200 DPI, in a custom record it is 3300.
+fn bloody_decode(sensor: str, scale: u64, code: u64, factory: bool) -> u64 {
+    let near = 0u64
+    let want = code
+    if sensor == "Bc3332" {
+        // Codes and DPI of the sensor's own table, which the factory record and scaled stages use.
+        let known: [(u64, u64); 7] = [(0, 0), (23, 1000), (36, 1600), (46, 2000), (74, 3200), (109, 4700), (145, 6200)]
+        for i in 1..known.len() {
+            let (c0, d0) = known[i - 1]
+            let (c1, d1) = known[i]
+            if near == 0 && code <= c1 { near = d0 + (code - c0) * (d1 - d0) / (c1 - c0) }
+        }
+        near = near * scale / 64
+    } else {
+        // Factory records leave out the top bit.
+        let step = code % 128
+        if step < 1 || step > 8 { return 0 }
+        near = step * 250 * scale / 16
+        want = 0x80 + step
+    }
+    if near == 0 || scale == 0 { return 0 }
+    if factory && sensor == "Bc3332" { return std.num.max((near + 25) / 50 * 50, 50) }
+    for size in [100u64, 50] {
+        let best = 0u64
+        for k in 0..9u64 {
+            let dpi = near / size * size + k * size
+            if dpi < 4 * size + 50 { continue }
+            let (s, c) = bloody_encode(sensor, dpi - 4 * size)
+            if s == scale && c == want && (best == 0 || bloody_gap(dpi - 4 * size, near) < bloody_gap(best, near)) { best = dpi - 4 * size }
+        }
+        if best > 0 { return best }
+    }
+    std.num.max((near + 50) / 100 * 100, 50)
+}
+
+/// The record the maker's program would write for a mouse that still uses its factory record.
+fn bloody_from_factory(sensor: str, factory: Vec<u64>) -> Vec<u64> {
+    if factory.len() < 32 || factory[4] > 7 { return [] }
+    let w = Vec.filled<u64>(BLOODY_DPI_WORDS, 0)
+    w[0] = BLOODY_MARK
+    w[1] = 0xffff
+    w[4] = std.num.min(factory[4], 4)
+    w[5] = std.num.min(factory[5], w[4])
+    for k in 0..5u64 {
+        let dpi = bloody_decode(sensor, factory[6 + k * 3], factory[8 + k * 3], true)
+        if dpi == 0 { return [] }
+        bloody_put_stage(mut w, sensor, k, dpi)
+    }
+    w[BLOODY_RATE_AT] = factory[BLOODY_RATE_AT]
+    w[31] = factory[31]
+    // For the sniper button: its DPI, and what 50 to 800 DPI are for the sensor.
+    w[36] = 7
+    for k in 0..16u64 {
+        let (scale, code) = bloody_encode(sensor, 50 + k * 50)
+        w[37 + k] = code * 256 + scale
+    }
+    bloody_seal(mut w)
+    move w
+}
+
+fn bloody_put_stage(mut w: Vec<u64>, sensor: str, k: u64, dpi: u64) {
+    let (scale, code) = bloody_encode(sensor, dpi)
+    w[6 + k * 3] = scale
+    w[7 + k * 3] = scale
+    w[8 + k * 3] = code
+}
+
+fn bloody_rate(code: u64) -> u64 { match code { 8 => 125, 4 => 250, 2 => 500, 1 => 1000, 0x11 => 2000, _ => 0 } }
+
+fn bloody_rate_code(hz: u64) -> u64 { match hz { 125 => 8, 250 => 4, 500 => 2, 2000 => 0x11, _ => 1 } }
+
+/// Where the pairs of words of the buttons start: one word for pressing, one for letting go. 0 when unclear.
+fn bloody_table(w: Vec<u64>) -> u64 {
+    if w.len() < 128 { return 0 }
+    let profile = w[4] % 256
+    let list = w[7] % 0x4000 + (if profile <= w[4] / 256 { profile } else { 0 })
+    if list < 16 || list >= w.len() { return 0 }
+    let at = w[list] % 0x4000
+    if at < 16 || at + 48 > w.len() { 0 } else { at }
+}
+
+/// Where the seven pairs of effect and color start. 0 when unclear.
+fn bloody_light(w: Vec<u64>) -> u64 {
+    if w.is_empty() { return 0 }
+    let at = w[10] % 0x4000
+    if at < 16 || at + 14 > w.len() { 0 } else { at }
+}
+
+// Place of a button among the pairs, by its index in `mouse_slots`. The three on top are marked 1, N and 3.
+fn bloody_pair(slot: u64) -> u64 { match slot { 7 => 8, 6 => 9, 8 => 10, _ => slot } }
+
+fn bloody_click(bit: u64) -> Vec<u64> { [0x2500 + bit, 0x2400 + bit] }
+fn bloody_once(word: u64) -> Vec<u64> { [word, BLOODY_NOTHING] }
+
+/// The words for pressing and letting go, or nothing for what takes a macro.
+fn bloody_key_entry(bind: MouseBind) -> Vec<u64> {
+    let media = media_usage(bind.name)
+    if media != 0 { return [0x3400 + media, 0x3000 + media] }
+    match bind.name {
+        "LeftClick" => bloody_click(1), "RightClick" => bloody_click(2), "MiddleClick" => bloody_click(4), "SideBack" => bloody_click(8), "SideForward" => bloody_click(16)
+        "Disabled" => bloody_once(BLOODY_NOTHING), "ScrollUp" => bloody_once(0x262b), "ScrollDown" => bloody_once(0x262c)
+        "DpiCycle" => bloody_once(0x2626), "DpiUp" => bloody_once(0x2627), "DpiDown" => bloody_once(0x2625), "ProfileCycle" => bloody_once(0x262a), "PollingRateCycle" => bloody_once(0x260e)
+        "FireMode1" => bloody_once(0x2610), "FireMode2" => bloody_once(0x2611), "FireMode3" => bloody_once(0x2612)
+        "KeyCombo" => {
+            if bind.mods == 0 && bind.key > 3 { return [0x2100 + bind.key, 0x2000 + bind.key] }
+            if bind.key == 0 && bind.mods is 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 { return [0x2300 + bind.mods, 0x2200 + bind.mods] }
+            []
+        }
+        _ => []
+    }
+}
+
+fn bloody_key_name(press: u64) -> MouseBind {
+    let low = press % 256
+    if press / 256 == 0x21 { return MouseBind { name: "KeyCombo", key: low } }
+    if press / 256 == 0x23 { return MouseBind { name: "KeyCombo", mods: low } }
+    if press / 256 == 0x34 && !media_name(low).is_empty() { return MouseBind { name: media_name(low) } }
+    for name in ["LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "Disabled", "ScrollUp", "ScrollDown", "DpiCycle", "DpiUp", "DpiDown", "ProfileCycle", "PollingRateCycle", "FireMode1", "FireMode2", "FireMode3"] {
+        if bloody_key_entry(MouseBind { name: name.clone() })[0] == press { return MouseBind { name: name.clone() } }
+    }
+    MouseBind { name: "Other" }
+}
+
+fn bloody_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
+    // Older mice declare longer reports, and only Windows evens that out.
+    let who: Vec<u8> = []
+    for len in [64u64, 72] {
+        d.n.insert("report_len", len)
+        who = bloody_ask(h, d, BLOODY_IDENTITY, [])
+        if !who.is_empty() { break }
+    }
+    if who.is_empty() { return false }
+    let usage = mle(who, 10)
+    let sensor = bloody_sensor(usage)
+    if sensor.is_empty() { return false }
+    let name = bloody_name(num(d, "usb_pid"), txt(d, "product_name"))
+    if name.is_empty() { name = if usage / 4 * 4 == 0x04ec { "Bloody A60 / A70" } else { "Bloody A Series" } }
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, UsbModel { name, sensor: sensor.clone(), led: false, far: false })
+    mouse_set_link(mut d, if usage / 4 * 4 == 0x04ec { 6 } else { 2 })
+    d.online = true
+    d.t.insert("firmware", hex_text(mval(who, 12), 2))
+    for key in ["no_sensor_mode", "no_motion_sync", "no_ripple", "no_angle_snapping", "no_stage_colors", "single_keys", "supports_polling_rate_bind"] { d.n.insert(key.clone(), 1) }
+    for (key, value) in [("profile_count", 1u64), ("supports_mouse_sleep", 0), ("sleep_enabled", 0), ("dpi_count", 0), ("fire_modes", usage / 2 % 2)] { d.n.insert(key.clone(), value) }
+    bloody_show(mut d, bloody_load(h, d))
+    let light = bloody_ask(h, d, BLOODY_BRIGHTNESS, [])
+    d.n.insert("has_light", mflag(!light.is_empty() && light[8] <= 3))
+    if !light.is_empty() { d.n.insert("light_level", mval(light, 8)) }
+    let _heard = bloody_read_status(h, mut d)
+    true
+}
+
+// What the records say.
+fn bloody_show(mut d: Device, m: BloodyMemory) {
+    if m.dpi.is_empty() { d.rates = [] } else {
+        let count = std.num.min(m.dpi[4], 7) + 1
+        d.n.insert("dpi_count", count)
+        d.n.insert("active_dpi_index", std.num.min(m.dpi[5], count - 1))
+        for k in 0..count { d.n.insert("dpi_$k", bloody_decode(txt(d, "sensor_kind"), m.dpi[6 + k * 3], m.dpi[8 + k * 3], false)) }
+        for k in 0..count { d.n.insert("color_$k", [0xe05a3au64, 0x4481e8, 0x34b36c, 0xe8a92c, 0xa85ce8, 0x24b0bd, 0xeb70a5, 0xebf0ee][k]) }
+        let hz = bloody_rate(m.dpi[BLOODY_RATE_AT])
+        if hz > 0 { d.n.insert("polling_rate_hz", hz) }
+    }
+    d.n.insert("no_debounce", mflag(m.buttons.is_empty()))
+    let light = bloody_light(m.buttons)
+    d.n.insert("light_effects", mflag(light > 0))
+    if light > 0 { d.n.insert("light_effect", m.buttons[light] / 256 % 4) }
+    if m.buttons.is_empty() { d.t.insert("mouse_slots", ""); return }
+    d.n.insert("debounce_ms", std.num.max(m.buttons[6] % 256, 1) - 1)
+    // The left button stays what it is: in one of the two modes of the mouse the fire modes own it.
+    d.t.insert("mouse_slots", "1 2 3 4 7 6 8")
+    let table = bloody_table(m.buttons)
+    for slot in mouse_slot_list(d) { d.t.insert("binding_$slot", mouse_bind_text(bloody_key_name(m.buttons[table + bloody_pair(slot) * 2]))) }
+}
+
+/// The stage and rate in use. The mouse only tells them while reporting is on.
+fn bloody_read_status(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let r = Vec.filled<u8>(72, 0)
+    for _old in 0..64u64 { if MousePort.read(h, mut r, 0) <= 0 { break } }
+    if !bloody_tell(h, d, BLOODY_REPORTING, [], [1]) { return false }
+    let found = false
+    for round in 0..2u64 {
+        if round == 1 { let _asked = bloody_tell(h, d, BLOODY_ASK_STATUS, [], []) }
+        for _i in 0..8u64 {
+            let count = MousePort.read(h, mut r, if round == 0 { 100 } else { 300 })
+            if count <= 0 { break }
+            if count < 13 || r[0] != 7 || r[1] != BLOODY_STATUS || r[2] % 16 != 0 { continue }
+            found = true
+            break
+        }
+        if found { break }
+    }
+    let _done = bloody_tell(h, d, BLOODY_REPORTING, [], [0])
+    if !found { return false }
+    // While the sniper button is held no stage is in use.
+    let stage = mval(r, 12) % 8
+    if r[6] < 128 && stage < num(d, "dpi_count") { d.n.insert("active_dpi_index", stage) }
+    let hz = bloody_rate(mval(r, 11))
+    if hz > 0 && !d.rates.is_empty() { d.n.insert("polling_rate_hz", hz) }
+    true
+}
+
+fn bloody_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
+    bloody_read_status(h, mut d) || !bloody_ask(h, d, BLOODY_IDENTITY, []).is_empty()
+}
+
+/// Writes a whole record, its marker last, and reads it back. `now` is what the mouse has to start with.
+fn bloody_write(h: u64, d: Device, at: u64, now: Vec<u64>, w: Vec<u64>, markers: u64) -> bool needs { MousePort } {
+    let place: Vec<u8> = [0, mbyte(at / 256), mbyte(at)]
+    // The record must still be the one that was edited, seen the way it is about to be written.
+    let head = bloody_ask(h, d, BLOODY_FLASH, place)
+    if head.is_empty() || mbe(head, 3) != at { return false }
+    for i in 0..4u64 { if mle(head, 8 + i * 2) != now[i] { return false } }
+    let ready = bloody_ask(h, d, BLOODY_WRITE_MODE, [0, 0, 0, 0, 0, 1])
+    let ok = !ready.is_empty() && ready[7] == 1
+    MousePort.wait(BLOODY_SETTLE)
+    for part in 0..w.len() / 16 {
+        if !ok { break }
+        let data: Vec<u8> = []
+        for i in 0..16u64 {
+            let word = if part == 0 && i < 2 { 0xffffu64 } else { w[part * 16 + i] }
+            data.push(mbyte(word))
+            data.push(mbyte(word / 256))
+        }
+        let to = at + part * 16
+        ok = bloody_tell(h, d, BLOODY_FLASH, [0x79, mbyte(to / 256), mbyte(to), 0x80], data)
+        MousePort.wait(BLOODY_SETTLE)
+    }
+    for i in 0..markers {
+        if !ok { break }
+        ok = bloody_tell(h, d, BLOODY_FLASH, [1, mbyte((at + i) / 256), mbyte(at + i)], [mbyte(w[i]), mbyte(w[i] / 256)])
+        MousePort.wait(BLOODY_SETTLE)
+    }
+    // Always, also after a failure: the mouse must not stay in this mode.
+    let left = bloody_ask(h, d, BLOODY_WRITE_MODE, [])
+    if !ok || left.is_empty() || left[7] != 0 { return false }
+    bloody_open(h, d, true)
+    let back = bloody_words(h, d, at, w.len())
+    bloody_open(h, d, false)
+    back == w
+}
+
+/// Makes a stage of the record the one in use, with its DPI and the rate.
+fn bloody_select(h: u64, d: Device, w: Vec<u64>, stage: u64) -> bool needs { MousePort } {
+    let x = w[6 + stage * 3]
+    let y = w[7 + stage * 3]
+    bloody_tell(h, d, BLOODY_APPLY_DPI, [], [mbyte(w[4]), mbyte(stage), mbyte(x), mbyte(y), mbyte(w[8 + stage * 3]), mbyte(w[BLOODY_RATE_AT]), mbyte(x / 256), mbyte(y / 256)])
+}
+
+fn bloody_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
+    if op == "SetMouseLight" && (a.mode == num(d, "light_effect") || !flag(d, "light_effects")) { return bloody_set_brightness(h, d, a.level) }
+    // Every edit starts from what the mouse has, so that everything else survives.
+    let m = bloody_load(h, d)
+    if op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" {
+        if m.dpi.is_empty() { return false }
+        let stage = if op == "SetActiveDpiStage" { a.stage_index } else { num(d, "active_dpi_index") }
+        if stage > m.dpi[4] || (op == "SetStageDpi" && a.stage_index > m.dpi[4]) { return false }
+        // Changing the stage often must not wear out the flash; the next edit of a value saves it.
+        if op == "SetActiveDpiStage" { return bloody_select(h, d, m.dpi, stage) }
+        let w = m.dpi.clone()
+        w[5] = stage
+        if op == "SetStageDpi" { bloody_put_stage(mut w, txt(d, "sensor_kind"), a.stage_index, a.dpi) } else { w[BLOODY_RATE_AT] = bloody_rate_code(a.hz) }
+        bloody_seal(mut w)
+        if w != m.dpi_now && !bloody_write(h, d, m.dpi_at, m.dpi_now, w, 1) { return false }
+        return bloody_select(h, d, w, stage)
+    }
+    if m.buttons.is_empty() { return false }
+    let w = m.buttons.clone()
+    match op {
+        "SetDebounceMs" => w[6] = w[6] / 256 * 256 + a.ms + 1
+        "SetButtonBinding" => {
+            let entry = bloody_key_entry(a.bind)
+            let at = bloody_table(w) + bloody_pair(a.slot) * 2
+            if entry.is_empty() { return false }
+            w[at] = entry[0]
+            w[at + 1] = entry[1]
+        }
+        "SetMouseLight" => {
+            let at = bloody_light(w)
+            if at == 0 { return false }
+            for i in 0..7u64 { w[at + i * 2] = a.mode * 256 + w[at + i * 2] % 256 }
+        }
+        _ => return false
+    }
+    bloody_seal(mut w)
+    if w != m.buttons && !bloody_write(h, d, m.buttons_at, m.buttons, w, 2) { return false }
+    if op == "SetMouseLight" { return bloody_tell(h, d, BLOODY_RELOAD_LIGHT, [], []) && bloody_set_brightness(h, d, a.level) }
+    // The highest profile, the one to load again, and the delay.
+    bloody_tell(h, d, BLOODY_APPLY_BUTTONS, [], [mbyte(w[4] / 256), 0x80 + mbyte(w[4] % 128), mbyte(w[6])])
+}
+
+fn bloody_set_brightness(h: u64, d: Device, level: u64) -> bool needs { MousePort } {
+    if !bloody_tell(h, d, BLOODY_BRIGHTNESS, [0, 0, 0x80], [mbyte(level)]) { return false }
+    let now = bloody_ask(h, d, BLOODY_BRIGHTNESS, [])
+    !now.is_empty() && mval(now, 8) == level && bloody_tell(h, d, BLOODY_SAVE, [], [])
+}

@@ -17,12 +17,17 @@ const PART_NONE: u8 = 255
 // On the G403, which has no buttons with these numbers.
 const G403_LIGHT: u8 = 6
 const G403_RUBBER: u8 = 8
+// On the Bloody A60: the pale plastic with lamps below it. Its parts 6, 7 and 8 are the buttons N, 1 and 3.
+const A60_LIGHT: u8 = 5
 
-// `Marked` and `G403`: the file itself says which part every vertex belongs to.
+// `Marked`, `G403` and `A60`: the file itself says which part every vertex belongs to.
 @derive(Copy, Eq)
-enum Shape { X1, A9, F1, R1, G502X, G502Hero, G403, Marked }
+enum Shape { X1, A9, F1, R1, G502X, G502Hero, G403, A60, Marked }
 
-fn Shape.is_marked(s: Shape) -> bool { s == .Marked || s == .G403 }
+fn Shape.is_marked(s: Shape) -> bool { s == .Marked || s == .G403 || s == .A60 }
+
+/// Parts that carry the number of a button the mouse lacks.
+fn not_a_button(s: Shape, part: u8) -> bool { (s == .G403 && part > PART_SNIPER) || (s == .A60 && part == A60_LIGHT) }
 
 fn shape_of(slug: str) -> Shape {
     match slug {
@@ -32,6 +37,7 @@ fn shape_of(slug: str) -> Shape {
         "g502-x" => .G502X
         "g502-hero" => .G502Hero
         "g403" => .G403
+        "bloody-a60" => .A60
         "" | "x1" | "x1-v2" | "x1-v2-standard" => .X1
         // Also those that came out after this program.
         _ => .Marked

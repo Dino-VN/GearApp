@@ -2,7 +2,7 @@
 /// Places are fractions of the product photo seen from above: u from the thumb side, v from the nose.
 namespace gearapp
 
-/// assets/decals.webp: white shapes that take any color, and one picture (`ART_CAT`) that keeps its own.
+/// assets/decals.webp: white shapes that take any color, and pictures (`own_colors`) that keep theirs.
 struct Art { w: u64 = 0, rgba: Vec<u8> = [] }
 
 const ART_BOX: u64 = 0
@@ -18,11 +18,14 @@ const ART_CAT: u64 = 9
 const ART_CAT_FACE: u64 = 10
 const ART_ATK_GEAR: u64 = 11
 const ART_G: u64 = 12
+const ART_HANDS: u64 = 13
+
+fn own_colors(art: u64) -> bool { art == ART_CAT || art == ART_HANDS }
 
 /// x, y, width and height of every shape in the picture.
-const ART_AT: [[u64; 4]; 13] = [
+const ART_AT: [[u64; 4]; 14] = [
     [0, 0, 0, 0], [0, 464, 145, 162], [124, 628, 230, 103], [0, 628, 122, 104], [174, 734, 144, 60], [87, 0, 61, 250], [0, 0, 85, 257],
-    [0, 734, 172, 78], [150, 0, 78, 250], [0, 259, 421, 203], [147, 464, 160, 150], [309, 464, 20, 144], [331, 464, 138, 143],
+    [0, 734, 172, 78], [150, 0, 78, 250], [0, 259, 421, 203], [147, 464, 160, 150], [309, 464, 20, 144], [331, 464, 138, 143], [0, 813, 277, 412],
 ]
 
 /// Which parts a print may cover: shell and main buttons, one of them, or whatever is there (a light in a hole).
@@ -53,6 +56,8 @@ struct Looks {
     right: M3 = M3 {}
     /// The rubber on both sides of the G502 X, where it differs from the shell.
     grip: Option<Finish> = .None
+    /// The lamps of the Bloody A60, each with a color of its own.
+    lamps: bool = false
 }
 
 fn load_art() -> Art {
@@ -98,7 +103,7 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
             if i + 3 >= art.rgba.len() { continue }
             let a = art.rgba[i + 3].to_f32() / 2295.0
             cover += a
-            if shape == ART_CAT {
+            if own_colors(shape) {
                 color = M3 { x: color.x + a * art.rgba[i].to_f32(), y: color.y + a * art.rgba[i + 1].to_f32(), z: color.z + a * art.rgba[i + 2].to_f32() }
             }
         }
@@ -110,6 +115,7 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
 /// The finish at a point of the model, in the common reference box.
 fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
+    if looks.lamps && part == A60_LIGHT { return a60_lamp(p) }
     let f = looks.parts[part.to_u64()]
     let main = part == PART_SHELL || part < PART_WHEEL
     let u = 0.5 - p.x / 64.245
@@ -131,10 +137,35 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
         } else {
             let (cover, color) = art_at(art, d.art, (u - d.u0) / (d.u1 - d.u0), (y - d.v0) / (d.v1 - d.v0))
             let ink = d.ink
-            if d.art == ART_CAT { ink.diffuse = color }
+            if own_colors(d.art) { ink.diffuse = color }
             f = over(f, ink, std.f32.min(cover * 1.25, 1.0))
         }
     }
+    f
+}
+
+fn between(a: M3, b: M3, t: f32) -> M3 {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    M3 { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k }
+}
+
+/// Red around the wheel, blue around the buttons behind it, and a band that goes from white over green and red
+/// to a warm white at the tail.
+fn a60_lamp(p: M3) -> Finish {
+    let f = lamp(0xffffff)
+    let pale = linear_rgb(0xdfe3e0)
+    let red = linear_rgb(0xff4a42)
+    if std.f32.abs(p.x) < 5.6 && (p.y > 4.0 || p.z > 50.0) {
+        f.diffuse = if p.z > 28.0 { red } else { between(linear_rgb(0x4a5cff), linear_rgb(0xc040ff), (p.z - 6.0) / 20.0) }
+        return f
+    }
+    let green = linear_rgb(0x3fe06a)
+    let c = if p.z > 34.0 { between(green, pale, (p.z - 34.0) / 10.0) }
+        else if p.z > 14.0 { between(red, green, (p.z - 14.0) / 8.0) }
+        else if p.z > -4.0 { red }
+        else { between(between(red, pale, (-4.0 - p.z) / 12.0), linear_rgb(0xf4eeb4), (-34.0 - p.z) / 20.0) }
+    f.diffuse = c
+    f.glow = 0.75
     f
 }
 
@@ -211,6 +242,11 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
             looks.decals.push(Decal { on: .Shell, round: 0.2, ..stamp(ART_BOX, [0.529, 0.372, 0.604, 0.440], if white { 0xf0f1f2 } else { 0x3a3c3f }) })
             if white { looks.grip = .Some(finish(0xa6a8aa, 0.75, 0.02, 0.0)) }
             looks.decals.push(stamp(ART_G, [0.273, 0.556, 0.434, 0.656], if white { 0xb9b9ba } else { 0x4b4d50 }))
+        }
+        "bloody-a60" => {
+            looks.lamps = true
+            // Printed on the shell and lit from below.
+            looks.decals.push(Decal { ink: lamp(0xffffff), ..stamp(ART_HANDS, [0.0843, 0.0955, 0.9387, 0.8427], 0) })
         }
         "shark-x11" => looks.decals.push(Decal { on: .All, ..led(0.5, 0.509, 0.066, 0.0095, lamp(0x35e4ee)) })
         "shark-x3" => {

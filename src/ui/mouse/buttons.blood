@@ -94,6 +94,9 @@ fn binding_label(s: State, binding: str) -> str {
         "DpiShift" => return tr(s, "Giữ DPI Shift (Sniper)", "DPI Shift (Sniper)")
         "GShift" => return "G-Shift"
         "PollingRateCycle" => "polling_cycle", "ProfileCycle" => "profile_cycle"
+        "FireMode1" => return tr(s, "Bắn thường", "Fire mode 1")
+        "FireMode2" => return tr(s, "Bắn đôi", "Fire mode N")
+        "FireMode3" => return tr(s, "Bắn ba", "Fire mode 3")
         "Other" => return tr(s, "Chức năng khác", "Another function")
         "PlayPause" => "play_pause", "NextTrack" => "next_track", "PrevTrack" => "prev_track"
         "VolumeUp" => "vol_up", "VolumeDown" => "vol_down", "Mute" => "mute"
@@ -103,6 +106,7 @@ fn binding_label(s: State, binding: str) -> str {
 }
 
 fn slot_label(s: State, d: Device, i: u64) -> str {
+    if txt(d, "usb_kind") == "Bloody" && i is 6 | 7 | 8 { return tr(s, ["Nút N", "Nút 1", "Nút 3"][i - 6], ["Button N", "Button 1", "Button 3"][i - 6]) }
     if !flag(d, "is_logitech") {
         let keys = ["left", "right", "middle", "back", "forward", "dpi"]
         if i < 6 { return t(s, "buttons.slot_${keys[i]}") }
@@ -156,6 +160,7 @@ fn mouse_options(d: Device, cat: u64) -> Vec<str> {
     if cat == 1 {
         let all: Vec<str> = ["DpiCycle", "DpiUp", "DpiDown", "PollingRateCycle", "ProfileCycle"]
         if logitech { all.push("DpiShift"); all.push("GShift") }
+        if flag(d, "fire_modes") { all.push("FireMode1"); all.push("FireMode2"); all.push("FireMode3") }
         return all
     }
     ["PlayPause", "NextTrack", "PrevTrack", "VolumeUp", "VolumeDown", "Mute"]
@@ -172,11 +177,14 @@ fn mouse_keys(s: State, d: Device, index: u64, slot: str, current: str, w: f32, 
     let sel = code
     if code == 0 { for i in 0..8u64 { if mods == [1u64, 2, 4, 8, 16, 32, 64, 128][i] { sel = 224 + i } } }
     key_pad(mut v, "pad", w, sel, false, p) { key => bind_msg(s, d, index, mouse_key_args(slot, if code == 0 { 0 } else { mods }, key), false) }
-    mods_row(s, mut v, w, mods, code != 0, p) { bit => bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods ^ bit, code)), false) }
+    // These buttons hold one key; several take a macro.
+    let single = flag(d, "single_keys")
+    if !single { mods_row(s, mut v, w, mods, code != 0, p) { bit => bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods ^ bit, code)), false) } }
     let on = pick(s, "record") == index + 1
     capture_button(s, mut v, on, p, .Pick { key: "record", value: if on { 0 } else { index + 1 } }, .Pick { key: "record", value: 0 }) { mods, code =>
-        bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods, code)), false)
+        bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(if single && code != 0 { 0 } else { mods }, code)), false)
     }
+    if single { return }
     shortcut_row(s, mut v, w, mods, code, p) { mods, code => bind_msg(s, d, index, mouse_binding_args(slot, mouse_combo(mods, code)), false) }
 }
 
@@ -221,7 +229,7 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
                         if r * 2 + c >= options.len() { continue }
                         let name = options[r * 2 + c].clone()
                         let able = match name {
-                            "DoubleClick" => !logitech
+                            "DoubleClick" => !logitech && !flag(d, "single_keys")
                             "ProfileCycle" => num(d, "profile_count", 1) > 1
                             "PollingRateCycle" => flag(d, "supports_polling_rate_bind")
                             _ => true

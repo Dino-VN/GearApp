@@ -4,7 +4,7 @@ namespace gearapp
 fn device_title(d: Device) -> str {
     let clean = if d.name.ends_with(" (Demo)") { d.name[0..d.name.len() - 7].clone() } else { d.name.clone() }
     if d.kind == "keyboard" { return clean }
-    for brand in ["ATK ", "VXE ", "Attack Shark", "Logitech ", "Akko ", "MonsGeek "] { if clean.starts_with(brand) { return clean } }
+    for brand in ["ATK ", "VXE ", "Attack Shark", "Logitech ", "Akko ", "MonsGeek ", "Bloody "] { if clean.starts_with(brand) { return clean } }
     "ATK $clean"
 }
 

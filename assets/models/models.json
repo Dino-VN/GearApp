@@ -4,6 +4,7 @@
   {"slug": "attack-x11", "sha256": "18e6425200a26eec66b7b0e0ef13cca0d70df67b8f4eeaa23cb0740c362e142f", "size": 472927, "app": "", "names": []},
   {"slug": "attack-x3", "sha256": "654072668c916af3222035d596635e2917a9ffb5add5ea516cef51ccf34cf3b2", "size": 492927, "app": "", "names": []},
   {"slug": "attack-x6", "sha256": "52db854146e8c9600cdae051800b1c94d20b200e05e60f94f718695f4b9468c1", "size": 488298, "app": "", "names": []},
+  {"slug": "bloody-a60", "sha256": "ecb594ed7e1bd89ff15c71ad640d445df222f93bea4364969b0e14e11ab92139", "size": 397896, "app": "2.1.8", "names": []},
   {"slug": "f1-v3", "sha256": "ed60a18fd9e674d052226503c2a5c718ff3aaeca90c56b2a8833c72572b5b390", "size": 201442, "app": "", "names": []},
   {"slug": "f1", "sha256": "ecb8c74e14d063691b8e2801cbe1a27b28af27aa7cc7f88b9d12b43cbf938ab8", "size": 201955, "app": "", "names": []},
   {"slug": "g403", "sha256": "d145d82e2f98b4121951061b2836d113035e85089437046237391b7a93c7d116", "size": 451326, "app": "", "names": []},

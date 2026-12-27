@@ -74,6 +74,14 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 Khi dùng không dây, chuột đang ngủ không trả lời. Di chuyển chuột để GearApp đọc cài đặt.
 
+#### A4Tech Bloody
+
+**Mới.** Phần này mới chạy với chuột mô phỏng, chưa thử trên chuột thật.
+
+- Bloody A60: DPI, tần số quét, độ sáng đèn, hiệu ứng đèn, chống dội phím và chức năng nút, trừ nút trái. Có mô hình 3D
+
+Hiệu ứng đèn, chống dội phím và chức năng nút chỉ hiện khi phần mềm Bloody đã từng lưu cài đặt vào chuột.
+
 ### Bàn phím
 
 #### EDRA
@@ -143,4 +151,4 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 
 ## Giấy phép
 
-GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark và Logitech.
+GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark, Logitech và A4Tech Bloody.

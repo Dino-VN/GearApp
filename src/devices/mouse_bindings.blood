@@ -36,6 +36,8 @@ fn mouse_default_bind(index: u64, logitech: bool) -> MouseBind {
 
 /// What a button of this very mouse does when new. The sixth is a sniper button only on the G502.
 fn mouse_factory_bind(d: Device, index: u64) -> MouseBind {
+    // The mode in which the buttons on top choose how the left button fires.
+    if flag(d, "fire_modes") && index is 6 | 7 | 8 { return MouseBind { name: ["FireMode2", "FireMode1", "FireMode3"][index - 6].clone() } }
     mouse_default_bind(index, flag(d, "is_logitech") && !d.t.contains("mouse_slots"))
 }
 

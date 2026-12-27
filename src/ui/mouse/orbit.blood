@@ -53,8 +53,7 @@ fn part_at(m: ModelStage, x: f32, y: f32, size: f32) -> u8 {
     let row = std.num.min((y * scale).to_u64(), n - 1)
     let at = row * n + std.num.min((x * scale).to_u64(), n - 1)
     if at >= m.parts.len() || m.parts[at] >= PART_SHELL { return PART_NONE }
-    // The G403 uses the numbers of buttons it lacks for its light and its rubber.
-    if m.mesh.shape == .G403 && m.parts[at] > PART_SNIPER { PART_NONE } else { m.parts[at] }
+    if not_a_button(m.mesh.shape, m.parts[at]) { PART_NONE } else { m.parts[at] }
 }
 
 fn orbit(mut s: State, event: OrbitEvent) {
@@ -83,7 +82,9 @@ fn orbit(mut s: State, event: OrbitEvent) {
             let part = if s.model.held && !s.model.dragging { part_at(s.model, x, y, size) } else { PART_NONE }
             s.model.held = false
             s.model.dragging = false
-            if part != PART_NONE {
+            // Some mice do not let every button be assigned, such as the left one of the Bloody A60.
+            let known = if selected_mouse(s) is .Some(i) { mouse_slot_list(s.snapshot.devices[i]).contains(part.to_u64()) } else { true }
+            if part != PART_NONE && known {
                 s.picks.insert("slot", part.to_u64())
                 s.picks.insert("mouse", 2)
             }
@@ -136,6 +137,12 @@ fn lit_part(s: State) -> u8 {
     if s.model.hover != PART_NONE { return s.model.hover }
     if pick(s, "mouse") != 2 { return PART_NONE }
     let slot = pick(s, "slot")
+    // As the list beside it: without a choice that this mouse has, its first button.
+    if selected_mouse(s) is .Some(i) {
+        let list = mouse_slot_list(s.snapshot.devices[i])
+        if list.is_empty() { return PART_NONE }
+        if !list.contains(slot) { slot = list[0] }
+    }
     // Tilting the wheel left or right lights the wheel.
     if slot < 9 { slot.to_u8() } else { PART_WHEEL }
 }

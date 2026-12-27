@@ -11,6 +11,7 @@ test "model catalog selects each scan and keeps unmatched devices on fallback" {
     assert model_slug("Logitech G502 X Plus") == "g502-x"
     assert model_slug("Logitech G502 HERO") == "g502-hero"
     assert model_slug("Logitech G403 HERO") == "g403" && model_slug("Logitech G403 Wireless") == "g403"
+    assert model_slug("Bloody A60") == "bloody-a60" && model_slug("Bloody A60 / A70") == "" && model_slug("Bloody A70") == ""
     assert model_slug("FX11") == ""
     assert model_slug("Attack Shark X1") == "" && model_slug("Attack Shark R1") == "attack-r1" && model_slug("Attack Shark X11 Pro") == ""
     assert model_slug("Attack Shark X11") == "attack-x11" && model_slug("Attack Shark X11 SE") == "attack-x11"
@@ -79,7 +80,7 @@ test "every shell color has a photo in the repository, and it decodes" {
             "ATK A9", "ATK A9 SE 3.0", "ATK A9 Mag", "ATK A9 Wireless Charging", "ATK A9 Sprigatito", "ATK X1", "ATK X1 V2", "ATK F1", "ATK F1 V2", "ATK Z1", "ATK Z1 V2",
             "ATK U2", "ATK U2 V2", "ATK Y9", "ATK Zero", "ATK Duckbill", "ATK Ghost", "ATK Phantom", "ATK Fierce X", "ATK ARC 01", "VXE MAD R", "VXE R1", "VXE V3 Pro",
             "Logitech G502 HERO", "Logitech G502 X", "Logitech G403 HERO", "Attack Shark X11", "Attack Shark X11 SE", "Attack Shark X3 Max", "Attack Shark X6", "Attack Shark X1",
-            "Attack Shark X8 Pro", "Attack Shark R1", "Attack Shark G3", "Attack Shark V3 Pro", "Attack Shark V5 SE", "Attack Shark V6", "Attack Shark R6", "Attack Shark R5 Ultra",
+            "Attack Shark X8 Pro", "Attack Shark R1", "Attack Shark G3", "Attack Shark V3 Pro", "Attack Shark V5 SE", "Attack Shark V6", "Attack Shark R6", "Attack Shark R5 Ultra", "Bloody A60",
         ]
         for name in names {
             let paints = color_variants(name)
@@ -179,6 +180,12 @@ test "prints: the picture holds every shape, and they land where the photos show
     assert dress(looks, art, PART_SHELL, M3 { x: 20.0, y: 12.0, z: -36.0 }, up).diffuse.y == shell.diffuse.y
     // Silver flanks of a black wheel.
     assert dress(looks, art, PART_WHEEL, M3 { x: 3.5, y: 12.0, z: 37.0 }, up).diffuse.x > dress(looks, art, PART_WHEEL, M3 { y: 12.0, z: 37.0 }, up).diffuse.x + 0.3
+    // The yellow hand of the A60 keeps its color, its band is lit in several, and only its light is no button.
+    let a60 = dressing(.A60, "Bloody A60", "black", 0x1b1c1f, PART_NONE, 0)
+    let hand = dress(a60, art, PART_SHELL, M3 { x: -0.6, y: 10.0, z: -33.0 }, up).diffuse
+    assert hand.x > 0.5 && hand.y > 0.4 && hand.z < 0.3
+    assert dress(a60, art, A60_LIGHT, M3 { x: 28.0, z: 28.0 }, up).diffuse.y > 0.6 && dress(a60, art, A60_LIGHT, M3 { y: 12.0, z: 40.0 }, up).diffuse.y < 0.2
+    assert not_a_button(.A60, A60_LIGHT) && !not_a_button(.A60, PART_PROFILE) && not_a_button(.G403, G403_LIGHT) && !not_a_button(.G502X, PART_SNIPER)
     // The A9 Mag has black main buttons on a white shell; a hovered one still lights up.
     let mag = dressing(.A9, "ATK A9 Mag", "night-white", 0xf0f0f1, 1, 0)
     assert mag.parts[0].diffuse.x < 0.05 && mag.parts[PART_SHELL.to_u64()].diffuse.x > 0.8

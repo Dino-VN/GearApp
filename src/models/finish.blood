@@ -74,6 +74,12 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
         out[G403_LIGHT.to_u64()] = lamp(0x5cc8f5)
         out[G403_RUBBER.to_u64()] = finish(0x25282a, 0.72, 0.03, 0.0)
         out[PART_BASE.to_u64()] = finish(0x0a0b0c, 0.7, 0.012, 0.0)
+    } else if shape == .A60 {
+        let gloss = finish(0x141518, 0.28, 0.08, 0.0)
+        for part in PART_BACK..=PART_PROFILE { out[part.to_u64()] = gloss }
+        out[PART_WHEEL.to_u64()] = finish(0x151618, 0.6, 0.03, 0.0)
+        out[A60_LIGHT.to_u64()] = lamp(0xd9dcd6)
+        out[PART_BASE.to_u64()] = finish(0x0c0c0e, 0.6, 0.02, 0.0)
     } else {
         let thumb = thumb_finish(shape, rgb)
         out[PART_BACK.to_u64()] = thumb

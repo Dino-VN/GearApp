@@ -36,6 +36,8 @@ fn model_slug(name: str) -> str {
             _ => ""
         }
     }
+    // The A60 and A70 share their insides, not their shells.
+    if lower.starts_with("bloody") { return if lower.contains("a60") && !lower.contains("/") { "bloody-a60" } else { "" } }
     if lower.contains("g502") {
         if lower.contains("hero") || (tokens.contains("g502") && !lower.contains("g502 x") && !lower.contains("g502x")) {
             return "g502-hero"

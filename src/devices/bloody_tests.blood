@@ -1,0 +1,327 @@
+namespace gearapp
+
+// A simulated Bloody mouse: no HID library and no hardware involved.
+
+struct FakeBloody {
+    words: Vec<u64> = Vec.filled<u64>(16384, 0)
+    usage: u64 = 0x04ec
+    answer: Vec<u8> = []
+    reports: Vec<Vec<u8>> = []
+    open: bool = false
+    reporting: bool = false
+    writing: bool = false
+    level: u8 = 2
+    stage: u8 = 1
+    rate: u8 = 1
+    // Refuses the flash writes after this many.
+    room: u64 = 9999
+    // Every command that changes something, in order.
+    log: Vec<Vec<u8>> = []
+}
+
+priv fn put_words(mut r: Vec<u8>, at: u64, words: [u64]) {
+    for i in 0..words.len() {
+        r[at + i * 2] = mbyte(words[i])
+        r[at + i * 2 + 1] = mbyte(words[i] / 256)
+    }
+}
+
+priv fn fake_bloody(mut m: FakeBloody, q: [u8]) -> i32 {
+    if q[0] != 7 || q.len() != 64 { return -1 }
+    let r = Vec.filled<u8>(72, 0)
+    for i in 0..8u64 { r[i] = q[i] }
+    match q[1] {
+        0x1f => {
+            put_words(mut r, 10, [m.usage])
+            r[12] = 0x13
+        }
+        5 => put_words(mut r, 12, [0x2400, 0x2600, 0x2a00, 0x1966, 0x1952, 0x199c])
+        0x25 => m.open = q[8] == 1
+        2 => {
+            let at = mbe(q, 3)
+            // It answers zeros while it is closed.
+            if m.open { put_words(mut r, 8, m.words.slice(at, at + 24)) }
+        }
+        9 => m.reporting = q[8] == 1
+        6 => if m.reporting {
+            let s = Vec.filled<u8>(64, 0)
+            s[0] = 7
+            s[1] = 1
+            s[11] = m.rate
+            s[12] = m.stage
+            // Something else first.
+            m.reports.push([7u8, 0x99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            m.reports.push(move s)
+        }
+        0x0d => {
+            m.stage = q[9]
+            m.rate = q[13]
+        }
+        0x11 => {
+            if q[4] == 0x80 { m.level = q[8] }
+            r[8] = m.level
+        }
+        0x20 => {
+            m.writing = q[7] == 1
+            r[7] = if m.writing { 1 } else { 0 }
+        }
+        0x2f => {
+            let at = mbe(q, 3)
+            if q[2] == 0 { put_words(mut r, 8, m.words.slice(at, at + 16)) }
+            else if m.writing && m.room > 0 {
+                m.room -= 1
+                for i in 0..(if q[2] == 0x79 { 16u64 } else { 1 }) { m.words[at + i] = mle(q, 8 + i * 2) }
+            } else { return -1 }
+        }
+        _ => {}
+    }
+    if (q[1] is 0x0a | 0x0c | 0x0d | 0x17 | 0x20) || (q[1] == 0x2f && q[2] != 0) || (q[1] == 0x11 && q[4] == 0x80) {
+        let copy: Vec<u8> = []
+        for b in q { copy.push(b) }
+        m.log.push(move copy)
+    }
+    m.answer = move r
+    64
+}
+
+priv layer BloodyPort(state: u64): MousePort {
+    fn write(h: u64, b: [u8]) -> i32 { -1 }
+    fn wait(ms: i64) {}
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let m = std.hot.box_take<FakeBloody>(state)
+        let word = m.reports.remove(0) ?? []
+        for i in 0..word.len() { b[i] = word[i] }
+        std.hot.box_put<FakeBloody>(state, move m)
+        word.len().to_i32()
+    }
+    fn feature(h: u64, b: [u8]) -> i32 {
+        let m = std.hot.box_take<FakeBloody>(state)
+        let sent = fake_bloody(mut m, b)
+        std.hot.box_put<FakeBloody>(state, move m)
+        sent
+    }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 {
+        let m = std.hot.box_take<FakeBloody>(state)
+        for i in 0..std.num.min(b.len(), m.answer.len()) { b[i] = m.answer[i] }
+        std.hot.box_put<FakeBloody>(state, move m)
+        64
+    }
+}
+
+priv fn a60_factory() -> Vec<u64> {
+    let w = Vec.filled<u64>(32, 0)
+    w[4] = 4
+    w[5] = 4
+    let codes: [u64; 5] = [0x17, 0x1b, 0x24, 0x2e, 0x4a]
+    for k in 0..5u64 {
+        w[6 + k * 3] = 64
+        w[7 + k * 3] = 64
+        w[8 + k * 3] = codes[k]
+    }
+    w[30] = 0x11
+    w[31] = 0x4c
+    move w
+}
+
+/// As the maker's program leaves it: six profiles sharing one table, and breathing light.
+priv fn button_record() -> Vec<u64> {
+    let w = Vec.filled<u64>(128, 0)
+    w[0] = 0xa4a4
+    w[1] = 0xa4a4
+    w[4] = 0x0600
+    w[6] = 0x0a01
+    w[7] = 0x10
+    w[10] = 0x60
+    w[13] = 0x70
+    for i in 0..7u64 {
+        w[0x10 + i] = 0x20
+        w[0x60 + i * 2] = 0x0305
+        w[0x61 + i * 2] = 0xff00
+    }
+    let press: [u64; 11] = [0x2501, 0x2502, 0x2504, 0x2508, 0x2510, 0, 0, 0, 0x2610, 0x2611, 0x2612]
+    for i in 0..11u64 {
+        w[0x20 + i * 2] = press[i]
+        w[0x21 + i * 2] = if i < 5 { press[i] - 0x100 } else { BLOODY_NOTHING }
+    }
+    w[0x7f] = 0x1234
+    bloody_seal(mut w)
+    move w
+}
+
+priv fn fake_a60(buttons: bool) -> FakeBloody {
+    let m = FakeBloody {}
+    for (at, record) in [(0x1966u64, a60_factory()), (0x2600, if buttons { button_record() } else { [] })] {
+        for i in 0..record.len() { m.words[at + i] = record[i] }
+    }
+    move m
+}
+
+priv fn change_bloody(state: u64, edit: fn(mut FakeBloody)) {
+    let m = std.hot.box_take<FakeBloody>(state)
+    edit(mut m)
+    std.hot.box_put<FakeBloody>(state, move m)
+}
+
+priv fn a60_log(state: u64) -> Vec<Vec<u8>> {
+    let m = std.hot.box_take<FakeBloody>(state)
+    let log = std.mem.take(mut m.log)
+    std.hot.box_put<FakeBloody>(state, move m)
+    move log
+}
+
+priv fn a60_memory(state: u64, at: u64, count: u64) -> Vec<u64> {
+    let m = std.hot.box_take<FakeBloody>(state)
+    let words: Vec<u64> = []
+    for i in 0..count { words.push(m.words[at + i]) }
+    std.hot.box_put<FakeBloody>(state, move m)
+    move words
+}
+
+// Neither writing, nor open, nor reporting: how every command has to leave the mouse.
+priv fn at_rest(state: u64) -> bool {
+    let m = std.hot.box_take<FakeBloody>(state)
+    let rest = !m.writing && !m.open && !m.reporting
+    std.hot.box_put<FakeBloody>(state, move m)
+    rest
+}
+
+priv fn bloody_found() -> Device {
+    let d = Device { id: "test", kind: "mouse", online: true }
+    d.t.insert("usb_kind", "Bloody")
+    d.n.insert("vendor_id", 0x09da)
+    d.n.insert("usb_pid", 0x72e7)
+    move d
+}
+
+test "Bloody interfaces: only those whose settings are known" {
+    assert bloody_usb(0x09da, 0x72e7, 0xff30, 0x04ec) && bloody_usb(0x09da, 0x1234, 0xff32, 0x04ee) && bloody_usb(0x09da, 0x3e1d, 0xff32, 0x0999)
+    assert !bloody_usb(0x09da, 0x72e7, 1, 2) && !bloody_usb(0x09da, 0x1234, 0xff30, 0x0777) && !bloody_usb(0x046d, 0x72e7, 0xff30, 0x04ec)
+    assert bloody_sensor(0x04ee) == "Bc3332" && bloody_sensor(0x0186) == "A3050" && bloody_sensor(0x0777) == ""
+}
+
+test "Bloody DPI codes are those of the maker's program" {
+    for (dpi, code) in [(1000u64, 0x16u64), (1200, 0x1a), (1600, 0x23), (2000, 0x2c), (3200, 0x48), (50, 0), (100, 1)] { assert bloody_encode("Bc3332", dpi) == (64, code) }
+    for (code, dpi) in [(0x17u64, 1000u64), (0x1b, 1200), (0x24, 1600), (0x2e, 2000), (0x4a, 3200)] { assert bloody_decode("Bc3332", 64, code, true) == dpi }
+    for step in 1..63u64 { assert bloody_decode("Bc3332", 64, bloody_encode("Bc3332", step * 100).1, false) == step * 100 }
+    // 200, 250 and 300 are one setting of the older sensor.
+    assert bloody_encode("A3050", 200) == bloody_encode("A3050", 300)
+    for dpi in [500u64, 1000, 1500, 2000] { let (scale, code) = bloody_encode("A3050", dpi); assert scale == 16 && code == 0x80 + dpi / 250 && bloody_decode("A3050", scale, code, false) == dpi }
+    for step in 1..40u64 { let (scale, code) = bloody_encode("A3050", step * 100); assert bloody_gap(bloody_decode("A3050", scale, code, false), step * 100) <= 100 }
+    assert bloody_decode("A3050", 16, 0x89, false) == 0 && bloody_decode("Bc3332", 0, 9, false) == 0
+}
+
+test "Bloody records carry the sums a real mouse was seen with" {
+    let w = bloody_from_factory("Bc3332", a60_factory())
+    assert w.len() == 128 && w[2] == 0x92b3 && w[3] == 0x98d6 && bloody_intact(w)
+    w[5] = 0
+    assert !bloody_intact(w)
+    bloody_seal(mut w)
+    assert w[2] == 0x92af && w[3] == 0x98c2
+    w[4] = 3
+    bloody_seal(mut w)
+    assert w[2] == 0x92ae && w[3] == 0x98be
+    assert bloody_from_factory("Bc3332", []).is_empty() && bloody_from_factory("Bc3332", Vec.filled<u64>(32, 0xffff)).is_empty()
+}
+
+test "Bloody A60 on factory settings: the first edit makes a record, marker last" {
+    let state = std.hot.box_new<FakeBloody>(fake_a60(false))
+    provide { BloodyPort(state) } {
+        let d = bloody_found()
+        assert bloody_probe(1, mut d)
+        assert d.name == "Bloody A60" && d.connection == "USB-C Wired" && num(d, "max_dpi") == 6200 && d.rates.contains(2000)
+        assert num(d, "dpi_count") == 5 && num(d, "dpi_0") == 1000 && num(d, "dpi_4") == 3200
+        // What it reports wins over what is stored.
+        assert num(d, "active_dpi_index") == 1 && num(d, "polling_rate_hz") == 1000
+        assert flag(d, "has_light") && num(d, "light_level") == 2 && !flag(d, "light_effects")
+        // Without a record of its buttons these are out of reach.
+        assert flag(d, "no_debounce") && mouse_slot_list(d).is_empty()
+        assert mouse_request(d, "SetDebounceMs", "{\"ms\":4}").is_none() && mouse_request(d, "SetStageColor", "{\"stage_index\":0,\"color\":[1,2,3]}").is_none()
+        assert a60_log(state).is_empty() && at_rest(state)
+
+        assert mouse_usb_send(1, mut d, "SetStageDpi", "{\"stage_index\":1,\"dpi\":1600}")
+        let log = a60_log(state)
+        // Into write mode, eight pieces without a marker, the marker, out again, and in use.
+        assert log.len() == 12 && log[0][1] == 0x20 && log[0][7] == 1 && log[1][8] == 0xff && log[1][9] == 0xff && log[1][2] == 0x79 && log[1][5] == 0x80
+        assert log[9][2] == 1 && log[9][8] == 0xa4 && log[9][9] == 0xa4 && log[10][1] == 0x20 && log[10][7] == 0 && log[11][1] == 0x0d
+        assert log[11][8] == 4 && log[11][9] == 1 && log[11][10] == 64 && log[11][12] == 0x23
+        let w = a60_memory(state, 0x2400, 128)
+        assert bloody_intact(w) && w[11] == 0x23 && w[8] == 0x16 && w[30] == 0x11 && w[31] == 0x4c && at_rest(state)
+        assert num(d, "dpi_1") == 1600
+
+        // Choosing a stage does not touch the flash.
+        assert mouse_usb_send(1, mut d, "SetActiveDpiStage", "{\"stage_index\":3}")
+        let live = a60_log(state)
+        assert live.len() == 1 && live[0][1] == 0x0d && live[0][9] == 3 && a60_memory(state, 0x2400, 128) == w
+        assert mouse_usb_send(1, mut d, "SetPollingRate", "{\"hz\":500}")
+        let saved = a60_memory(state, 0x2400, 128)
+        assert saved[30] == 2 && saved[5] == 3 && bloody_intact(saved)
+        assert !mouse_usb_send(1, mut d, "SetStageDpi", "{\"stage_index\":1,\"dpi\":9000}")
+
+        let again = bloody_found()
+        assert bloody_probe(1, mut again) && num(again, "dpi_1") == 1600 && num(again, "polling_rate_hz") == 500 && num(again, "active_dpi_index") == 3
+    }
+    let _gone = std.hot.box_take<FakeBloody>(state)
+}
+
+test "Bloody buttons, debounce and light change their own words only" {
+    let state = std.hot.box_new<FakeBloody>(fake_a60(true))
+    provide { BloodyPort(state) } {
+        let d = bloody_found()
+        assert bloody_probe(1, mut d) && num(d, "debounce_ms") == 0 && flag(d, "light_effects") && num(d, "light_effect") == 3
+        assert txt(d, "binding_1") == "RightClick" && txt(d, "binding_7") == "FireMode1" && txt(d, "binding_6") == "FireMode2" && txt(d, "binding_8") == "FireMode3"
+        let before = a60_memory(state, 0x2600, 128)
+
+        assert mouse_usb_send(1, mut d, "SetDebounceMs", "{\"ms\":7}")
+        let w = a60_memory(state, 0x2600, 128)
+        assert w[6] == 0x0a08 && bloody_intact(w) && w[0] == 0xa4a4 && w[1] == 0xa4a4
+        let log = a60_log(state)
+        assert log[log.len() - 1][1] == 0x0c && log[log.len() - 1][8] == 6 && log[log.len() - 1][9] == 0x80 && log[log.len() - 1][10] == 8
+
+        assert mouse_usb_send(1, mut d, "SetMouseLight", "{\"level\":3,\"mode\":1}")
+        let lit = a60_memory(state, 0x2600, 128)
+        for i in 0..7u64 { assert lit[0x60 + i * 2] == 0x0105 && lit[0x61 + i * 2] == 0xff00 }
+        // The same effect again is brightness alone.
+        let _seen = a60_log(state)
+        assert mouse_usb_send(1, mut d, "SetMouseLight", "{\"level\":1,\"mode\":1}")
+        let dim = a60_log(state)
+        assert dim.len() == 2 && dim[0][1] == 0x11 && dim[1][1] == 0x0a && num(d, "light_level") == 1
+
+        assert bloody_send(1, d, "SetButtonBinding", MouseArgs { slot: 8, bind: MouseBind { name: "KeyCombo", key: 4 } })
+        assert bloody_send(1, d, "SetButtonBinding", MouseArgs { slot: 3, bind: MouseBind { name: "MiddleClick" } })
+        let keys = a60_memory(state, 0x2600, 128)
+        assert keys[0x20 + 20] == 0x2104 && keys[0x21 + 20] == 0x2004 && keys[0x20 + 6] == 0x2504 && keys[0x21 + 6] == 0x2404
+        assert !bloody_send(1, d, "SetButtonBinding", MouseArgs { slot: 8, bind: MouseBind { name: "KeyCombo", key: 4, mods: 1 } })
+        // Everything else is what it was.
+        for i in 4..128u64 { if i != 6 && !(i >= 0x60 && i < 0x6e) && i != 0x26 && i != 0x27 && i != 0x34 && i != 0x35 { assert keys[i] == before[i] } }
+        assert keys[0x20] == 0x2501 && at_rest(state) && a60_memory(state, 0x2400, 1)[0] == 0
+    }
+    let _gone = std.hot.box_take<FakeBloody>(state)
+}
+
+test "Bloody writes that break off leave the factory settings, and the mouse out of write mode" {
+    let state = std.hot.box_new<FakeBloody>(fake_a60(true))
+    provide { BloodyPort(state) } {
+        let d = bloody_found()
+        assert bloody_probe(1, mut d)
+        change_bloody(state, |mut m: FakeBloody| m.room = 5)
+        assert !mouse_usb_send(1, mut d, "SetStageDpi", "{\"stage_index\":0,\"dpi\":800}")
+        assert a60_memory(state, 0x2400, 1)[0] == 0xffff && at_rest(state) && num(d, "dpi_0") == 1000
+        change_bloody(state, |mut m: FakeBloody| m.room = 9999)
+        let again = bloody_found()
+        assert bloody_probe(1, mut again) && num(again, "dpi_0") == 1000
+        assert mouse_usb_send(1, mut again, "SetStageDpi", "{\"stage_index\":0,\"dpi\":800}") && a60_memory(state, 0x2400, 9)[8] == 0x11
+
+        // A damaged record of the buttons is not edited, nor offered.
+        change_bloody(state, |mut m: FakeBloody| m.words[0x2650] = 77)
+        let hurt = bloody_found()
+        let _old = a60_log(state)
+        assert bloody_probe(1, mut hurt) && flag(hurt, "no_debounce") && mouse_slot_list(hurt).is_empty()
+        assert !bloody_send(1, again, "SetDebounceMs", MouseArgs { ms: 3 }) && a60_log(state).is_empty()
+
+        // Another firmware is left alone.
+        change_bloody(state, |mut m: FakeBloody| m.usage = 0x0777)
+        let other = bloody_found()
+        assert !bloody_probe(1, mut other) && a60_log(state).is_empty()
+    }
+    let _gone = std.hot.box_take<FakeBloody>(state)
+}

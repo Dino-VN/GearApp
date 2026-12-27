@@ -111,6 +111,7 @@ fn mouse_describe(mut d: Device) {
         "BitMouse" => "ATK BitMouse HID"
         "Shark" => "Attack Shark HID"
         "SharkR" => "Attack Shark R HID"
+        "Bloody" => "A4Tech Bloody HID"
         _ => "Logitech HID++ 2.0"
     }
     let firmware = txt(d, "firmware")
@@ -130,6 +131,7 @@ fn mouse_usb_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
         "BitMouse" => bit_probe(h, mut d)
         "HID++" => logi_probe(h, mut d)
         "SharkR" => shark_r_probe(h, mut d)
+        "Bloody" => bloody_probe(h, mut d)
         _ => false
     }
     if ok {
@@ -152,6 +154,7 @@ fn mouse_usb_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
         "BitMouse" => bit_poll(h, mut d)
         "HID++" => logi_poll(h, mut d)
         "SharkR" => shark_r_poll(h, mut d)
+        "Bloody" => bloody_poll(h, mut d)
         _ => false
     }
     if ok { mouse_describe(mut d) }
@@ -198,6 +201,8 @@ fn mouse_supports(d: Device, op: str) -> bool {
     }
     if op == "SetLongRange" { return flag(d, "has_long_range") }
     if op == "SetDpiLed" { return flag(d, "has_dpi_led") }
+    if op == "SetMouseLight" { return flag(d, "has_light") }
+    if op == "SetStageColor" { return !flag(d, "no_stage_colors") }
     if op == "SetButtonBinding" { return !mouse_slot_list(d).is_empty() }
     if op == "SetSensorMode" { return !flag(d, "no_sensor_mode") }
     if op == "SetMotionSync" { return !flag(d, "no_motion_sync") }
@@ -217,6 +222,7 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         let kind = txt(d, "usb_kind")
         let known = if logitech { !logi_key_entry(request.bind).is_empty() }
             else if kind == "BitMouse" { !bit_key_entry(request.bind).is_empty() }
+            else if kind == "Bloody" { !bloody_key_entry(request.bind).is_empty() }
             else if kind == "Shark" { !shark_key_entry(request.bind).is_empty() }
             else { !compx_key_entry(request.bind).is_empty() }
         if !known || !mouse_slot_list(d).contains(slot) { return .None }
@@ -232,7 +238,8 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         "SetPollingRate" => d.rates.contains(a.hz)
         "SetLod" => a.level >= 1 && a.level <= num(d, "lod_count")
         "SetSensorMode" => a.mode < 2 || (a.mode == 2 && flag(d, "supports_max_fps"))
-        "SetDebounceMs" => a.ms <= 30
+        "SetDebounceMs" => a.ms <= (if txt(d, "usb_kind") == "Bloody" { 16 } else { 30 })
+        "SetMouseLight" => a.level <= 3 && a.mode <= 3
         "SetDpiLed" => a.mode >= 1 && a.mode <= 2 && a.brightness < 3 && a.speed < 3
         "SetSleep" => !a.enabled || (a.secs >= 10 && a.secs <= 3600)
         "SetMotionSync" => true
@@ -266,6 +273,10 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
             d.n.insert("sleep_enabled", on)
             if a.secs > 0 { d.n.insert("sleep_secs", a.secs) }
         }
+        "SetMouseLight" => {
+            d.n.insert("light_level", a.level)
+            d.n.insert("light_effect", a.mode)
+        }
         "SetDpiLed" => {
             d.n.insert("dpi_led_enabled", on)
             d.n.insert("dpi_led_mode", a.mode)
@@ -296,6 +307,7 @@ fn mouse_usb_send(h: u64, mut d: Device, op: str, args: str) -> bool needs { Mou
         "BitMouse" => bit_send(h, d, op, request)
         "HID++" => logi_send(h, d, op, request)
         "SharkR" => shark_r_send(h, d, op, request)
+        "Bloody" => bloody_send(h, d, op, request)
         _ => false
     }
     if !ok { return false }

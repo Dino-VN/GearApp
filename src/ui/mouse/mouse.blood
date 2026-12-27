@@ -92,6 +92,7 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
         }
     }
     if flag(d, "has_dpi_led") { mouse_led(s, d, w, p, mut v) }
+    if flag(d, "has_light") { mouse_light(s, d, w, p, mut v) }
 }
 
 // The large value; a click turns it into a text field.
@@ -112,7 +113,7 @@ fn dpi_number(s: State, d: Device, stage: u64, current: u64, lo: u64, hi: u64, s
 fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let size = if wide { 16.0f32 } else { 13.5f32 }
     let color = num(d, "color_$i", 0xff886c)
-    let palette = !flag(d, "is_logitech")
+    let palette = !flag(d, "is_logitech") && !flag(d, "no_stage_colors")
     let open = palette && pick(s, "stage-colors") == i + 1
     let t = lit(mut v, "on$i", active)
     let st = v.style(ui.Style {
@@ -150,6 +151,22 @@ fn stage_color_args(stage: u64, color: u64) -> str {
 
 fn led_msg(d: Device, enabled: bool, mode: u64, brightness: u64, speed: u64) -> Msg {
     write(d, "SetDpiLed", "{\"enabled\":$enabled,\"mode\":$mode,\"brightness\":$brightness,\"speed\":$speed}")
+}
+
+fn light_msg(d: Device, level: u64, effect: u64) -> Msg { write(d, "SetMouseLight", "{\"level\":$level,\"mode\":$effect}") }
+
+// The light of the whole mouse: how bright, and what it does where the mouse lets that be changed.
+fn mouse_light(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let level = std.num.min(num(d, "light_level"), 3)
+    let effect = std.num.min(num(d, "light_effect"), 3)
+    group(mut v, "light", false, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Đèn chuột", "Mouse lighting"), .None, "", p)
+        say(mut v, "l", tr(s, "Độ sáng", "Brightness"), 12.0, F_REG, p.mut_text)
+        seg_track(mut v, "level", w, [tr(s, "Tắt", "Off"), tr(s, "Thấp", "Low"), tr(s, "Vừa", "Medium"), tr(s, "Cao", "High")], level, p) { i => light_msg(d, i, effect) }
+        if !flag(d, "light_effects") { return }
+        say(mut v, "e", tr(s, "Hiệu ứng", "Effect"), 12.0, F_REG, p.mut_text)
+        seg_track(mut v, "effect", w, [tr(s, "Chỉ con lăn", "Wheel only"), tr(s, "Đổi màu", "Colors"), tr(s, "Sáng tĩnh", "Static"), tr(s, "Nhịp thở", "Breathing")], effect, p) { i => light_msg(d, level, i) }
+    }
 }
 
 fn mouse_led(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {

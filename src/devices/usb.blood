@@ -100,6 +100,7 @@ fn usb_roles(vid: u64, pid: u64, page: u64, usage: u64) -> Vec<UsbRole> {
     // The settings of these mice, and next to them what they say by themselves.
     if shark_usb(vid, pid) && usage == 0 && page is 10 | 11 { return [UsbRole { kind: if page == 11 { "Shark" } else { "SharkEar" }, rank: 40 }] }
     if vid == 0x373e && !shark_r_model(pid).is_empty() && page == 0xffff && usage == 0 { return [UsbRole { kind: "SharkR", rank: 41 }] }
+    if bloody_usb(vid, pid, page, usage) { return [UsbRole { kind: "Bloody", rank: 42 }] }
     if vid != 0x373b && vid != 0x3554 { return [] }
     // COMPX keyboard receivers share these IDs and must never see a mouse probe.
     if vid == 0x3554 && pid >= 0xfa07 && pid <= 0xfa09 { return [] }
@@ -134,7 +135,7 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
             if path.is_empty() || (role.kind == "keyboard" && !kb_product(vid, info.page.to_u64(), usb_text(info.product))) { continue }
             let serial = usb_text(info.serial)
             let unit = if serial.is_empty() { "if${info.interface_number}" } else { serial.clone() }
-            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Shark" => "shark", "SharkEar" => "shark-ear", "SharkR" => "shark-r", _ => "keyboard" }
+            let prefix = match role.kind { "COMPX" => "compx", "BitMouse" => "bitmouse", "HID++" => "logi", "Shark" => "shark", "SharkEar" => "shark-ear", "SharkR" => "shark-r", "Bloody" => "bloody", _ => "keyboard" }
             // A path is new after every plugging in on macOS, and the order and hidden batteries are saved by this key.
             let key = if role.kind == "keyboard" { if std.os.macos() { "keyboard:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$serial:if${info.interface_number}" } else { path.clone() } } else { "$prefix:${hex_text(vid, 4)}:${hex_text(pid, 4)}:$unit" }
             found.push(UsbTarget { info, role: move role, path: move path, key: move key })
@@ -248,7 +249,7 @@ fn scan_mouse(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort
         scan_receiver(h, target, mut out)
         return
     }
-    let present = match target.role.kind { "COMPX" => compx_answers(h), "SharkR" => true, _ => bit_answers(h) }
+    let present = match target.role.kind { "COMPX" => compx_answers(h), "SharkR" | "Bloody" => true, _ => bit_answers(h) }
     if !present { return }
     let d = usb_device(target)
     if mouse_usb_probe(h, mut d) { out.push(move d) }
