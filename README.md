@@ -25,8 +25,8 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 | Hệ điều hành | Tải file |
 |---|---|
 | Windows 64-bit | `GearApp-…-windows-x64-setup.exe` |
-| macOS 12 trở lên, chip Apple | `GearApp-…-macos-arm64.dmg` |
-| macOS 12 trở lên, chip Intel | `GearApp-…-macos-x64.dmg` |
+| macOS 14.4 trở lên, chip Apple | `GearApp-…-macos-arm64.dmg` |
+| macOS 14.4 trở lên, chip Intel | `GearApp-…-macos-x64.dmg` |
 
 Các file `GearApp-windows-x64.zip` và `.tar.gz` dành cho phần tự cập nhật, bạn không cần tải.
 
@@ -37,7 +37,7 @@ GearApp chưa có chữ ký số của Microsoft hay Apple nên hệ điều hà
 
 Trên macOS, một số thiết bị còn cần quyền **Input Monitoring**. Vào **System Settings → Privacy & Security → Input Monitoring**, bật cho GearApp rồi mở lại ứng dụng.
 
-Bản macOS đã được chạy thử trên macOS 15 và 26, chưa thử được trên macOS 12, 13 và 14.
+Bản macOS đã được chạy thử trên macOS 15 và 26, chưa thử được trên macOS 14. Máy dùng macOS 12 đến 14.3 tải [bản 2.1.7](https://github.com/Dino-VN/GearApp/releases/tag/v2.1.7), bản cuối cùng cho các hệ điều hành này.
 
 ## Thiết bị được hỗ trợ
 

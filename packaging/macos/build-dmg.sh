@@ -17,7 +17,8 @@ OUT="dist/macos-$LABEL"
 mkdir -p "$OUT"
 [ -f "$OUT/libs/libsodium.a" ] || bash packaging/macos/libs.sh "$LABEL" "$OUT/libs"
 export LIBRARY_PATH="$PWD/$OUT/libs"
-# Blood builds for macOS 15 unless told otherwise. Its window code checks for what is newer than macOS 11.
+# Blood builds for macOS 15 unless told otherwise, and takes nothing below 14.4: its runtime waits with
+# os_sync_wait_on_address, which came with that version.
 MACOSX_DEPLOYMENT_TARGET="$(cat packaging/macos/minimum-macos)"
 export MACOSX_DEPLOYMENT_TARGET
 
