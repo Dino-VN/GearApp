@@ -60,6 +60,7 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 #### Logitech
 
+- G102 và G203, bản Prodigy và Lightsync, chỉnh được cả đèn LED **(mới, chưa thử trên chuột thật)**
 - G403 Prodigy, G403 Wireless và G403 HERO **(mới, chưa thử trên chuột thật)**
 - G502 HERO, G502 Lightspeed, G502 Proteus Core và G502 Proteus Spectrum
 - G502 X, G502 X Lightspeed và G502 X Plus

@@ -74,6 +74,14 @@ fn finishes(shape: Shape, rgb: u32, hover: u8, pressed: u32) -> [Finish; 11] {
         out[G403_LIGHT.to_u64()] = lamp(0x5cc8f5)
         out[G403_RUBBER.to_u64()] = finish(0x25282a, 0.72, 0.03, 0.0)
         out[PART_BASE.to_u64()] = finish(0x0a0b0c, 0.7, 0.012, 0.0)
+    } else if shape == .G102 {
+        let strip = match rgb { 0xe5e7e9 => 0x85888au32, 0x9fa8d6 => 0x45265a, 0x0a72cb => 0x1fbfb2, _ => 0x141618 }
+        if rgb == 0x1b1d1f { for part in PART_BACK..=PART_FORWARD { out[part.to_u64()] = finish(0x1a1c1e, 0.26, 0.075, 0.0) } }
+        out[PART_SNIPER.to_u64()] = finish(strip, 0.4, 0.05, 0.0)
+        out[G102_STRIP.to_u64()] = finish(strip, 0.24, 0.08, 0.0)
+        out[PART_WHEEL.to_u64()] = finish(strip, 0.6, 0.035, 0.0)
+        out[G403_LIGHT.to_u64()] = finish(0xb4b8bc, 0.5, 0.05, 0.0)
+        out[PART_BASE.to_u64()] = finish(0x0a0b0c, 0.7, 0.012, 0.0)
     } else if shape == .A60 {
         let gloss = finish(0x141518, 0.28, 0.08, 0.0)
         for part in PART_BACK..=PART_PROFILE { out[part.to_u64()] = gloss }

@@ -195,9 +195,11 @@ struct MouseArgs {
 }
 
 fn mouse_supports(d: Device, op: str) -> bool {
+    if op == "SetMouseLed" { return d.t.contains("led_effects") }
     if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
     if flag(d, "is_logitech") {
-        return op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetProfile" | "SetAngleSnapping" | "SetButtonBinding"
+        if op == "SetAngleSnapping" { return !flag(d, "no_angle_snapping") }
+        return op is "SetActiveDpiStage" | "SetStageDpi" | "SetPollingRate" | "SetProfile" | "SetButtonBinding"
     }
     if op == "SetLongRange" { return flag(d, "has_long_range") }
     if op == "SetDpiLed" { return flag(d, "has_dpi_led") }
@@ -240,6 +242,7 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         "SetSensorMode" => a.mode < 2 || (a.mode == 2 && flag(d, "supports_max_fps"))
         "SetDebounceMs" => a.ms <= (if txt(d, "usb_kind") == "Bloody" { 16 } else { 30 })
         "SetMouseLight" => a.level <= 3 && a.mode <= 3
+        "SetMouseLed" => logi_led_valid(d, a)
         "SetDpiLed" => a.mode >= 1 && a.mode <= 2 && a.brightness < 3 && a.speed < 3
         "SetSleep" => !a.enabled || (a.secs >= 10 && a.secs <= 3600)
         "SetMotionSync" => true
@@ -276,6 +279,13 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
         "SetMouseLight" => {
             d.n.insert("light_level", a.level)
             d.n.insert("light_effect", a.mode)
+        }
+        "SetMouseLed" => {
+            d.n.insert("led_mode", a.mode)
+            d.n.insert("led_color", mval(a.color, 0) * 65536 + mbe(a.color, 1))
+            d.n.insert("led_brightness", a.brightness)
+            d.n.insert("led_ms", a.ms)
+            d.n.insert("led_way", a.level)
         }
         "SetDpiLed" => {
             d.n.insert("dpi_led_enabled", on)

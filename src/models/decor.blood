@@ -58,6 +58,8 @@ struct Looks {
     grip: Option<Finish> = .None
     /// The lamps of the Bloody A60, each with a color of its own.
     lamps: bool = false
+    /// How bright the light of the G102 shows every color at once; 0 when it has a single one.
+    rainbow: f32 = 0.0
 }
 
 fn load_art() -> Art {
@@ -116,6 +118,7 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
 fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
     if looks.lamps && part == A60_LIGHT { return a60_lamp(p) }
+    if looks.rainbow > 0.0 && part == G403_LIGHT { return g102_lamp(p, looks.rainbow) }
     let f = looks.parts[part.to_u64()]
     let main = part == PART_SHELL || part < PART_WHEEL
     let u = 0.5 - p.x / 64.245
@@ -142,6 +145,32 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
         }
     }
     f
+}
+
+// Red at the thumb, over yellow and green at the tail, to violet on the other side.
+fn g102_lamp(p: M3, bright: f32) -> Finish {
+    let side = std.f32.clamp(p.x / 12.0, -1.0, 1.0) * std.f32.clamp((p.z + 63.8) / 66.0, 0.0, 1.0)
+    dimmed(lamp(hue_rgb(0.42 - 0.42 * side, 0.9)), bright)
+}
+
+fn dimmed(f: Finish, k: f32) -> Finish {
+    Finish { diffuse: M3 { x: f.diffuse.x * k, y: f.diffuse.y * k, z: f.diffuse.z * k }, ..f }
+}
+
+/// The light of the mouse as it is set, which the picture shows: 0 for one that cannot be set.
+fn light_code(d: Device) -> u64 {
+    if !d.t.contains("led_effects") { return 0 }
+    let mode = num(d, "led_mode")
+    let color = if led_has_color(mode) { num(d, "led_color") } else { 0 }
+    1 + 2 * (mode + 16 * (num(d, "led_brightness", 100) + 128 * color))
+}
+
+fn light_up(mut looks: Looks, code: u64) {
+    let mode = code / 2 % 16
+    if code == 0 || mode == LED_NONE { return }
+    // The eye makes a dim light brighter than it is.
+    let bright = 0.3 + 0.7 * (code / 32 % 128).to_f32() / 100.0
+    if led_has_color(mode) { looks.parts[G403_LIGHT.to_u64()] = dimmed(lamp((code / 4096).to_u32()), bright) } else { looks.rainbow = bright }
 }
 
 fn between(a: M3, b: M3, t: f32) -> M3 {

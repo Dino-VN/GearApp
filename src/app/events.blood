@@ -65,6 +65,10 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.picks.insert("dpi-drag", if held { 1 } else { 0 })
             enqueue(mut s, id, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$dpi}")
         }
+        .LedSlide { id, args, held } => {
+            s.picks.insert("led-drag", if held { 1 } else { 0 })
+            enqueue(mut s, id, "SetMouseLed", args)
+        }
         .Orbit { event } => orbit(mut s, event)
         .MouseTest { action, time_ns } => mouse_event(mut s, action, time_ns)
         .Quit => cmds.quit()

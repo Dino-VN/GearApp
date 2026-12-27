@@ -54,7 +54,7 @@ fn per_key_slots(a: std.json.Value) -> str {
 
 fn write_delay(op: str) -> u64 {
     match op {
-        "SetStageDpi" | "SetLod" | "SetStageColor" | "SetDebounceMs" | "SetSleep" | "SetDpiLed" => 220 * MS
+        "SetStageDpi" | "SetLod" | "SetStageColor" | "SetDebounceMs" | "SetSleep" | "SetDpiLed" | "SetMouseLed" => 220 * MS
         "KbSetGlobalActuation" | "KbSetGlobalRapidTrigger" | "KbSetGlobalDeadzone" => 220 * MS
         "KbSetKeyMagnetism" | "KbSetRgb" | "KbSetPerKeyRgb" => 220 * MS
         "SetProfile" => 160 * MS

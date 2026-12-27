@@ -15,7 +15,7 @@ enum OrbitEvent {
 
 // Everything that changes the rendered pixels.
 @derive(Copy, Eq)
-struct Frame { pose: Pose, rgb: u32, hover: u8, pressed: u32 }
+struct Frame { pose: Pose, rgb: u32, hover: u8, pressed: u32, light: u64 }
 
 // The camera on its way to a view. It starts at the first turn of the main loop (`at` 0), after a slow load.
 @derive(Copy)
@@ -176,10 +176,12 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         rgb: shell_color(s, s.snapshot.devices[index])
         hover: lit_part(s)
         pressed: if held > 0 { 1u32 << (held - 1).to_u32() } else { 0 }
+        light: light_code(s.snapshot.devices[index])
     }
     if s.model.frame == .Some(frame) { return }
     let d = s.snapshot.devices[index].clone()
     let looks = dressing(s.model.mesh.shape, d.name, shell_color_id(s, d), frame.rgb, frame.hover, frame.pressed)
+    light_up(mut looks, frame.light)
     let pixels = Vec.new<u8>()
     render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut pixels, mut s.model.parts)
     let .Some(ix) = r.find_slot(0) else { return }

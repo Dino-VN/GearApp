@@ -172,22 +172,23 @@ fn color_choice(s: State, d: Device, own: bool, w: f32, p: Palette, mut v: ui.Vi
     if !own { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, rainbow, w, p, kb_light(d, "rgb", "dazzle", 0)) }
     // A color of one's own only counts without the rainbow.
     let away = lit(mut v, "away", rainbow)
-    v.col("own", ui.Box { gap: 10.0 }) { mut v => own_color(d, now, !rainbow, 0.7 * away, w, p, mut v) }
+    v.col("own", ui.Box { gap: 10.0 }) { mut v => own_color(mut v, KB_SWATCHES, now, !rainbow, 0.7 * away, w, p) { rgb => kb_light(d, "rgb", "color", 0, rgb_parts(rgb)) } }
 }
 
-fn own_color(d: Device, now: u32, free: bool, dim: f32, w: f32, p: Palette, mut v: ui.View<Msg>) {
+// Eight ready colors, then hue and saturation.
+fn own_color(mut v: ui.View<Msg>, ready: [u32], now: u32, free: bool, dim: f32, w: f32, p: Palette, send: |u32| -> Msg) {
     let (hue, sat) = hue_sat(now)
     v.row("colors", ui.Box { gap: (w - 224.0) / 7.0 }) { mut v =>
-        for c in KB_SWATCHES {
+        for c in ready {
             swatch_face(mut v, "c$c", mix(ink(c), p.paper, dim), 28.0, 21.0, free && now == c, p.accent, p)
-            if free { v.on_click(kb_light(d, "rgb", "color", 0, rgb_parts(c))) }
+            if free { v.on_click(send(c)) }
         }
     }
     // Red is at both ends; the last step stays short of it so the thumb does not jump back.
     tint_slider(mut v, "hue", w, hue, free, dim, p, { x => hue_rgb(std.f32.min(x, 0.995), 1.0) }) { x =>
-        kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(std.f32.min(x, 0.995), if sat < 0.05 { 1.0 } else { sat })))
+        send(hue_rgb(std.f32.min(x, 0.995), if sat < 0.05 { 1.0 } else { sat }))
     }
-    tint_slider(mut v, "sat", w, sat, free, dim, p, { x => hue_rgb(hue, x) }) { x => kb_light(d, "rgb", "color", 0, rgb_parts(hue_rgb(hue, x))) }
+    tint_slider(mut v, "sat", w, sat, free, dim, p, { x => hue_rgb(hue, x) }) { x => send(hue_rgb(hue, x)) }
 }
 
 fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {

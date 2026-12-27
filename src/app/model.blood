@@ -117,6 +117,7 @@ enum Msg {
     DpiCommit { id: str, stage: u64, dpi: u64 }
     /// The DPI slider; `held` while the finger moves it.
     DpiSlide { id: str, stage: u64, dpi: u64, held: bool }
+    LedSlide { id: str, args: str, held: bool }
     Orbit { event: OrbitEvent }
     Desktop { op: u32 }
     Window { op: u64 }

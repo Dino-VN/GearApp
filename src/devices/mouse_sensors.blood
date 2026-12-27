@@ -20,6 +20,7 @@ fn sensor_label(sensor: str) -> str {
         "A3050" => "A3050"
         "Hero25K" => "HERO 25K"
         "Pmw3366" => "PMW3366"
+        "Mercury" | "MercuryLs" => "Mercury"
         _ => ""
     }
 }
@@ -38,6 +39,7 @@ fn sensor_max_dpi(sensor: str) -> u64 {
         "Paw3315" => 16000
         "Pmw3366" => 12000
         "Paw3320" => 10000
+        "Mercury" | "MercuryLs" => 8000
         "Bc3332" => 6200
         "A3050" => 4000
         _ => 26000
@@ -47,7 +49,7 @@ fn sensor_max_dpi(sensor: str) -> u64 {
 fn sensor_min_dpi(sensor: str) -> u64 {
     match sensor {
         "Hero25K" => 100
-        "Pmw3366" => 200
+        "Pmw3366" | "Mercury" => 200
         "Bc3332" | "A3050" => 100
         _ => 50
     }
@@ -70,7 +72,7 @@ fn sensor_lod_steps(sensor: str) -> Vec<u64> {
 }
 
 fn sensor_supports_max_fps(sensor: str) -> bool {
-    !(sensor is "Paw3315" | "Paw3311" | "Paw3395Se" | "Paw3320" | "Bc3332" | "A3050")
+    !(sensor is "Paw3315" | "Paw3311" | "Paw3395Se" | "Paw3320" | "Bc3332" | "A3050" | "Mercury" | "MercuryLs")
 }
 
 // Every driver rounds a requested DPI to the nearest multiple of 50 before encoding it.

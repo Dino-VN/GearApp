@@ -93,6 +93,7 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
     }
     if flag(d, "has_dpi_led") { mouse_led(s, d, w, p, mut v) }
     if flag(d, "has_light") { mouse_light(s, d, w, p, mut v) }
+    if d.t.contains("led_effects") { mouse_rgb(s, d, w, p, mut v) }
 }
 
 // The large value; a click turns it into a text field.

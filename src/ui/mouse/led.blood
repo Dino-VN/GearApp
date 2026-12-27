@@ -1,0 +1,81 @@
+/// The colored light of a mouse: effect, color, brightness, speed and direction.
+namespace gearapp
+
+@derive(Copy)
+struct MouseLed { mode: u64, color: u32, bright: u64, ms: u64, way: u64 }
+
+/// As bright as they can be: how bright the light is has a slider of its own.
+const LED_SWATCHES: [u32; 8] = [0xff0000, 0xff8000, 0xffe600, 0x00ff40, 0x00e5ff, 0x0055ff, 0xa000ff, 0xffffff]
+
+fn mouse_led_of(d: Device) -> MouseLed {
+    MouseLed { mode: num(d, "led_mode"), color: num(d, "led_color").to_u32(), bright: num(d, "led_brightness", 100), ms: num(d, "led_ms", 5000), way: num(d, "led_way") }
+}
+
+fn mouse_led_args(l: MouseLed) -> str {
+    let c = rgb_parts(l.color)
+    "{\"mode\":${l.mode},\"color\":[${c[0]},${c[1]},${c[2]}],\"brightness\":${l.bright},\"ms\":${l.ms},\"level\":${l.way}}"
+}
+
+fn mouse_led_msg(d: Device, l: MouseLed) -> Msg { write(d, "SetMouseLed", mouse_led_args(l)) }
+
+fn mouse_led_name(s: State, effect: u64) -> str {
+    match effect {
+        1 => tr(s, "Sáng tĩnh", "Static")
+        3 => tr(s, "Đổi màu", "Color cycle")
+        4 => tr(s, "Sóng màu", "Color wave")
+        10 => tr(s, "Nhịp thở", "Breathing")
+        14 => tr(s, "Trộn màu", "Color blend")
+        _ => tr(s, "Tắt", "Off")
+    }
+}
+
+// Even steps feel even: 1 to 2 seconds is as far as 10 to 20. The right end is the fastest.
+fn led_pace(ms: u64) -> f32 {
+    let lo = std.f32.ln(LED_FASTEST.to_f32())
+    let hi = std.f32.ln(LED_SLOWEST.to_f32())
+    std.f32.clamp((hi - std.f32.ln(std.num.max(ms, 1).to_f32())) / (hi - lo), 0.0, 1.0)
+}
+
+fn led_pace_ms(at: f32) -> u64 {
+    let lo = std.f32.ln(LED_FASTEST.to_f32())
+    let hi = std.f32.ln(LED_SLOWEST.to_f32())
+    let ms = std.f32.exp(hi - std.f32.clamp(at, 0.0, 1.0) * (hi - lo))
+    std.num.clamp(std.f32.round(ms / 100.0).to_u64() * 100, LED_FASTEST, LED_SLOWEST)
+}
+
+fn led_slider(mut v: ui.View<Msg>, key: str, s: State, title: str, value: str, at: f32, w: f32, p: Palette, send: |f32| -> str, id: str) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            say_fill(mut v, "t", title, 12.5, F_MED, p.ink)
+            say(mut v, "n", value, 12.5, F_SEMI, p.sub)
+        }
+        slider(mut v, "bar", w, at, pick(s, "led-drag") == 1, p) { ratio, held => .LedSlide { id: id.clone(), args: send(std.f32.clamp(ratio, 0.0, 1.0)), held } }
+    }
+}
+
+fn mouse_rgb(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let now = mouse_led_of(d)
+    let effects = led_effects(d)
+    let names = [mouse_led_name(s, e) for e in effects]
+    let at: u64 = 0
+    for i in 0..effects.len() { if effects[i] == now.mode { at = i } }
+    group(mut v, "rgb", false, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Đèn LED", "LED lighting"), .None, if led_has_color(now.mode) { hex_color(now.color) } else { "" }, p)
+        chip_flow(mut v, "effects", 5.0, w, names, at, p) { i => mouse_led_msg(d, MouseLed { mode: effects[i], ..now }) }
+        if now.mode == LED_NONE { return }
+        if led_has_color(now.mode) {
+            v.col("color", ui.Box { gap: 10.0 }) { mut v => own_color(mut v, LED_SWATCHES, now.color, true, 0.0, w, p) { rgb => mouse_led_msg(d, MouseLed { color: rgb, ..now }) } }
+        }
+        led_slider(mut v, "bright", s, tr(s, "Độ sáng", "Brightness"), "${now.bright}%", now.bright.to_f32() / 100.0, w, p, { x =>
+            mouse_led_args(MouseLed { bright: std.num.clamp(std.f32.round(x * 100.0).to_u64(), 1, 100), ..now })
+        }, d.id)
+        if now.mode == LED_STATIC { return }
+        let tenths = now.ms / 100
+        let secs = "${tenths / 10}${if is_english(s) { "." } else { "," }}${tenths % 10} ${tr(s, "giây/vòng", "s per round")}"
+        led_slider(mut v, "speed", s, tr(s, "Tốc độ", "Speed"), secs, led_pace(now.ms), w, p, { x => mouse_led_args(MouseLed { ms: led_pace_ms(x), ..now }) }, d.id)
+        if now.mode == LED_WAVE {
+            seg_track(mut v, "way", w, [tr(s, "Sang phải", "To the right"), tr(s, "Sang trái", "To the left")], now.way, p) { i => mouse_led_msg(d, MouseLed { way: i, ..now }) }
+        }
+        para(mut v, "kept", tr(s, "Đèn được lưu trong chuột nên giữ nguyên khi cắm sang máy khác.", "The light is saved in the mouse, so it stays the same on another computer."), 11.5, F_REG, p.mut_text, w, 15.5)
+    }
+}

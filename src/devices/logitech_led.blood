@@ -1,0 +1,111 @@
+namespace gearapp
+
+// The light of the G102. Each entry of the onboard profile is the number of an effect and ten bytes that
+// mean something else for every effect; the live commands take the same ten bytes.
+
+const LOGI_LED_AT: u64 = 208
+const LOGI_LED_SIZE: u64 = 11
+
+const LED_NONE: u64 = 0
+const LED_STATIC: u64 = 1
+const LED_CYCLE: u64 = 3
+const LED_WAVE: u64 = 4
+const LED_BREATH: u64 = 10
+const LED_BLEND: u64 = 14
+
+/// How long one round of an effect may take, in milliseconds.
+const LED_FASTEST: u64 = 1000
+const LED_SLOWEST: u64 = 20000
+
+fn led_has_color(effect: u64) -> bool { effect is 1 | 10 }
+
+/// The effects this mouse knows, by their numbers.
+fn led_effects(d: Device) -> Vec<u64> { [std.num.parse_u64(n) ?? 0 for n in txt(d, "led_effects").split(" ") if !n.is_empty()] }
+
+// `level` is the direction of a wave: 1 runs to the left.
+fn logi_led_entry(a: MouseArgs) -> Vec<u8> {
+    let out = Vec.filled<u8>(LOGI_LED_SIZE, 0)
+    out[0] = mbyte(a.mode)
+    let hi = mbyte(a.ms / 256)
+    let lo = mbyte(a.ms)
+    let bright = mbyte(a.brightness)
+    match a.mode {
+        // A steady light has no brightness of its own.
+        1 => for i in 0..3u64 { out[1 + i] = mbyte((mval(a.color, i) * a.brightness + 50) / 100) }
+        3 => { out[6] = hi; out[7] = lo; out[8] = bright }
+        4 => { out[7] = lo; out[8] = if a.level == 1 { 6 } else { 1 }; out[9] = bright; out[10] = hi }
+        10 => {
+            for i in 0..3u64 { out[1 + i] = a.color[i] }
+            out[4] = hi
+            out[5] = lo
+            out[7] = bright
+        }
+        14 => { out[7] = lo; out[8] = hi; out[9] = bright }
+        _ => {}
+    }
+    move out
+}
+
+// What an entry does not say, such as the color of a wave, stays as it was.
+fn logi_apply_led(mut d: Device, e: [u8]) {
+    let mode = mval(e, 0)
+    if !led_effects(d).contains(mode) { mode = LED_NONE }
+    d.n.insert("led_mode", mode)
+    for (key, value) in [("led_color", 0x00a2ffu64), ("led_brightness", 100), ("led_ms", 5000), ("led_way", 0)] {
+        if !d.n.contains(key) { d.n.insert(key.clone(), value) }
+    }
+    if led_has_color(mode) {
+        let most = std.num.max(mval(e, 1), std.num.max(mval(e, 2), mval(e, 3)))
+        let full = if mode == LED_STATIC && most > 0 { most } else { 255u64 }
+        let color = 0u64
+        for i in 1..4u64 { color = color * 256 + std.num.min((mval(e, i) * 255 + full / 2) / full, 255) }
+        if most > 0 { d.n.insert("led_color", color) }
+        if mode == LED_STATIC { d.n.insert("led_brightness", std.num.clamp((most * 100 + 127) / 255, 1, 100)) }
+    }
+    if mode == LED_NONE || mode == LED_STATIC { return }
+    let (ms, bright) = match mode {
+        3 => (mbe(e, 6), mval(e, 8))
+        4 => (mval(e, 10) * 256 + mval(e, 7), mval(e, 9))
+        10 => (mbe(e, 4), mval(e, 7))
+        _ => (mle(e, 7), mval(e, 9))
+    }
+    if mode == LED_WAVE { d.n.insert("led_way", mflag(e[8] == 6)) }
+    // Zero stands for what the mouse does by itself.
+    d.n.insert("led_ms", if ms == 0 { 5000 } else { std.num.clamp(ms, LED_FASTEST, LED_SLOWEST) })
+    d.n.insert("led_brightness", if bright == 0 { 100 } else { std.num.min(bright, 100) })
+}
+
+fn logi_led_valid(d: Device, a: MouseArgs) -> bool {
+    led_effects(d).contains(a.mode) && a.color.len() == 3 && a.brightness >= 1 && a.brightness <= 100
+        && a.ms >= LED_FASTEST && a.ms <= LED_SLOWEST && a.level <= 1
+}
+
+/// Saves the light in the mouse, so that it stays after a restart and on other computers, and shows it at once.
+fn logi_set_led(link: LogiLink, f: u8, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+    if !logi_edit_profile(link, f, d, "SetMouseLed", a) { return false }
+    // Choosing the profile again makes the mouse read it, and forgets the stage in use.
+    if hidpp(link, f, 3, [0, mbyte(num(d, "profile_index") + 1)], 450).is_empty() { return false }
+    let _stage = hidpp(link, f, 0x0c, [mbyte(num(d, "active_dpi_index"))], 350)
+    logi_show_led(link, logi_led_entry(a))
+    true
+}
+
+// The effect without the memory, for firmware which only looks at that when plugged in.
+fn logi_show_led(link: LogiLink, entry: [u8]) needs { MousePort } {
+    let new = logi_feature(link, 0x8071)
+    let f = if new != 0 { new } else { logi_feature(link, 0x8070) }
+    if f == 0 { return }
+    let info = if new != 0 { hidpp(link, f, 0, [0, 0xff, 0], 350) } else { hidpp(link, f, 1, [0], 350) }
+    if info.is_empty() { return }
+    let count = mval(info, if new != 0 { 4 } else { 3 })
+    for i in 0..std.num.min(count, 16) {
+        let r = hidpp(link, f, if new != 0 { 0 } else { 2 }, [0, mbyte(i), 0], 350)
+        if r.is_empty() || mbe(r, 2) != mval(entry, 0) { continue }
+        let data: Vec<u8> = [0, mbyte(i)]
+        for b in entry[1..] { data.push(b) }
+        // Not to be remembered: the profile does that.
+        if new != 0 { data.push(1) }
+        let _shown = hidpp(link, f, if new != 0 { 1 } else { 3 }, data, 350)
+        return
+    }
+}

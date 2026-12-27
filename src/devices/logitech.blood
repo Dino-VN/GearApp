@@ -15,12 +15,24 @@ fn logi_model(pid: u64) -> str {
         0xc083 => "Logitech G403 Prodigy"
         0xc08f => "Logitech G403 HERO"
         0xc082 | 0x405d => "Logitech G403 Wireless"
+        // Sold as the G203 in some countries.
+        0xc084 => "Logitech G102 Prodigy"
+        0xc092 | 0xc09d => "Logitech G102 Lightsync"
         _ => ""
     }
 }
 
 /// The G403: six buttons, and the one on top changes the DPI.
 fn logi_g403(id: u64) -> bool { id is 0xc082 | 0xc083 | 0xc08f | 0x405d }
+
+/// The G102 and G203: as many buttons, one profile, a cable, and a light that can be set.
+fn logi_g102(id: u64) -> bool { id is 0xc084 | 0xc092 | 0xc09d }
+
+fn logi_sensor(id: u64) -> str {
+    if id == 0xc084 { return "Mercury" }
+    if logi_g102(id) { return "MercuryLs" }
+    if id is 0xc07d | 0xc332 | 0xc082 | 0xc083 | 0x405d { "Pmw3366" } else { "Hero25K" }
+}
 
 fn logi_receiver(pid: u64) -> bool {
     pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d
@@ -200,14 +212,19 @@ fn logi_rate_ms(hz: u64) -> u64 {
 fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     let link = logi_link(h, d)
     let id = num(d, "hidpp_id")
-    let old = id is 0xc07d | 0xc332 | 0xc082 | 0xc083 | 0x405d
+    let sensor = logi_sensor(id)
     mouse_defaults(mut d)
-    mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: if old { "Pmw3366" } else { "Hero25K" } })
+    mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: sensor.clone() })
     mouse_set_link(mut d, if link.slot == 255 { 2 } else { 0 })
-    d.n.insert("profile_count", if old { 3 } else { 5 })
+    d.n.insert("profile_count", if logi_g102(id) { 1 } else if sensor == "Pmw3366" { 3 } else { 5 })
     d.n.insert("sleep_enabled", mflag(!flag(d, "is_wired")))
     d.n.insert("sleep_secs", 300)
-    if logi_g403(id) {
+    if logi_g102(id) {
+        d.n.insert("no_angle_snapping", 1)
+        d.t.insert("led_effects", if id == 0xc084 { "0 1 3 10" } else { "0 1 3 4 10 14" })
+        logi_apply_led(mut d, [3u8, 0, 0, 0, 0, 0, 0x15, 0x7c, 100, 0, 0])
+    }
+    if logi_g403(id) || logi_g102(id) {
         d.t.insert("mouse_slots", "0 1 2 3 4 5")
         d.t.insert("binding_5", mouse_bind_text(mouse_factory_bind(d, 5)))
     }
@@ -343,6 +360,7 @@ fn logi_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort
         }
         "SetAngleSnapping" => logi_edit_profile(link, f, d, op, a)
         "SetSleep" => logi_edit_profile(link, f, d, op, a)
+        "SetMouseLed" => logi_set_led(link, f, d, a)
         "SetButtonBinding" => logi_edit_profile(link, f, d, op, a)
         _ => false
     }
