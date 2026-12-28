@@ -172,7 +172,7 @@ fn banner(s: State, h: f32, p: Palette, mut v: ui.View<Msg>) {
                     say_fill(mut v, "t", tr(s, "macOS đang chặn thiết bị. Bật GearApp trong Giám sát đầu vào, rồi mở lại ứng dụng.", "macOS blocks your devices. Turn on GearApp in Input Monitoring, then reopen the app."), 12.5, F_MED, p.deep)
                     btn(mut v, "grant", tr(s, "Mở cài đặt", "Open settings"), p, .Hug, 26.0, .Run { effect: .GrantAccess })
                 } else { say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep) }
-                btn_icon(mut v, "close", .Close, "OK", 26.0, 15.0, p.sub, p.pale, p, .Dismiss)
+                btn_icon(mut v, "close", .Close, tr(s, "Đóng", "Close"), 26.0, 15.0, p.sub, p.pale, p, .Dismiss)
             } else if s.update is .Available { release } {
                 say_fill(mut v, "t", tf(s, "settings.update_banner_available", [("version", release.version.clone())]), 12.5, F_MED, p.deep)
                 btn(mut v, "view", tr(s, "Xem cập nhật", "View update"), p, .Hug, 26.0, .Pick { key: "settings", value: 2 })

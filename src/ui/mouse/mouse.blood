@@ -186,7 +186,7 @@ fn dpi_stage(s: State, d: Device, i: u64, active: bool, wide: bool, w: f32, p: P
         let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ink(color.to_u32())), border_w: 1.0, border: .Some(p.ctrl_edge) })
         v.col("dot-at", pos(11.0, if wide { 17.0 } else { 10.0 })) { mut v =>
             v.rect("dot", ui.Box { style: dot, w: px(16.0), h: px(16.0) })
-            if palette { v.on_click(.Pick { key: "stage-colors", value: if open { 0 } else { i + 1 } }) }
+            if palette { v.on_click(.Pick { key: "stage-colors", value: if open { 0 } else { i + 1 } }); tip(mut v, tr(s, "Đổi màu mức này", "Change the color of this stage")) }
         }
     }
     if !open { return }

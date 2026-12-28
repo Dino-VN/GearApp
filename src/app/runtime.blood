@@ -26,6 +26,8 @@ struct Core {
     /// Mice which refused their three colors; not asked again before they are plugged in anew.
     dark: Vec<str> = []
     scanned: bool = false
+    /// What was sent on its own to bring macros up to date. Not sent again before the device was away.
+    synced: Vec<Request> = []
     banner: str = ""
     banner_until: u64 = 0
     toast_until: u64 = 0
@@ -133,6 +135,7 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
             core.reshow(mut s, now)
             select_first(core, mut s)
         }
+        core.sync_plugged(mut s, now)
     }
     for raw in std.mem.take(mut s.queue) {
         core.request(mut s, parse_request(raw), now)
@@ -178,6 +181,10 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
     if request.op == APPLY_EDITS { core.apply_edits(mut s, request.id, now); return }
     if request.op == DROP_MACRO {
         delete_macro(mut s, arg(std.json.Value.parse(request.args) ?? return, "macro_id"))
+        return
+    }
+    if request.op == SAVE_MACRO {
+        core.sync_saved(mut s, arg(std.json.Value.parse(request.args) ?? return, "macro_id"), now)
         return
     }
     if request.op == DROP_EDITS { core.drop_edits(mut s, request.id, now); return }
@@ -298,6 +305,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     s.drafts.retain { d => has_device(s.snapshot.devices, d.request.id) }
     for d in s.drafts { let _ = apply_to(mut s.snapshot.devices, d.request) }
     core.sweep(mut s, now)
+    core.sync_plugged(mut s, now)
     if !has_device(s.snapshot.devices, s.selected) { select_first(core, mut s) }
     for notice in core.alerts.check(s) { core.notices.push(Notice { tag: notice.tag.clone(), title: notice.title.clone(), body: notice.body.clone() }) }
 }
@@ -333,7 +341,7 @@ fn Core.install_update(mut core: Core, mut s: State) {
 }
 
 fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
-    if core.installed && s.drafts.is_empty() && core.parked.is_empty() { core.relaunch = true }
+    if core.installed && s.desk.edits.is_empty() && s.drafts.is_empty() && core.parked.is_empty() { core.relaunch = true }
     if !s.prefs.auto_check_updates || core.setup.force_demo { return }
     // Nobody wants a restart in the middle of the first steps.
     if s.welcome > 0 && !s.hidden { return }

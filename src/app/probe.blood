@@ -59,8 +59,10 @@ fn probe(mut s: State, mut r: ui.app.Runner<u8, Msg>) -> bool {
     let seen = s.scroller
     let mark: Option<Mark> = .None
     let lab_h: f32 = 0.0
+    let under: Option<(str, Mark)> = .None
     if r.take_slot(ix) is .Some(slot) {
         defer r.restore_slot(ix, move slot)
+        under = tip_under(slot.session.scene)
         let area = node_mark(slot.session.scene, path)
         if area is .Some(a) {
             seen.view = a.h
@@ -91,7 +93,8 @@ fn probe(mut s: State, mut r: ui.app.Runner<u8, Msg>) -> bool {
     }
     if lab_h > 100.0 { s.lab_h = lab_h }
     let first = s.tour > 0 && !s.tour_aimed
-    if first { s.tour_aimed = true }
+    if tip_turn(mut s.tip, move under, s.now_ms) { first = true }
+    if s.tour > 0 { s.tour_aimed = true }
     if seen == s.scroller && mark == s.mark { return first }
     s.scroller = seen
     s.mark = mark

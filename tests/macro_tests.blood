@@ -104,7 +104,7 @@ test "a macro finds its place in the keyboard" {
     assert place == .Over { slot: 15, id: 0 }
 }
 
-test "assigning a macro waits for Apply and an edit is offered as an update" {
+test "assigning a macro waits for Apply and Save brings an edit to the keyboard" {
     let s = desk_state()
     let core = Core { demo: s.snapshot.clone() }
     let key = kb_slots(s.snapshot.devices[0])[3]
@@ -122,11 +122,95 @@ test "assigning a macro waits for Apply and an edit is offered as an update" {
     update(mut s, macro_send(.Mode { mode: PLAY_HOLD }), mut cmds)
     update(mut s, macro_send(.Clear), mut cmds)
     update(mut s, macro_send(.Key { code: 9 }), mut cmds)
-    assert macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).len() == 2
-    update(mut s, macro_send(.Sync { device: "" }), mut cmds)
+    // Nothing leaves the page before "Save".
     let _ = core.turn(mut s, 3 * MS)
+    assert is_unsaved(s, 1) && s.macros.macros[0].mode == PLAY_TIMES && txt(s.snapshot.devices[0], "keymap.$key") == "[9,0,0,0]"
+    update(mut s, macro_send(.Save), mut cmds)
+    let _ = core.turn(mut s, 4 * MS)
+    assert !is_unsaved(s, 1) && s.macros.macros[0].mode == PLAY_HOLD
     assert s.drafts.is_empty() && macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).is_empty()
     assert txt(s.snapshot.devices[0], "keymap.$key") == "[9,2,0,0]"
+}
+
+test "a keyboard that was away gets the saved macro when it comes back" {
+    let s = desk_state()
+    let board = s.snapshot.devices[0].clone()
+    board.id = "kb-real"
+    board.online = true
+    let _ = board.n.remove("unread")
+    let key = kb_slots(board)[3]
+    board.t.insert("keymap.$key", "[9,0,2,0]")
+    s.demo = false
+    s.snapshot.devices = []
+    s.macros.links = [MacroLink { device: "kb-real", slot: 2, id: 1, data: macro_data(s.macros.macros[0]), name: "Kb" }]
+    let core = Core {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Mode { mode: PLAY_HOLD }), mut cmds)
+    update(mut s, macro_send(.Row { index: 1 }), mut cmds)
+    update(mut s, macro_send(.Type { field: .Hold, text: "75" }), mut cmds)
+    // Plugged in while the change is not saved: nothing happens.
+    core.on_devices(mut s, Snapshot { devices: [board.clone()] }, MS)
+    assert core.synced.is_empty() && txt(s.snapshot.devices[0], "keymap.$key") == "[9,0,2,0]"
+    core.on_devices(mut s, Snapshot {}, 2 * MS)
+    s.demo = false
+    update(mut s, macro_send(.Save), mut cmds)
+    let _ = core.turn(mut s, 3 * MS)
+    assert core.synced.is_empty() && macro_away(s.macros, s.snapshot.devices, 1, false).len() == 1
+    // Asleep: later.
+    let asleep = board.clone()
+    asleep.online = false
+    core.on_devices(mut s, Snapshot { devices: [move asleep] }, 4 * MS)
+    assert core.synced.is_empty()
+    core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 5 * MS)
+    assert core.synced.len() == 2 && txt(s.snapshot.devices[0], "keymap.$key") == "[9,2,2,0]"
+    assert s.macros.links.len() == 1 && s.macros.links[0].data == macro_data(s.macros.macros[0])
+    // Whatever the keyboard answers next, it is asked once.
+    core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 5000 * MS)
+    assert core.synced.len() == 2
+    // A write that failed is tried again after the next plug.
+    core.on_hid(mut s, .Rejected { id: "kb-real", op: "KbWriteMacro" }, 5001 * MS)
+    assert s.macros.links.len() == 1 && s.macros.links[0].data == "?"
+    core.on_devices(mut s, Snapshot {}, 5002 * MS)
+    s.demo = false
+    core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 9000 * MS)
+    assert s.macros.links[0].data == macro_data(s.macros.macros[0])
+}
+
+test "a new macro is in the library only after Save, and changes can be dropped" {
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.New), mut cmds)
+    assert s.macros.macros.len() == 3 && desk_list(s).len() == 4 && s.desk.sel == 4
+    update(mut s, macro_send(.Save), mut cmds)
+    assert s.macros.macros.len() == 3
+    update(mut s, macro_send(.Key { code: 9 }), mut cmds)
+    update(mut s, macro_send(.Save), mut cmds)
+    assert s.macros.macros.len() == 4 && s.desk.edits.is_empty() && s.effects.contains(.SaveMacros)
+    update(mut s, macro_send(.Rename { name: "x" }), mut cmds)
+    assert is_unsaved(s, 4)
+    update(mut s, macro_send(.Discard), mut cmds)
+    assert !is_unsaved(s, 4) && (desk_macro(s) ?? Macro {}).name == "Macro 1"
+    update(mut s, macro_send(.Copy), mut cmds)
+    assert desk_list(s).len() == 5
+    update(mut s, macro_send(.Discard), mut cmds)
+    assert desk_list(s).len() == 4 && s.macros.macros.len() == 4
+}
+
+test "copied steps go into another macro" {
+    let m = copy_paste()
+    assert row_steps(m, 0) == m.steps && row_steps(m, 3) == m.steps
+    assert row_steps(m, 1) == [step(6, true, 50), step(6, false, 60)] && row_steps(m, 9).is_empty()
+    // A key pressed inside the line and let go after it.
+    let crossed = Macro { steps: [step(4, true, 1), step(5, true, 1), step(4, false, 1), step(5, false, 1)] }
+    assert steps_ok(row_steps(crossed, 0)) && steps_ok(row_steps(crossed, 1)) && steps_ok(row_steps(crossed, 2))
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Row { index: 0 }), mut cmds)
+    update(mut s, macro_send(.CopySteps { all: false }), mut cmds)
+    let n = s.desk.clip.len()
+    update(mut s, macro_send(.Select { id: 2 }), mut cmds)
+    update(mut s, macro_send(.Paste), mut cmds)
+    assert n > 0 && (desk_macro(s) ?? Macro {}).steps.len() == s.macros.macros[1].steps.len() + n
 }
 
 test "a macro no key plays any more is not sent" {
@@ -141,27 +225,29 @@ test "a macro no key plays any more is not sent" {
     assert s.drafts.len() == 1 && txt(s.snapshot.devices[0], "macros.0").is_empty()
 }
 
+fn shown(s: State) -> Macro { desk_macro(s) ?? Macro {} }
+
 test "editing on the page can be undone and new steps follow the selected line" {
     let s = desk_state()
     let cmds = ui.Cmds.new<Msg>()
-    let before = s.macros.macros[0].steps.clone()
+    let before = shown(s).steps
     update(mut s, macro_send(.Row { index: 1 }), mut cmds)
     update(mut s, macro_send(.Type { field: .Hold, text: "75" }), mut cmds)
-    assert s.macros.macros[0].steps[1].ms == 75 && s.desk.typed == "75"
+    assert shown(s).steps[1].ms == 75 && s.desk.typed == "75"
     update(mut s, macro_send(.Type { field: .Hold, text: "" }), mut cmds)
-    assert s.macros.macros[0].steps[1].ms == 75 && s.desk.typed.is_empty()
+    assert shown(s).steps[1].ms == 75 && s.desk.typed.is_empty()
     update(mut s, macro_send(.Key { code: 9 }), mut cmds)
     update(mut s, macro_send(.Key { code: 10 }), mut cmds)
-    let rows = macro_rows(s.macros.macros[0])
+    let rows = macro_rows(shown(s))
     assert rows[2].key == 9 && rows[3].key == 10 && s.desk.row == 3
     for _ in 0..3u64 { update(mut s, macro_send(.Undo), mut cmds) }
-    assert s.macros.macros[0].steps == before
+    assert shown(s).steps == before && !is_unsaved(s, 1)
     // Inside a tap: two keys one after the other, both while the first is held.
     update(mut s, macro_send(.Row { index: 1 }), mut cmds)
     update(mut s, macro_send(.Inside { on: true }), mut cmds)
     update(mut s, macro_send(.Key { code: 9 }), mut cmds)
     update(mut s, macro_send(.Key { code: 10 }), mut cmds)
-    rows = macro_rows(s.macros.macros[0])
+    rows = macro_rows(shown(s))
     assert rows[1].kind == .Press && rows[2].key == 9 && rows[3].key == 10 && rows[3].depth == 2 && rows[4].kind == .Release
 }
 
@@ -209,7 +295,7 @@ test "importing twice adds nothing, and names stay apart" {
     take_shared(mut s, share_text([other.clone()]))
     assert s.macros.macros.len() == before + 1
     assert s.macros.macros[before].name == "${other.name} (2)" && s.desk.sel == s.macros.macros[before].id
-    assert s.desk.save_at > 0
+    assert s.effects.contains(.SaveMacros)
     take_shared(mut s, "junk")
     assert s.message_error && s.macros.macros.len() == before + 1
 }
@@ -220,4 +306,34 @@ test "file names every system takes" {
     assert share_file("..") == "macro"
     assert last_part("C:\\a b\\Chép.json") == "Chép.json" && last_part("/home/x/y.json") == "y.json"
     assert share_file("Chép và dán.") == "Chép và dán"
+}
+
+test "a tip waits for the pointer to rest and goes with it" {
+    let t = Tip {}
+    let at = Mark { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }
+    assert !tip_turn(mut t, .Some(("a", at)), 1000) && !tip_turn(mut t, .Some(("a", at)), 1200)
+    assert tip_turn(mut t, .Some(("a", at)), 1000 + TIP_DELAY) && t.shown && !tip_turn(mut t, .Some(("a", at)), 3000)
+    assert tip_turn(mut t, .Some(("b", at)), 3100) && !t.shown
+    assert !tip_turn(mut t, .None, 3200) && t.text.is_empty()
+}
+
+fn tip_on(mut _s: State, move _m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { cmds }
+
+fn tip_draw(s: State, mut v: ui.View<Msg>) { draw(0u8, s, mut v) }
+
+test "every button without words on the macro page has a tip" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(2048, 1000.0, 701.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let s = desk_state()
+        s.prefs.language = "en"
+        let _frame = w.step_host_with(s, mut sh, tip_draw)
+        for (path, text) in [("page/macros/nav/in/title/all", "Export all to a file"), ("page/macros/pane/scroll/m1/name/drop", "Delete macro"), ("page/macros/pane/scroll/m1/name/share", "Export to a file to share")] {
+            let .Some(r) = w.rect_of(node_id(path)) else { assert path == ""; return }
+            w.input_with(mut s, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, tip_draw, tip_on)
+            let .Some((got, _)) = tip_under(w) else { assert text == ""; return }
+            assert got == text
+        }
+    }
 }

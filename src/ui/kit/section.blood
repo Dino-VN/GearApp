@@ -13,6 +13,7 @@ fn btn_help(mut v: ui.View<Msg>, key: str, p: Palette, move msg: Msg) {
         icon(mut v, "i", .Help, 14.5, p.mut_text)
     }
     v.on_click(move msg)
+    tip(mut v, if p.en { "What is this?" } else { "Đây là gì?" })
 }
 
 // Section title, optional "?" button and optional readout on the right.

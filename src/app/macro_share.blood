@@ -106,7 +106,7 @@ fn take_shared(mut s: State, raw: str) {
     let ids = s.macros.take(macros)
     if !ids.is_empty() {
         open_macro(mut s, ids[0])
-        s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+        s.effects.push(.SaveMacros)
     }
     if count == 0 { announce(mut s, tr(s, "Không đọc được macro nào trong tệp này.", "None of the macros in this file could be read."), true); return }
     let n = ids.len()

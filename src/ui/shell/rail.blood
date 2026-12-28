@@ -24,6 +24,7 @@ fn rail(s: State, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
                     if wide { say(mut v, "t", tr(s, "Quét lại thiết bị", "Rescan devices"), 12.5, F_MED, p.sub) }
                 }
                 v.on_click(.Scan)
+                if !wide { tip(mut v, tr(s, "Quét lại thiết bị", "Rescan devices")) }
             }
         }
     }
@@ -55,6 +56,7 @@ fn rail_item(s: State, d: Device, wide: bool, w: f32, side: f32, p: Palette, mut
                 }
             }
             v.on_click(.Select { id: d.id.clone() })
+            if !wide { tip(mut v, device_title(d)) }
         }
         // Edits of this device wait for "Apply".
         if draft_count(s.drafts, d.id) > 0 {

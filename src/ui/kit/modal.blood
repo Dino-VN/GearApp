@@ -16,7 +16,7 @@ fn modal(mut v: ui.View<Msg>, key: str, title: str, w: f32, p: Palette, on_close
 fn modal_head(mut v: ui.View<Msg>, title: str, p: Palette, move on_close: Msg) {
     v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         say_fill(mut v, "title", title, 16.5, F_SEMI, p.ink)
-        btn_icon(mut v, "close", .Close, title, 32.0, 15.0, p.sub, p.paper, p, move on_close)
+        btn_icon(mut v, "close", .Close, if p.en { "Close" } else { "Đóng" }, 32.0, 15.0, p.sub, p.paper, p, move on_close)
     }
 }
 

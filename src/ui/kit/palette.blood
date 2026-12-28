@@ -8,7 +8,7 @@ fn tone(s: State, light: u32, dark: u32) -> ui.Color { tok(light, dark, ink_mix(
 fn is_dark(s: State) -> bool { s.prefs.dark_mode }
 
 // The palette of the current theme. Take it once per panel: `let p = pal(s)`.
-fn pal(s: State) -> Palette { palette(darkness(s)) }
+fn pal(s: State) -> Palette { Palette { en: is_english(s), ..palette(darkness(s)) } }
 
 const THEME_FADE: u64 = 220
 
@@ -62,6 +62,7 @@ fn blend(bg: ui.Color, fg: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(bg
 
 struct Palette {
     dark: f32   // 0 light .. 1 dark, already eased
+    en: bool = false   // For the tips of shared controls, which get no state.
     ink: ui.Color
     mut_text: ui.Color
     sub: ui.Color

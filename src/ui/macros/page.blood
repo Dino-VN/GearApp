@@ -53,9 +53,9 @@ fn macro_nav(s: State, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 if s.macros.macros.len() > 1 { btn_icon(mut v, "all", .Upload, tr(s, "Xuất tất cả ra tệp", "Export all to a file"), 30.0, 16.0, p.sub, p.rail_bg, p, macro_send(.Export { all: true })) }
             }
             v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-                for m in s.macros.macros { macro_item(s, m, p, mut v) }
+                for m in desk_list(s) { macro_item(s, m, p, mut v) }
             }
-            if !s.macros.macros.is_empty() {
+            if desk_macro(s) is .Some(_) {
                 macro_button(mut v, "import", .Download, tr(s, "Nhập từ tệp", "Import a file"), .Fill, p, macro_send(.Import))
                 macro_button(mut v, "new", .Plus, tr(s, "Macro mới", "New macro"), .Fill, p, macro_send(.New))
             }
@@ -70,7 +70,7 @@ fn macro_item(s: State, m: Macro, p: Palette, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { radius: 9.0, bg: if t > 0.002 { .Some(mix(p.rail_bg, p.pale, t)) } else { .None }, hover_bg: .Some(mix(over, p.pale, t)), transition: .Snap })
     v.col("m${m.id}", ui.Box { style: st, h: px(50.0), justify: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         say_fill(mut v, "n", macro_title(s, m), 13.5, if active { F_SEMI } else { F_MED }, mix(p.ink, p.deep, t))
-        say_fill(mut v, "d", macro_len(s, m), 11.5, F_REG, p.mut_text)
+        if is_unsaved(s, m.id) { say_fill(mut v, "u", "${tr(s, "Chưa lưu", "Not saved")} · ${macro_len(s, m)}", 11.5, F_MED, p.deep) } else { say_fill(mut v, "d", macro_len(s, m), 11.5, F_REG, p.mut_text) }
     }
     v.on_click(macro_send(.Select { id: m.id }))
 }
@@ -251,6 +251,8 @@ fn macro_steps(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
     v.col("steps", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
         section_head_with(mut v, "head", tr(s, "Các bước", "Steps"), .None, p) { mut v =>
             if !s.desk.recording && !s.desk.undo.is_empty() { btn_ghost(mut v, "undo", .Some(Icon.Reset), tr(s, "Hoàn tác", "Undo"), p.sub, p.paper, p, macro_send(.Undo)) }
+            if !s.desk.recording && !rows.is_empty() { btn_ghost(mut v, "copy", .None, tr(s, "Chép hết", "Copy all"), p.sub, p.paper, p, macro_send(.CopySteps { all: true })) }
+            if !s.desk.recording && !s.desk.clip.is_empty() { btn_ghost(mut v, "paste", .None, tr(s, "Dán", "Paste"), p.deep, p.paper, p, macro_send(.Paste)) }
             if !s.desk.recording && !rows.is_empty() { btn_ghost(mut v, "clear", .None, tr(s, "Xóa hết", "Clear all"), p.sub, p.paper, p, macro_send(.Clear)) }
         }
         if rows.is_empty() {
@@ -302,6 +304,7 @@ fn macro_row(s: State, m: Macro, i: u64, r: MacroRow, count: u64, w: f32, p: Pal
                 v.space()
                 btn_icon(mut v, "up", .ArrowUp, tr(s, "Lên", "Up"), 28.0, 15.0, if i > 0 { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: true }))
                 btn_icon(mut v, "down", .ArrowDown, tr(s, "Xuống", "Down"), 28.0, 15.0, if i + 1 < count { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: false }))
+                btn_icon(mut v, "copy", .Copy, tr(s, "Sao chép bước", "Copy step"), 28.0, 15.0, p.sub, p.pale, p, macro_send(.CopySteps { all: false }))
                 btn_icon(mut v, "drop", .Trash, tr(s, "Xóa bước", "Delete step"), 28.0, 15.0, p.danger, p.pale, p, macro_send(.Drop))
             }
         }
@@ -365,6 +368,30 @@ fn macro_side(s: State, m: Macro, w: f32, wide: bool, p: Palette, mut v: ui.View
             }
             macro_places(s, m, room, p, mut v)
         }
+        macro_save_bar(s, m, w, side, p, mut v)
+    }
+}
+
+// "Save", like "Apply" of the devices.
+fn macro_save_bar(s: State, m: Macro, w: f32, side: f32, p: Palette, mut v: ui.View<Msg>) {
+    let any = is_unsaved(s, m.id)
+    let t = lit(mut v, "save-on", any)
+    let st = v.style(ui.Style { bg: .Some(mix(p.paper, p.pale, t)) })
+    v.stack("save", ui.Box { style: st, w: px(w), h: px(APPLY_H) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, APPLY_H), fill: p.edge })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 0.0, w - 1.0, 1.0), fill: mix(p.edge, p.active_edge, t) })
+        v.row("in", ui.Box { h: px(APPLY_H), align: .Center, gap: 8.0, pad: ui.Insets { left: side + 1.0, top: 0.0, right: side, bottom: 0.0 } }) { mut v =>
+            say_fill(mut v, "n", if any { tr(s, "Chưa lưu", "Not saved") } else { tr(s, "Đã lưu", "Saved") }, 13.0, if any { F_SEMI } else { F_REG }, mix(p.mut_text, p.deep, t))
+            if any { btn(mut v, "back", tr(s, "Bỏ thay đổi", "Discard"), p, .Hug, 34.0, macro_send(.Discard)) }
+            let go = v.style(ui.Style {
+                radius: 8.0, bg: .Some(mix(p.inset, p.primary, t)), transition: .Snap
+                hover_opacity: if any { .Some(0.92) } else { .None }, pressed_opacity: if any { .Some(0.8) } else { .None }
+            })
+            v.row("go", ui.Box { style: go, align: .Center, justify: .Center, w: .Hug, h: px(34.0), pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                say(mut v, "l", tr(s, "Lưu", "Save"), 13.0, F_SEMI, mix(p.mut_text, p.primary_ink, t))
+            }
+            if any { v.on_click(macro_send(.Save)) }
+        }
     }
 }
 
@@ -376,7 +403,14 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
             kb_hint(mut v, "empty", tr(s, "Thêm ít nhất một bước rồi mới gán được.", "Add at least one step before you assign it."), 12.0, w, p)
             return
         }
-        let any = false
+        let unsaved = is_unsaved(s, m.id)
+        let saved = s.macros.find(m.id)
+        if unsaved && saved is .None {
+            kb_hint(mut v, "new", tr(s, "Lưu macro trước, rồi gán vào phím.", "Save the macro first, then give it to a key."), 12.0, w, p)
+            return
+        }
+        let away = macro_away(s.macros, s.snapshot.devices, m.id, s.demo)
+        let any = !away.is_empty()
         for d in s.snapshot.devices {
             if macro_room(d) == 0 || d.rows.is_empty() { continue }
             any = true
@@ -391,11 +425,11 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
                         say_fill(mut v, "n", device_title(d), 13.0, F_MED, p.ink)
                         say_fill(mut v, "k", if keys.is_empty() { tr(s, "Chưa gán phím nào", "No key yet") } else { std.text.join(keys, ", ") }, 12.0, F_REG, if keys.is_empty() { p.mut_text } else { p.deep })
                     }
-                    if ry_macro_size(m) <= RY_MACRO_ROOM { btn(mut v, "go", if keys.is_empty() { tr(s, "Chọn phím", "Choose key") } else { tr(s, "Đổi", "Change") }, p, .Hug, 30.0, macro_send(.ToKeys { device: d.id.clone() })) }
+                    if ry_macro_size(m) <= RY_MACRO_ROOM && !unsaved { btn(mut v, "go", if keys.is_empty() { tr(s, "Chọn phím", "Choose key") } else { tr(s, "Đổi", "Change") }, p, .Hug, 30.0, macro_send(.ToKeys { device: d.id.clone() })) }
                 }
                 if ry_macro_size(m) > RY_MACRO_ROOM {
                     notice(mut v, "long", tr(s, "Macro dài hơn bộ nhớ của bàn phím này. Bớt vài bước, hoặc đổi sang nhịp đều dưới 128 ms.", "Too long for the memory of this keyboard. Remove some steps, or use even timing below 128 ms."), w, p)
-                } else if !keys.is_empty() && !macro_updates(s.macros, d, m).is_empty() {
+                } else if !unsaved && macro_ready(d, s.demo) && !macro_updates(s.macros, d, m).is_empty() {
                     let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.pale) })
                     v.row("old", ui.Box { style: st, align: .Center, gap: 8.0, pad: ui.Insets { left: 11.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
                         say_fill(mut v, "t", tr(s, "Bàn phím còn bản cũ", "Keyboard has an older copy"), 12.0, F_MED, p.deep)
@@ -404,6 +438,16 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
         }
+        for (id, name) in away {
+            let here = false
+            for d in s.snapshot.devices { if d.id == id { here = true } }
+            if here { kb_hint(mut v, "a$id", tr(s, "$name đang ngủ, bản mới tự ghi vào khi nó thức.", "$name is asleep and gets the saved macro when it wakes."), 12.0, w, p); continue }
+            v.col("a$id", ui.Box { gap: 1.0 }) { mut v =>
+                say_fill(mut v, "n", if name.is_empty() { tr(s, "Một bàn phím khác", "Another keyboard") } else { name.clone() }, 13.0, F_MED, p.sub)
+                say_fill(mut v, "k", tr(s, "Chưa cắm, tự cập nhật khi cắm lại", "Not connected, updated when it is back"), 12.0, F_REG, p.mut_text)
+            }
+        }
+        if unsaved && any { kb_hint(mut v, "save", tr(s, "Bấm Lưu để cập nhật mọi bàn phím đang dùng macro này.", "Save updates every keyboard that uses this macro."), 12.0, w, p) }
         if !any { kb_hint(mut v, "none", tr(s, "Cắm bàn phím Akko hoặc MonsGeek để gán. Các dòng khác sẽ có sau.", "Connect an Akko or MonsGeek keyboard to assign it. Other brands will follow."), 12.0, w, p) }
     }
 }

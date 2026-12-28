@@ -1,0 +1,50 @@
+/// Keeps the copies of saved macros in the devices up to date: at once in those that are there, and in
+/// the others as soon as they come back.
+namespace gearapp
+
+fn name_links(mut lib: MacroLibrary, devices: Vec<Device>) {
+    for i in 0..lib.links.len() { for d in devices { if d.id == lib.links[i].device { lib.links[i].name = device_title(d) } } }
+}
+
+/// Sends what is out of date in the devices that can take it. `only`: one macro, 0 for all. The devices it wrote to.
+fn Core.sync_macros(mut core: Core, mut s: State, only: u64, now: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    // Without the drafts: they wait for "Apply".
+    let devices = if s.demo { core.demo.devices.clone() } else { core.real.devices.clone() }
+    let ready: Vec<str> = []
+    for d in devices { if macro_ready(d, s.demo) { ready.push(d.id.clone()) } }
+    core.synced.retain { r => ready.contains(r.id) }
+    if s.macros.links.is_empty() { return move out }
+    for d in devices {
+        if !ready.contains(d.id) { continue }
+        let wrote = false
+        for m in s.macros.macros.clone() {
+            if (only != 0 && m.id != only) || m.steps.is_empty() || ry_macro_size(m) > RY_MACRO_ROOM { continue }
+            for raw in macro_updates(s.macros, d, m) {
+                let request = parse_request(raw)
+                if core.synced.contains(request) { continue }
+                core.synced.push(request.clone())
+                core.request(mut s, move request, now)
+                wrote = true
+            }
+        }
+        if wrote { out.push(device_title(d)) }
+    }
+    move out
+}
+
+/// After "Save".
+fn Core.sync_saved(mut core: Core, mut s: State, id: u64, now: u64) {
+    core.synced = []
+    let done = core.sync_macros(mut s, id, now).len()
+    let left = macro_away(s.macros, s.snapshot.devices, id, s.demo).len()
+    let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu và cập nhật bàn phím", "Saved, keyboard updated") } else { tr(s, "Đã lưu và cập nhật $done bàn phím", "Saved, $done keyboards updated") }
+    if left > 0 { text = tr(s, "$text. $left cái chưa kết nối sẽ tự cập nhật sau", "$text. $left not connected, updated later") }
+    show_toast(mut s, move text)
+}
+
+/// After devices came or woke up.
+fn Core.sync_plugged(mut core: Core, mut s: State, now: u64) {
+    let done = core.sync_macros(mut s, 0, now)
+    if !done.is_empty() { show_toast(mut s, tr(s, "Đã cập nhật macro trong ${std.text.join(done, ", ")}", "Macros updated in ${std.text.join(done, ", ")}")) }
+}

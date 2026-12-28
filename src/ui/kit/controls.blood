@@ -121,7 +121,7 @@ fn btn_icon_rot<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, label: str, box_pt:
         icon_rot(mut v, "i", i, icon_pt, ink, rad)
     }
     v.on_click(move msg)
-    v.describe(0u8, label)
+    tip(mut v, label)
 }
 
 // Segmented control with one sliding thumb. `ws` are the item widths; heights and paddings vary by call site.
@@ -254,15 +254,3 @@ fn scroll_thumb(view_h: f32, most: f32, y: f32) -> Option<(f32, f32)> {
     let h = std.f32.min(std.f32.max(room * view_h / (view_h + most), 30.0), room)
     .Some((6.0 + (room - h) * std.f32.clamp(y / most, 0.0, 1.0), h))
 }
-
-// Dark one-line bubble, painted above everything; `x`,`y` in the enclosing stack.
-fn tooltip<Msg>(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, p: Palette) {
-    let come = v.style(arrive(4.0, ui.Style { overlay: true, blocks_input: false }))
-    v.col(key, ui.Box { style: come, ..pos(x, y) }) { mut v =>
-        let st = v.style(card_shadow(p, ui.Style { radius: 7.0, bg: .Some(p.toast), overlay: true, blocks_input: false }))
-        v.row("b", ui.Box { style: st, w: .Hug, h: px(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            say(mut v, "t", text, 12.0, F_MED, p.toast_ink)
-        }
-    }
-}
-

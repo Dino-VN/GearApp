@@ -30,7 +30,16 @@ struct Macro {
 
 /// What the app put into the memory of a device: `data` as in `macro_data`.
 @derive(std.Json, Eq)
-struct MacroLink { device: str, slot: u64, id: u64, data: str }
+struct MacroLink {
+    device: str
+    slot: u64
+    id: u64
+    data: str
+    /// The name of the device, for while it is not there.
+    name: str = ""
+    /// The device had this macro before the last write, so a failed write is tried again when it comes back.
+    before: bool = false
+}
 
 @derive(std.Json, Eq)
 struct MacroLibrary {
@@ -170,6 +179,29 @@ fn drop_row(mut m: Macro, index: u64) {
     let steps: Vec<MacroStep> = []
     for i in 0..m.steps.len() { if (i < row.at || i >= row.at + row.count) && i != other { steps.push(m.steps[i].clone()) } }
     m.steps = move steps
+}
+
+/// The steps of a line, to copy them; a held key comes with all that happens until it is let go.
+fn row_steps(m: Macro, index: u64) -> Vec<MacroStep> {
+    let out: Vec<MacroStep> = []
+    let rows = macro_rows(m)
+    if index >= rows.len() { return move out }
+    let row = rows[index]
+    let (from, to) = (row.at, row.at + row.count)
+    match row.kind {
+        .Tap => {}
+        .Press => { to = m.steps.len(); for i in (row.at + 1)..m.steps.len() { if to == m.steps.len() && m.steps[i].key == row.key && !m.steps[i].down { to = i + 1 } } }
+        .Release => for i in 0..row.at { if m.steps[i].key == row.key && m.steps[i].down { from = i } }
+    }
+    let held: Vec<u64> = []
+    for i in from..to {
+        let one = m.steps[i].clone()
+        if one.down { held.push(one.key) } else if held.contains(one.key) { held.retain { k => k != one.key } } else { continue }
+        out.push(move one)
+    }
+    // Keys that are let go only after the line.
+    for i in 0..held.len() { out.push(MacroStep { key: held[held.len() - 1 - i], down: false, ms: 10 }) }
+    move out
 }
 
 /// Where new steps go: after a line, inside the time it holds its key, or at the end without a line.
@@ -339,6 +371,22 @@ fn macro_place(lib: MacroLibrary, d: Device, m: Macro) -> MacroPlace {
     if over == room { .Full } else { .Over { slot: over, id: macro_owner(lib, d, over) } }
 }
 
+/// Whether a device can be brought up to date now.
+fn macro_ready(d: Device, demo: bool) -> bool { macro_room(d) > 0 && !d.rows.is_empty() && !flag(d, "unread") && (d.online || demo) }
+
+/// Devices with this macro that cannot be reached now, by id and name.
+fn macro_away(lib: MacroLibrary, devices: Vec<Device>, id: u64, demo: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in lib.links {
+        if l.id != id || l.device.starts_with("demo-") != demo { continue }
+        let known = false
+        for d in devices { if d.id == l.device && macro_ready(d, demo) { known = true } }
+        for (device, _) in out { if device == l.device { known = true } }
+        if !known { out.push((l.device.clone(), l.name.clone())) }
+    }
+    move out
+}
+
 fn macro_write(d: Device, slot: u64, m: Macro, now: bool) -> str {
     command(d.id, "KbWriteMacro", "{\"macro_slot\":$slot,\"macro_id\":${m.id},\"macro_data\":${macro_data(m)}${if now { ",\"now\":true" } else { "" }}}")
 }
@@ -362,16 +410,20 @@ fn note_macro(mut lib: MacroLibrary, request: Request) {
     if request.op == "KbFactoryReset" { lib.links.retain { l => l.device != request.id } }
     if request.op != "KbWriteMacro" { return }
     let a = std.json.Value.parse(request.args) ?? return
-    let slot = arg(a, "macro_slot")
+    let (slot, id) = (arg(a, "macro_slot"), arg(a, "macro_id"))
+    let before = false
+    for l in lib.links { if l.device == request.id && l.slot == slot && l.id == id { before = true } }
     lib.links.retain { l => l.device != request.id || l.slot != slot }
-    lib.links.push(MacroLink { device: request.id.clone(), slot, id: arg(a, "macro_id"), data: arg_json(a, "macro_data") })
+    lib.links.push(MacroLink { device: request.id.clone(), slot, id, data: arg_json(a, "macro_data"), before })
 }
 
 /// The device refused a macro: what is in its place now, nobody knows.
 fn forget_macro(mut lib: MacroLibrary, device: str) {
     let last = lib.links.len()
     for i in 0..lib.links.len() { if lib.links[i].device == device { last = i } }
-    if last < lib.links.len() { let _gone = lib.links.remove(last) ?? return }
+    if last >= lib.links.len() { return }
+    if lib.links[last].before { lib.links[last].data = "?"; return }
+    let _gone = lib.links.remove(last) ?? return
 }
 
 /// Drops macros on their way to a device that no key plays any more.

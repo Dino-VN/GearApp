@@ -1,0 +1,58 @@
+// What a button without words does, shown beside it once the pointer rests there. `describe` gives the
+// text to screen readers as well; the main loop finds it back below the pointer, see `tip_turn`.
+namespace gearapp
+
+/// The pointer rests this long first.
+const TIP_DELAY: u64 = 450
+
+@derive(Eq)
+struct Tip { text: str = "", at: Mark = Mark {}, since: u64 = 0, shown: bool = false }
+
+/// Gives the control just closed its tip.
+fn tip<Msg>(mut v: ui.View<Msg>, text: str) { v.describe(0u8, text) }
+
+/// The tip of the control below the pointer and where it is.
+fn tip_under(scene: ui.Scene<Msg>) -> Option<(str, Mark)> {
+    let id = scene.hovered()
+    let r = scene.rect_of(id)?
+    let node = scene.slab.v.decl.find(id)?
+    for m in scene.slab.v.decl.marks {
+        if m.node != node || m.value_len == 0 { continue }
+        let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])
+        return .Some((move text, Mark { x: r.x, y: r.y, w: r.w, h: r.h }))
+    }
+    .None
+}
+
+/// True when the tip came or went.
+fn tip_turn(mut t: Tip, move under: Option<(str, Mark)>, now: u64) -> bool {
+    let .Some((text, at)) = move under else {
+        let was = t.shown
+        t = Tip {}
+        return was
+    }
+    // The same control may move, as when a list scrolls below the pointer.
+    if text != t.text || at != t.at {
+        let was = t.shown
+        t = Tip { text, at, since: now }
+        return was
+    }
+    if t.shown || now < t.since + TIP_DELAY { return false }
+    t.shown = true
+    true
+}
+
+fn tip_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if !s.tip.shown { return }
+    let h: f32 = 28.0
+    let w = std.f32.ceil(v.measure_text(s.tip.text, font(12.0, F_MED))) + 22.0
+    let at = s.tip.at
+    let x = std.f32.clamp(at.x + (at.w - w) / 2.0, 6.0, std.f32.max(v.width() - w - 6.0, 6.0))
+    let below = at.y + at.h + 6.0
+    let y = if below + h > v.height() - 4.0 { at.y - h - 6.0 } else { below }
+    let come = v.style(arrive(3.0, ui.Style { overlay: true, blocks_input: false }))
+    v.col("tip", ui.Box { style: come, ..pos(x, y) }) { mut v =>
+        let st = v.style(card_shadow(p, ui.Style { radius: 7.0, bg: .Some(p.toast), overlay: true, blocks_input: false }))
+        v.row("b", ui.Box { style: st, w: px(w), h: px(h), align: .Center, justify: .Center }) { mut v => say(mut v, "t", s.tip.text, 12.0, F_MED, p.toast_ink) }
+    }
+}

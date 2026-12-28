@@ -117,7 +117,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         rest_turn(mut rest, s.hidden, changed)
         r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
     }
-    if s.desk.save_at > 0 && !o.setup.force_demo { let _ = save_macros(s.macros) }
+    if s.effects.contains(.SaveMacros) && !o.setup.force_demo { let _ = save_macros(s.macros) }
     stop_live(mut s)
     for raw in s.queue { let _ = requests.send(parse_request(raw)) }
     for request in core.writes.flush_all() { let _ = requests.send(request.clone()) }

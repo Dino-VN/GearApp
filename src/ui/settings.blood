@@ -212,7 +212,7 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
                     icon_rot(mut v, "i", .Refresh, 15.0, p.sub, turn_of(s, s.reload_at))
                 }
                 v.on_click(.Run { effect: .ReloadLocales })
-                v.describe(0u8, tr(s, "Tải lại ngôn ngữ", "Reload languages"))
+                tip(mut v, tr(s, "Tải lại ngôn ngữ", "Reload languages"))
             }
         }
         pref_row(mut v, "3d", PrefRow { label: tr(s, "Hiển thị mô hình chuột 3D", "Show 3D mouse model"), hint: tr(s, "Tắt để dùng hình ảnh 2D tiết kiệm tài nguyên hơn.", "Turn off to use the lightweight 2D image.") }, p) { mut v =>

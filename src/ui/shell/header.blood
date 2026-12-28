@@ -20,7 +20,7 @@ fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
             } else {
                 if s.demo { demo_badge(p, mut v) }
                 drag_area(mut v)
-                if s.news_due { header_pill(mut v, "news", .Gift, tr(s, "Có gì mới", "What’s new"), .News { open: true }, .News { open: false }, p) }
+                if s.news_due { header_pill(mut v, "news", .Gift, tr(s, "Có gì mới", "What’s new"), tr(s, "Ẩn", "Hide"), .News { open: true }, .News { open: false }, p) }
                 btn_ghost(mut v, "macros", .Some(Icon.Macro), "Macro", p.sub, p.paper, p, macro_send(.Open { on: true }))
                 guide_entry(s, p, mut v)
                 if s.demo { btn_ghost(mut v, "exit-demo", .Some(Icon.Exit), tr(s, "Thoát Demo", "Exit Demo"), p.ink, p.paper, p, .Demo) }
@@ -58,11 +58,11 @@ fn guide_entry(s: State, p: Palette, mut v: ui.View<Msg>) {
         btn_ghost(mut v, "guide", .Some(Icon.Help), tr(s, "Hướng dẫn", "Guide"), p.sub, p.paper, p, open_dialog(DIALOG_HELP))
         return
     }
-    header_pill(mut v, "tour", .Help, tr(s, "Bắt đầu hướng dẫn", "Start tour"), .Tour { step: 1 }, .Tour { step: 0 }, p)
+    header_pill(mut v, "tour", .Help, tr(s, "Bắt đầu hướng dẫn", "Start tour"), tr(s, "Ẩn", "Hide"), .Tour { step: 1 }, .Tour { step: 0 }, p)
 }
 
 // A button that can also be sent away.
-fn header_pill(mut v: ui.View<Msg>, key: str, i: Icon, text: str, open: Msg, close: Msg, p: Palette) {
+fn header_pill(mut v: ui.View<Msg>, key: str, i: Icon, text: str, hide: str, open: Msg, close: Msg, p: Palette) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.soft) })
     v.row(key, ui.Box { style: st, w: .Hug, h: px(30.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         let part = v.style(ui.Style { radius: 6.0, hover_bg: .Some(blend(p.soft, p.hover, p.hover_a)), transition: .Snap })
@@ -73,6 +73,7 @@ fn header_pill(mut v: ui.View<Msg>, key: str, i: Icon, text: str, open: Msg, clo
         v.on_click(open.clone())
         v.row("dismiss", ui.Box { style: part, w: px(24.0), h: px(24.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "x", .Close, 13.0, p.mut_text) }
         v.on_click(close.clone())
+        tip(mut v, hide)
     }
 }
 
@@ -95,6 +96,7 @@ fn window_buttons(s: State, p: Palette, mut v: ui.View<Msg>) {
             let st = v.style(ui.Style { hover_bg: .Some(hover), transition: .Snap })
             v.row_ix(op, ui.Box { style: st, w: px(44.0), h: .Fill, align: .Center, justify: .Center }) { mut v => window_glyph(op, p.sub, mut v) }
             v.on_click(if op == WIN_CLOSE { .Hide } else { .Window { op } })
+            tip(mut v, if op == WIN_CLOSE { tr(s, "Đóng", "Close") } else if op == WIN_MIN { tr(s, "Thu nhỏ", "Minimize") } else if s.maximized { tr(s, "Thu về cỡ cũ", "Restore") } else { tr(s, "Phóng to", "Maximize") })
         }
     }
 }

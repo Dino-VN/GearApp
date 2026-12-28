@@ -67,6 +67,7 @@ struct State {
     /// Where the last frame put the main scroll area and the control the guide points at, see `probe`.
     scroller: Scroller = Scroller {}
     mark: Option<Mark> = .None
+    tip: Tip = Tip {}
     /// When the translations were last reloaded, in `now_ms`.
     reload_at: u64 = 0
     /// Likewise for the last search for devices, reading of a device and change of the theme,

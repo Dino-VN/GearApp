@@ -109,5 +109,6 @@ fn draw(win: u8, s: State, mut v: ui.View<Msg>) {
         tour_layer(s, p, mut v)
         welcome_layer(s, p, mut v)
         toast_layer(s, p, mut v)
+        tip_layer(s, p, mut v)
     }
 }
