@@ -231,6 +231,7 @@ fn ry_load(h: u64, mut d: Device) -> bool needs { KbPort } {
     }
     ry_read_options(mut l, mut d)
     ry_read_profile(mut l, mut d)
+    ry_read_macros(mut l, mut d)
     if !ry_presence(mut l, mut d) || !d.online { return false }
     d.n.insert("unread", 0)
     d.status = "Connected"
@@ -427,6 +428,72 @@ fn ry_read_travel(mut l: RyLink, mut d: Device) needs { KbPort } {
     }
 }
 
+// ---- macros
+
+/// One of the four pages of a macro. Data may begin like the request does, with 0x8b for "139 times";
+/// firmware without macros repeats the whole request.
+fn ry_macro_page(mut l: RyLink, request: [u8]) -> Vec<u8> needs { KbPort } {
+    for _ in 0..2u64 {
+        let r = ry_ask(mut l, request)
+        if r.len() == 64 && !ry_echo(request, r) { return move r }
+        KbPort.wait(25)
+    }
+    []
+}
+
+/// The bytes of a macro up to its end. `way`: how the firmware counts its places when reading, see `ry_macro_request`.
+fn ry_macro_bytes(mut l: RyLink, slot: u64, way: u64) -> Vec<u8> needs { KbPort } {
+    let out: Vec<u8> = []
+    for page in 0..4u64 {
+        let r = ry_macro_page(mut l, ry_macro_request(slot, page, way))
+        if r.is_empty() { return [] }
+        for b in r { out.push(b) }
+        if ry_macro_ends(out) { break }
+    }
+    move out
+}
+
+fn ry_read_macros(mut l: RyLink, mut d: Device) needs { KbPort } {
+    for slot in 0..macro_room(d) {
+        // The app wrote this one itself.
+        if d.n.contains("macro_ids.$slot") { continue }
+        let raw = ry_macro_bytes(mut l, slot, 0)
+        if raw.is_empty() { return }
+        d.t.insert("macros.$slot", ry_macro_text(raw))
+    }
+}
+
+/// Writes a macro and reads it again. What did not arrive whole is wiped, so that no key is left pressed.
+fn ry_write_macro(mut l: RyLink, yc: bool, args: str) -> bool needs { KbPort } {
+    let a = std.json.Value.parse(args) ?? return false
+    let slot = arg(a, "macro_slot", 255)
+    // The firmware does not check the number.
+    if slot > 15 { return false }
+    let body = ry_macro_encode(arg_json(a, "macro_data"))
+    if body.is_empty() { return false }
+    if !ry_put_macro(mut l, yc, slot, body) { return false }
+    for way in 0..3u64 {
+        let raw = ry_macro_bytes(mut l, slot, way)
+        let same = raw.len() >= body.len()
+        for i in 0..std.num.min(body.len(), raw.len()) { if raw[i] != body[i] { same = false } }
+        if same { return true }
+    }
+    let _wiped = ry_put_macro(mut l, yc, slot, [0u8, 0, 0, 0, 0, 0])
+    false
+}
+
+fn ry_put_macro(mut l: RyLink, yc: bool, slot: u64, body: [u8]) -> bool needs { KbPort } {
+    let count = (body.len() + 55) / 56
+    for i in 0..count {
+        let b: Vec<u8> = [if yc { 0x16 } else { 0x0b }, slot.to_u8(), i.to_u8(), 56, if i + 1 == count { 1 } else { 0 }, 0, 0, 0]
+        for j in (i * 56)..std.num.min(i * 56 + 56, body.len()) { b.push(body[j]) }
+        if !ry_put(mut l, b) { return false }
+    }
+    // It goes to flash now; the next command is lost when it comes too early.
+    KbPort.wait(350)
+    true
+}
+
 // ---- writing
 
 fn ry_one(mut l: RyLink, sub: u8, slot: u64, value: [u8], commit: bool) -> bool needs { KbPort } {
@@ -539,8 +606,10 @@ fn ry_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64, args: st
             KbPort.wait(2000)
             return ry_put(mut l, [28, 0])
         }
+        "KbWriteMacro" => return ry_write_macro(mut l, yc, args)
         "KbFactoryReset" => {
             if !ry_put(mut l, [if yc { 2 } else { 1 }]) { return false }
+            for i in 0..macro_room(d) { let _old = d.n.remove("macro_ids.$i") }
             KbPort.wait(if yc { 3000 } else { 2000 })
             return ry_load(h, mut d)
         }

@@ -48,7 +48,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     defer close_tray()
     load_fonts(mut r)
     let core = Core { setup: o.setup.clone(), temp_dir: std.sys.temp_dir() }
-    let s = State { demo: o.demo, hidden: true, prefs: gearapp.settings.AppSettings.load(), i18n: gearapp.i18n.I18n.load() }
+    let s = State { demo: o.demo, hidden: true, prefs: gearapp.settings.AppSettings.load(), i18n: gearapp.i18n.I18n.load(), macros: load_macros() }
     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
     if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
     // Set by a version that only kept it in the settings.
@@ -92,6 +92,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         s.now_ms = (now - started) / MS
         if lab_turn(mut s) { changed = true }
         if side_turn(mut s) { changed = true }
+        if desk_turn(mut s) { changed = true }
         // Asked here and not inside, so that the Linux build leaves out what only the other two have.
         if (std.os.target() is .Windows || std.os.target() is .MacOs) && run_intro(mut s, mut r) { changed = true }
         let moving = s.lab.sim_at > 0 || board_moves(s)
@@ -116,6 +117,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         rest_turn(mut rest, s.hidden, changed)
         r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
     }
+    if s.desk.save_at > 0 && !o.setup.force_demo { let _ = save_macros(s.macros) }
     stop_live(mut s)
     for raw in s.queue { let _ = requests.send(parse_request(raw)) }
     for request in core.writes.flush_all() { let _ = requests.send(request.clone()) }

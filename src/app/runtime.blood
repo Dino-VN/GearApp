@@ -80,11 +80,18 @@ fn open_view(mut s: State, name: str) {
         s.settings = true
         s.picks.insert("settings", if name.ends_with("notifications") { 1 } else if name.ends_with("updates") { 2 } else { 0 })
     }
+    if name.starts_with("macros") {
+        s.macros = sample_macros(is_english(s))
+        s.desk.open = true
+        s.desk.sel = if name.ends_with("none") { 0 } else { 1 }
+        if name.ends_with("none") { s.macros = MacroLibrary {} }
+    }
     if name.starts_with("welcome") { s.welcome = 1; s.intro.tried = name == "welcome-app" }
     if name.starts_with("tour") { s.tour = if name.len() > 5 { std.num.parse_u64(name[5..6]) ?? 1 } else { 1 } }
 }
 
 fn enter_demo(mut core: Core, mut s: State) {
+    s.macros.links.retain { l => !l.device.starts_with("demo-") }
     core.demo = demo_devices()
     s.snapshot = core.demo.clone()
     select_first(core, mut s)
@@ -133,7 +140,7 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
     }
     if core.edited {
         core.edited = false
-        core.sweep(mut s)
+        core.sweep(mut s, now)
     }
     for request in core.writes.flush_due(now) {
         if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
@@ -169,11 +176,16 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
         return
     }
     if request.op == APPLY_EDITS { core.apply_edits(mut s, request.id, now); return }
+    if request.op == DROP_MACRO {
+        delete_macro(mut s, arg(std.json.Value.parse(request.args) ?? return, "macro_id"))
+        return
+    }
     if request.op == DROP_EDITS { core.drop_edits(mut s, request.id, now); return }
-    if waits_for_apply(request.op) { core.add_edit(mut s, move request); return }
+    if waits_for_apply(request.op) && !is_urgent(request.args) { core.add_edit(mut s, move request); return }
     // The edits belong to the old profile, and could not be sent.
     if request.op == "SetProfile" && draft_count(s.drafts, request.id) > 0 { return }
     if request.op == "KbFactoryReset" { core.drop_edits(mut s, request.id, now) }
+    core.sent_macro(mut s, request)
     // What was asked of a real device just before the demo still goes to it.
     if s.demo && !has_device(core.real.devices, request.id) {
         if request.op == "KbFactoryReset" {
@@ -239,6 +251,7 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         .Rejected { id, op } => {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
+            if op == "KbWriteMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
@@ -284,7 +297,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     s.snapshot = move snapshot
     s.drafts.retain { d => has_device(s.snapshot.devices, d.request.id) }
     for d in s.drafts { let _ = apply_to(mut s.snapshot.devices, d.request) }
-    core.sweep(mut s)
+    core.sweep(mut s, now)
     if !has_device(s.snapshot.devices, s.selected) { select_first(core, mut s) }
     for notice in core.alerts.check(s) { core.notices.push(Notice { tag: notice.tag.clone(), title: notice.title.clone(), body: notice.body.clone() }) }
 }
@@ -371,6 +384,7 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { std.sys.Env,
     for effect in std.mem.take(mut s.effects) {
         match effect {
             .SavePrefs => save_prefs(mut s)
+            .SaveMacros => if !core.setup.force_demo && !save_macros(s.macros) { announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true) }
             .Autostart => {
                 if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(_) {
                     s.prefs.launch_at_login = gearapp.autostart.is_enabled()

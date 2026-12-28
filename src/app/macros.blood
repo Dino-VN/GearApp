@@ -1,0 +1,419 @@
+/// Macros belong to the app: one library for every device. Giving one to a key copies it into the
+/// memory of that device, in the format its driver writes; which place there it takes is no concern
+/// of the user. Nothing in this file touches a device or draws.
+namespace gearapp
+
+/// HID usages 4 to 231 are keys, `MACRO_MOUSE` and the four after it the mouse buttons left, right,
+/// middle, back and forward. `ms`: the wait after this step.
+@derive(std.Json, Eq)
+struct MacroStep { key: u64, down: bool, ms: u64 = 0 }
+
+const MACRO_MOUSE: u64 = 240
+const MACRO_WAIT_MAX: u64 = 60000
+const MACRO_TIMES_MAX: u64 = 9999
+
+/// The numbers are those of the key entries: play `times` times, start and stop with a press, repeat while held.
+const PLAY_TIMES: u64 = 0
+const PLAY_TOGGLE: u64 = 1
+const PLAY_HOLD: u64 = 2
+
+@derive(std.Json, Eq)
+struct Macro {
+    id: u64 = 0
+    name: str = ""
+    mode: u64 = 0
+    times: u64 = 1
+    /// One wait for every step in ms; 0 keeps the recorded ones.
+    fixed: u64 = 0
+    steps: Vec<MacroStep> = []
+}
+
+/// What the app put into the memory of a device: `data` as in `macro_data`.
+@derive(std.Json, Eq)
+struct MacroLink { device: str, slot: u64, id: u64, data: str }
+
+@derive(std.Json, Eq)
+struct MacroLibrary {
+    macros: Vec<Macro> = []
+    links: Vec<MacroLink> = []
+    /// The last id given away; ids are never used again.
+    last: u64 = 0
+}
+
+fn read_macros(raw: str) -> MacroLibrary {
+    let lib = std.json.decode<MacroLibrary>(raw) ?? MacroLibrary {}
+    for m in lib.macros { lib.last = std.num.max(lib.last, m.id) }
+    move lib
+}
+
+fn MacroLibrary.find(lib: MacroLibrary, id: u64) -> Option<Macro> {
+    for m in lib.macros { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+fn MacroLibrary.add(mut lib: MacroLibrary, move m: Macro) -> u64 {
+    lib.last += 1
+    let id = lib.last
+    m.id = id
+    lib.macros.push(move m)
+    id
+}
+
+/// "Macro 3", with the first number no other macro has.
+fn MacroLibrary.free_name(lib: MacroLibrary) -> str {
+    let n: u64 = 1
+    loop {
+        let name = "Macro $n"
+        let taken = false
+        for m in lib.macros { if m.name == name { taken = true } }
+        if !taken { return move name }
+        n += 1
+    }
+}
+
+// ---- steps
+
+/// The wait after step `i` as it is played.
+fn Macro.wait(m: Macro, i: u64) -> u64 { if m.fixed > 0 { m.fixed } else { m.steps[i].ms } }
+
+fn Macro.length_ms(m: Macro) -> u64 {
+    let sum: u64 = 0
+    for i in 0..m.steps.len() { sum += m.wait(i) }
+    sum
+}
+
+/// What a device plays, as the argument of `KbWriteMacro`. `times` only counts in the mode that has it.
+fn macro_data(m: Macro) -> str {
+    let parts: Vec<str> = []
+    for i in 0..m.steps.len() { parts.push("[${m.steps[i].key},${if m.steps[i].down { "1" } else { "0" }},${m.wait(i)}]") }
+    "{\"times\":${if m.mode == PLAY_TIMES { std.num.max(m.times, 1) } else { 1u64 }},\"steps\":[${std.text.join(parts, ",")}]}"
+}
+
+/// The other way round. `.None` for anything a device holds that is not a macro the app can show.
+fn macro_of(data: str) -> Option<Macro> {
+    let a = std.json.Value.parse(data) ?? return .None
+    let out = Macro { times: std.num.max(arg(a, "times"), 1) }
+    let .Some(steps) = a.get_view("steps") else { return .None }
+    for i in 0..steps.len() {
+        let step = steps.at_view(i) ?? continue
+        let n = [0u64, 0, 0]
+        for k in 0..3u64 { if step.at_view(k) is .Some(v) { n[k] = v.as_u64() ?? 0 } }
+        out.steps.push(MacroStep { key: n[0], down: n[1] == 1, ms: n[2] })
+    }
+    if out.steps.is_empty() { .None } else { .Some(move out) }
+}
+
+/// Every release needs its press before it, and nothing stays pressed at the end.
+fn steps_ok(steps: Vec<MacroStep>) -> bool {
+    let held: Vec<u64> = []
+    for one in steps {
+        if one.down == held.contains(one.key) { return false }
+        if one.down { held.push(one.key) } else { held.retain { k => k != one.key } }
+    }
+    held.is_empty()
+}
+
+@derive(Copy, Eq)
+enum RowKind { Tap, Press, Release }
+
+/// A line of the step list. A key let go right after its press is one line, "tap".
+/// `hold`: how long a tap lasts; `wait`: the pause after the line; `depth`: keys held around it.
+@derive(Copy, Eq)
+struct MacroRow { at: u64, count: u64, kind: RowKind, key: u64, hold: u64, wait: u64, depth: u64 }
+
+fn macro_rows(m: Macro) -> Vec<MacroRow> {
+    let out: Vec<MacroRow> = []
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < m.steps.len() {
+        let (key, down) = (m.steps[i].key, m.steps[i].down)
+        if down && i + 1 < m.steps.len() && m.steps[i + 1].key == key && !m.steps[i + 1].down {
+            out.push(MacroRow { at: i, count: 2, kind: .Tap, key, hold: m.wait(i), wait: m.wait(i + 1), depth })
+            i += 2
+            continue
+        }
+        if !down { depth = minus(depth, 1) }
+        out.push(MacroRow { at: i, count: 1, kind: if down { .Press } else { .Release }, key, hold: 0, wait: m.wait(i), depth })
+        if down { depth += 1 }
+        i += 1
+    }
+    move out
+}
+
+/// Moves a line one place up or down. `false`, and nothing changes, where a release would come before its press.
+fn move_row(mut m: Macro, index: u64, up: bool) -> bool {
+    let rows = macro_rows(m)
+    if index >= rows.len() || (up && index == 0) || (!up && index + 1 >= rows.len()) { return false }
+    let first = if up { rows[index - 1] } else { rows[index] }
+    let second = if up { rows[index] } else { rows[index + 1] }
+    let steps: Vec<MacroStep> = []
+    for i in 0..first.at { steps.push(m.steps[i].clone()) }
+    for i in second.at..(second.at + second.count) { steps.push(m.steps[i].clone()) }
+    for i in first.at..(first.at + first.count) { steps.push(m.steps[i].clone()) }
+    for i in (second.at + second.count)..m.steps.len() { steps.push(m.steps[i].clone()) }
+    if !steps_ok(steps) { return false }
+    m.steps = move steps
+    true
+}
+
+/// Takes a line out; a press goes together with its release.
+fn drop_row(mut m: Macro, index: u64) {
+    let rows = macro_rows(m)
+    if index >= rows.len() { return }
+    let row = rows[index]
+    let other = m.steps.len()
+    match row.kind {
+        .Tap => {}
+        .Press => for i in (row.at + 1)..m.steps.len() { if other == m.steps.len() && m.steps[i].key == row.key && !m.steps[i].down { other = i } }
+        .Release => for i in 0..row.at { if m.steps[i].key == row.key && m.steps[i].down { other = i } }
+    }
+    let steps: Vec<MacroStep> = []
+    for i in 0..m.steps.len() { if (i < row.at || i >= row.at + row.count) && i != other { steps.push(m.steps[i].clone()) } }
+    m.steps = move steps
+}
+
+/// Where new steps go: after a line, inside the time it holds its key, or at the end without a line.
+fn insert_steps(mut m: Macro, row: Option<u64>, inside: bool, extra: Vec<MacroStep>) -> bool {
+    let rows = macro_rows(m)
+    let at = m.steps.len()
+    if row is .Some(index) && index < rows.len() { at = rows[index].at + if inside && rows[index].kind == .Tap { 1 } else { rows[index].count } }
+    let steps: Vec<MacroStep> = []
+    for i in 0..at { steps.push(m.steps[i].clone()) }
+    for one in extra { steps.push(one.clone()) }
+    for i in at..m.steps.len() { steps.push(m.steps[i].clone()) }
+    if !steps_ok(steps) { return false }
+    m.steps = move steps
+    true
+}
+
+const TAP_HOLD: u64 = 40
+const TAP_WAIT: u64 = 60
+
+/// A key with the modifiers `mods` held around it, as in shortcuts.
+fn tap_steps(mods: u64, key: u64) -> Vec<MacroStep> {
+    let out: Vec<MacroStep> = []
+    let held: Vec<u64> = []
+    for (bit, code) in [(1u64, 224u64), (2, 225), (4, 226), (8, 227)] { if mods & bit != 0 && code != key { held.push(code) } }
+    for code in held { out.push(MacroStep { key: code, down: true, ms: 20 }) }
+    out.push(MacroStep { key, down: true, ms: TAP_HOLD })
+    out.push(MacroStep { key, down: false, ms: if held.is_empty() { TAP_WAIT } else { 20 } })
+    for i in 0..held.len() { out.push(MacroStep { key: held[held.len() - 1 - i], down: false, ms: if i + 1 == held.len() { TAP_WAIT } else { 10 } }) }
+    move out
+}
+
+/// The taps that write `text` on a US layout, and the characters no key writes.
+fn text_steps(text: str) -> (Vec<MacroStep>, str) {
+    let out: Vec<MacroStep> = []
+    let left = ""
+    let shift = false
+    for c in text.chars() {
+        let key = if c == 10 { 40u64 } else if c == 9 { 43 } else { hid_of_char(c) }
+        if key == 0 {
+            let one = std.text.from_utf8(char_bytes(c)) ?? ""
+            if !left.contains(one) { left.push(one) }
+            continue
+        }
+        let upper = needs_shift(c)
+        if upper != shift { out.push(MacroStep { key: 225, down: upper, ms: 10 }) }
+        shift = upper
+        out.push(MacroStep { key, down: true, ms: 15 })
+        out.push(MacroStep { key, down: false, ms: 15 })
+    }
+    if shift { out.push(MacroStep { key: 225, down: false, ms: 10 }) }
+    (move out, move left)
+}
+
+fn needs_shift(ch: u32) -> bool {
+    let c = ch.to_u64()
+    (c >= 65 && c <= 90) || (c >= 33 && c <= 43 && c != 39) || (c is 58 | 60 | 62 | 63 | 64 | 94 | 95 | 123 | 124 | 125 | 126)
+}
+
+fn char_bytes(ch: u32) -> Vec<u8> {
+    let c = ch.to_u64()
+    if c < 0x80 { return [c.to_u8()] }
+    if c < 0x800 { return [(0xc0 + c / 64).to_u8(), (0x80 + c % 64).to_u8()] }
+    if c < 0x10000 { return [(0xe0 + c / 4096).to_u8(), (0x80 + c / 64 % 64).to_u8(), (0x80 + c % 64).to_u8()] }
+    [(0xf0 + c / 262144).to_u8(), (0x80 + c / 4096 % 64).to_u8(), (0x80 + c / 64 % 64).to_u8(), (0x80 + c % 64).to_u8()]
+}
+
+// ---- recording
+
+/// Turns presses and releases with their times into steps.
+struct Recorder { steps: Vec<MacroStep> = [], held: Vec<u64> = [], last: u64 = 0 }
+
+/// `false` for what repeats while a key is held, and for keys held since before the recording.
+fn Recorder.hear(mut r: Recorder, key: u64, down: bool, ms: u64) -> bool {
+    if key == 0 || down == r.held.contains(key) { return false }
+    r.pause(ms)
+    if down { r.held.push(key) } else { r.held.retain { k => k != key } }
+    r.steps.push(MacroStep { key, down })
+    true
+}
+
+fn Recorder.pause(mut r: Recorder, ms: u64) {
+    if !r.steps.is_empty() { r.steps[r.steps.len() - 1].ms = std.num.min(minus(ms, r.last), MACRO_WAIT_MAX) }
+    r.last = std.num.max(ms, r.last)
+}
+
+/// Lets go of what is still held. The last step gets a short pause, for macros that start over.
+fn Recorder.finish(mut r: Recorder, ms: u64) -> Vec<MacroStep> {
+    if !r.held.is_empty() { r.pause(ms) }
+    let n = r.held.len()
+    for i in 0..n { r.steps.push(MacroStep { key: r.held[n - 1 - i], down: false, ms: 10 }) }
+    if !r.steps.is_empty() { r.steps[r.steps.len() - 1].ms = TAP_WAIT }
+    r.held = []
+    std.mem.take(mut r.steps)
+}
+
+// ---- places in a device
+
+/// How many macros the memory of a device takes, 0 when the app cannot write any there.
+fn macro_room(d: Device) -> u64 { if flag(d, "supports_macros") { 16 } else { 0 } }
+
+/// The macro of the library in a place of a device, 0 for none or one the app does not know.
+fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
+    if d.n.lookup("macro_ids.$slot") is .Some(id) { return id }
+    for l in lib.links { if l.device == d.id && l.slot == slot { return l.id } }
+    0
+}
+
+/// What is there: `""` for nothing, `.None` when nobody knows. What the app wrote itself counts more
+/// than what the device answers, as some firmware mixes the places up when they are read.
+fn macro_held(lib: MacroLibrary, d: Device, slot: u64) -> Option<str> {
+    if d.n.contains("macro_ids.$slot") { return d.t.lookup("macros.$slot") }
+    for l in lib.links { if l.device == d.id && l.slot == slot { return .Some(l.data.clone()) } }
+    d.t.lookup("macros.$slot")
+}
+
+/// The place and the mode of a key that plays a macro.
+fn macro_entry(entry: str) -> Option<(u64, u64)> {
+    let e = entry_bytes(entry)
+    if e[0] == 9 { .Some((e[2], e[1])) } else { .None }
+}
+
+fn macro_bind_entry(mode: u64, slot: u64) -> str { "[9,$mode,$slot,0]" }
+
+struct MacroKey { key: u64, layer: bool, slot: u64, mode: u64 }
+
+/// The keys of the present profile that play macros.
+fn macro_keys(d: Device) -> Vec<MacroKey> {
+    let out: Vec<MacroKey> = []
+    if macro_room(d) == 0 { return move out }
+    for key in kb_slots(d) {
+        for layer in [false, true] {
+            if macro_entry(txt(d, if layer { "fn_keymap.$key" } else { "keymap.$key" })) is .Some((slot, mode)) { out.push(MacroKey { key, layer, slot, mode }) }
+        }
+        // The extra actions of a double action or hold/tap key.
+        for son in 1..4u64 { if macro_entry(txt(d, "sub_keymaps.$son.$key")) is .Some((slot, mode)) { out.push(MacroKey { key, layer: false, slot, mode }) } }
+    }
+    move out
+}
+
+fn macro_used(keys: Vec<MacroKey>, slot: u64) -> bool {
+    for k in keys { if k.slot == slot { return true } }
+    false
+}
+
+@derive(Eq)
+enum MacroPlace {
+    At { slot: u64 }
+    /// Something is there that another profile may use, or nobody knows what is.
+    Over { slot: u64, id: u64 }
+    Full
+}
+
+/// Where a macro goes on a device: where it already is, then an equal one, then an empty place.
+fn macro_place(lib: MacroLibrary, d: Device, m: Macro) -> MacroPlace {
+    let room = macro_room(d)
+    let same: Option<str> = .Some(macro_data(m))
+    for slot in 0..room { if macro_owner(lib, d, slot) == m.id { return .At { slot } } }
+    for slot in 0..room { if macro_owner(lib, d, slot) == 0 && macro_held(lib, d, slot) == same { return .At { slot } } }
+    let keys = macro_keys(d)
+    let over = room
+    for slot in 0..room {
+        if macro_used(keys, slot) { continue }
+        if macro_held(lib, d, slot) == .Some("") { return .At { slot } }
+        // Rather one the app does not know than one of the library, rather a later place than an earlier one.
+        if over == room || macro_owner(lib, d, slot) == 0 || macro_owner(lib, d, over) != 0 { over = slot }
+    }
+    if over == room { .Full } else { .Over { slot: over, id: macro_owner(lib, d, over) } }
+}
+
+fn macro_write(d: Device, slot: u64, m: Macro, now: bool) -> str {
+    command(d.id, "KbWriteMacro", "{\"macro_slot\":$slot,\"macro_id\":${m.id},\"macro_data\":${macro_data(m)}${if now { ",\"now\":true" } else { "" }}}")
+}
+
+/// The commands that bring a device up to the present macro: its steps and the way its keys start it. `[]` when nothing changed.
+fn macro_updates(lib: MacroLibrary, d: Device, m: Macro) -> Vec<str> {
+    let out: Vec<str> = []
+    for slot in 0..macro_room(d) {
+        if macro_owner(lib, d, slot) != m.id { continue }
+        if macro_held(lib, d, slot) != .Some(macro_data(m)) { out.push(macro_write(d, slot, m, true)) }
+        for k in macro_keys(d) {
+            if k.slot != slot || k.mode == m.mode || txt(d, if k.layer { "fn_keymap.${k.key}" } else { "keymap.${k.key}" }) != macro_bind_entry(k.mode, slot) { continue }
+            out.push(command(d.id, if k.layer { "KbSetFnKeyBinding" } else { "KbSetKeyBinding" }, "{\"matrix_index\":${k.key},\"entry\":${macro_bind_entry(m.mode, slot)},\"now\":true}"))
+        }
+    }
+    move out
+}
+
+/// Remembers what was sent. The newest link of a device is the last one.
+fn note_macro(mut lib: MacroLibrary, request: Request) {
+    if request.op == "KbFactoryReset" { lib.links.retain { l => l.device != request.id } }
+    if request.op != "KbWriteMacro" { return }
+    let a = std.json.Value.parse(request.args) ?? return
+    let slot = arg(a, "macro_slot")
+    lib.links.retain { l => l.device != request.id || l.slot != slot }
+    lib.links.push(MacroLink { device: request.id.clone(), slot, id: arg(a, "macro_id"), data: arg_json(a, "macro_data") })
+}
+
+/// The device refused a macro: what is in its place now, nobody knows.
+fn forget_macro(mut lib: MacroLibrary, device: str) {
+    let last = lib.links.len()
+    for i in 0..lib.links.len() { if lib.links[i].device == device { last = i } }
+    if last < lib.links.len() { let _gone = lib.links.remove(last) ?? return }
+}
+
+/// Drops macros on their way to a device that no key plays any more.
+fn drop_idle_macros(mut drafts: Vec<Draft>, shown: Vec<Device>) -> bool {
+    let before = drafts.len()
+    drafts.retain { x =>
+        if x.request.op != "KbWriteMacro" { return true }
+        let a = std.json.Value.parse(x.request.args) ?? return false
+        for d in shown { if d.id == x.request.id { return macro_used(macro_keys(d), arg(a, "macro_slot")) } }
+        true
+    }
+    drafts.len() != before
+}
+
+// ---- the file
+
+fn macros_path() -> Option<str> needs { std.sys.Env } {
+    let dir = gearapp.settings.config_dir()?
+    .Some(std.path.join(dir, "macros.json"))
+}
+
+fn load_macros() -> MacroLibrary needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = macros_path() else { return MacroLibrary {} }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let lib = read_macros(raw)
+    // A file nobody can read is kept: the next save would replace it.
+    if lib.macros.is_empty() && raw.trim().len() > 2 && (try std.json.Value.parse(raw)) is .Err(_) { std.sys.Fs.write_atomic("$path.bak", raw) ?? () }
+    move lib
+}
+
+/// What demo devices hold is gone with the demo.
+fn macros_text(lib: MacroLibrary) -> str {
+    let kept = MacroLibrary { macros: lib.macros.clone(), last: lib.last }
+    for l in lib.links { if !l.device.starts_with("demo-") { kept.links.push(l.clone()) } }
+    std.json.encode(kept)
+}
+
+fn save_macros(lib: MacroLibrary) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = macros_path() else { return false }
+    let .Some(dir) = gearapp.settings.config_dir() else { return false }
+    (try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, macros_text(lib))?
+    }) is .Ok(_)
+}

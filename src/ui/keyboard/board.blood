@@ -152,7 +152,7 @@ fn key_plain(s: State, d: Device, tool: Tool, m: BoardSize, slot: u64, p: Palett
         let layer = kb_fn_layer(s, d)
         let entry = kb_bound(d, slot, layer)
         if entry != kb_factory(d, slot, layer) {
-            look.caption = kb_label(entry, tr(s, "Tắt", "Off"))
+            look.caption = key_does(s, d, entry, tr(s, "Tắt", "Off"))
             let tint = if layer && is_builtin_fn(entry) { p.charge } else if entry == NO_KEY_ENTRY { p.danger } else { p.accent }
             look.dot = .Some(tint)
             if layer {

@@ -15,11 +15,12 @@ const VIEW_TIME: u64 = 380
 struct Arrival { key: str = "", at: u64 = 0 }
 
 // The middle of the window, `""` while the settings cover it.
-fn stage_page(s: State) -> str { if s.settings { "" } else { s.selected.clone() } }
+fn stage_page(s: State) -> str { if s.settings || s.desk.open { "" } else { s.selected.clone() } }
 
 // The panel on the right, or the page of the settings.
 fn panel_page(s: State) -> str {
     if s.settings { return "settings${std.num.min(pick(s, "settings"), 2)}" }
+    if s.desk.open { return "macro${s.desk.sel}" }
     for d in s.snapshot.devices { if d.id == s.selected { return panel_key(s, d) } }
     ""
 }
@@ -29,7 +30,7 @@ fn page_style(s: State, a: Arrival, key: str) -> ui.Style {
     ui.Style { opacity: std.f32.min(PAGE_FROM + (1.0 - PAGE_FROM) * t * (2.0 - t), view_fade(s)), enter_dy: PAGE_RISE }
 }
 
-fn view_key(s: State) -> str { if s.settings { "settings" } else { "devices" } }
+fn view_key(s: State) -> str { if s.settings { "settings" } else if s.desk.open { "macros" } else { "devices" } }
 
 // 0 when the settings or the devices were just opened, 1 once they stand still.
 fn view_t(s: State) -> f32 {
@@ -91,6 +92,8 @@ fn draw(win: u8, s: State, mut v: ui.View<Msg>) {
             if room > 0.5 { banner(s, room, p, mut v) }
             if s.settings {
                 settings_panel(s, p, body_h, mut v)
+            } else if s.desk.open {
+                macros_panel(s, p, body_h, mut v)
             } else {
                 let found = false
                 for d in s.snapshot.devices {

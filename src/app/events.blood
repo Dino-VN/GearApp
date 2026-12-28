@@ -17,7 +17,6 @@ fn enqueue(mut s: State, id: str, op: str, args: str) {
     let warning = match op {
         "KbFactoryReset" => "Khôi phục cài đặt gốc và xóa các tùy chỉnh trên bàn phím?"
         "KbCalibrateStart" => "Bắt đầu hiệu chuẩn? Thả tất cả phím trước khi tiếp tục."
-        "KbWriteMacro" => "Ghi đè macro trong ô đã chọn?"
         _ => ""
     }
     if !warning.is_empty() {
@@ -60,6 +59,7 @@ fn close_dpi(mut s: State) {
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Kb { edit } => kb_apply(mut s, move edit)
+        .Macro { edit } => macro_edit(mut s, move edit)
         .Ask { ask } => s.ask = .Some(move ask)
         .DpiEdit { text } => s.dpi_edit = move text
         .DpiCommit { id, stage, dpi } => {
@@ -114,6 +114,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Hide => {
             stop_live(mut s)
+            stop_recording(mut s)
             if s.tray && s.prefs.run_in_background { s.hidden = true } else { cmds.quit() }
         }
         .Welcome { step, tour } => {
@@ -146,6 +147,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Settings => {
             stop_live(mut s)
+            stop_recording(mut s)
             s.settings = !s.settings
             s.picks.insert("settings", 0)
             s.tour = 0

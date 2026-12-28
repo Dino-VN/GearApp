@@ -1,0 +1,177 @@
+namespace gearapp
+
+fn step(key: u64, down: bool, ms: u64) -> MacroStep { MacroStep { key, down, ms } }
+
+fn copy_paste() -> Macro {
+    Macro { id: 1, name: "a", steps: [step(224, true, 40), step(6, true, 50), step(6, false, 60), step(25, true, 50), step(25, false, 60), step(224, false, 10)] }
+}
+
+fn macro_board() -> Device {
+    for d in demo_devices().devices {
+        if txt(d, "proto") != "Ry5088" && txt(d, "proto") != "Yc3121" { continue }
+        let out = d.clone()
+        for i in 0..16u64 { out.t.insert("macros.$i", "") }
+        return move out
+    }
+    Device {}
+}
+
+fn desk_state() -> State {
+    let d = macro_board()
+    let s = State { demo: true, selected: d.id.clone() }
+    s.snapshot.devices = [move d]
+    s.macros = sample_macros(true)
+    s.desk.open = true
+    s.desk.sel = 1
+    move s
+}
+
+test "macro steps read as taps inside held keys" {
+    let rows = macro_rows(copy_paste())
+    assert rows.len() == 4
+    assert rows[0].kind == .Press && rows[1].kind == .Tap && rows[1].depth == 1 && rows[1].hold == 50 && rows[1].wait == 60 && rows[3].kind == .Release && rows[3].depth == 0
+}
+
+test "macro lines move without tearing a key apart" {
+    let m = copy_paste()
+    assert move_row(mut m, 1, false) && m.steps[1].key == 25
+    assert move_row(mut m, 1, true) && m.steps[0].key == 25 && macro_rows(m)[0].depth == 0
+    assert !move_row(mut m, 0, true) && !move_row(mut m, 9, false)
+    let twice = Macro { steps: [step(4, true, 1), step(4, false, 1), step(4, true, 1), step(5, true, 1), step(5, false, 1), step(4, false, 1)] }
+    assert !move_row(mut twice, 1, true) && steps_ok(twice.steps)
+}
+
+test "taking out a held key takes its release too" {
+    let m = copy_paste()
+    drop_row(mut m, 0)
+    assert m.steps.len() == 4 && steps_ok(m.steps)
+    m = copy_paste()
+    drop_row(mut m, 3)
+    assert m.steps.len() == 4 && steps_ok(m.steps)
+    drop_row(mut m, 0)
+    assert m.steps.len() == 2 && m.steps[0].key == 25
+}
+
+test "steps go after a line or inside its key" {
+    let m = Macro { steps: tap_steps(0, 224) }
+    assert insert_steps(mut m, .Some(0), true, tap_steps(0, 6)) && macro_rows(m).len() == 3 && macro_rows(m)[1].depth == 1
+    assert !insert_steps(mut m, .Some(0), false, tap_steps(0, 224))
+    assert insert_steps(mut m, .None, false, tap_steps(3, 41)) && steps_ok(m.steps) && m.steps.len() == 10
+}
+
+test "text becomes keys" {
+    let (steps, left) = text_steps("Ab!ế1")
+    assert left == "ế" && steps_ok(steps)
+    let keys: Vec<u64> = []
+    for one in steps { if one.down { keys.push(one.key) } }
+    assert keys == [225u64, 4, 5, 225, 30, 30]
+}
+
+test "a recording keeps times and closes held keys" {
+    let r = Recorder {}
+    assert !r.hear(5, false, 90)
+    assert r.hear(4, true, 100) && !r.hear(4, true, 130) && r.hear(4, false, 162) && r.hear(224, true, 300)
+    let steps = r.finish(340)
+    assert steps == [step(4, true, 62), step(4, false, 138), step(224, true, 40), step(224, false, TAP_WAIT)]
+}
+
+test "the library survives the file and never gives an id twice" {
+    let lib = sample_macros(false)
+    lib.links = [MacroLink { device: "kb", slot: 2, id: 1, data: "x" }, MacroLink { device: "demo-kb", slot: 2, id: 1, data: "x" }]
+    let again = read_macros(macros_text(lib))
+    assert again.macros == lib.macros && again.links.len() == 1
+    assert again.add(Macro {}) == 4
+    assert read_macros("nonsense").macros.is_empty()
+}
+
+test "a macro finds its place in the keyboard" {
+    let d = macro_board()
+    let lib = sample_macros(true)
+    let m = lib.macros[0].clone()
+    assert macro_place(lib, d, m) == .At { slot: 0 }
+    // An equal one is used again, a foreign one is left alone.
+    d.t.insert("macros.0", "?")
+    d.t.insert("macros.2", macro_data(m))
+    assert macro_place(lib, d, m) == .At { slot: 2 }
+    lib.links.push(MacroLink { device: d.id.clone(), slot: 5, id: 1, data: "old" })
+    assert macro_place(lib, d, m) == .At { slot: 5 }
+    // Full: nothing is overwritten without a question, and never what a key of this profile plays.
+    let b = lib.macros[1].clone()
+    for i in 0..16u64 { d.t.insert("macros.$i", "?") }
+    let key = kb_slots(d)[0]
+    d.t.insert("keymap.$key", macro_bind_entry(0, 0))
+    let place = macro_place(lib, d, b)
+    assert place == .Over { slot: 15, id: 0 }
+}
+
+test "assigning a macro waits for Apply and an edit is offered as an update" {
+    let s = desk_state()
+    let core = Core { demo: s.snapshot.clone() }
+    let key = kb_slots(s.snapshot.devices[0])[3]
+    s.kb_sel = [key]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Assign { id: 1 }), mut cmds)
+    assert s.queue.len() == 2
+    let _ = core.turn(mut s, MS)
+    // One change for the user, though two things are sent.
+    assert s.drafts.len() == 2 && draft_count(s.drafts, "") == 1 && s.macros.links.is_empty()
+    assert key_does(s, s.snapshot.devices[0], txt(s.snapshot.devices[0], "keymap.$key"), "") == s.macros.macros[0].name
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 2 * MS)
+    assert s.drafts.is_empty() && s.macros.links.len() == 1 && macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).is_empty()
+    update(mut s, macro_send(.Mode { mode: PLAY_HOLD }), mut cmds)
+    update(mut s, macro_send(.Clear), mut cmds)
+    update(mut s, macro_send(.Key { code: 9 }), mut cmds)
+    assert macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).len() == 2
+    update(mut s, macro_send(.Sync { device: "" }), mut cmds)
+    let _ = core.turn(mut s, 3 * MS)
+    assert s.drafts.is_empty() && macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).is_empty()
+    assert txt(s.snapshot.devices[0], "keymap.$key") == "[9,2,0,0]"
+}
+
+test "a macro no key plays any more is not sent" {
+    let s = desk_state()
+    let core = Core { demo: s.snapshot.clone() }
+    s.kb_sel = [kb_slots(s.snapshot.devices[0])[3]]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Assign { id: 1 }), mut cmds)
+    let _ = core.turn(mut s, MS)
+    update(mut s, kb_send(.Bind { entry: "[0,0,4,0]" }), mut cmds)
+    let _ = core.turn(mut s, 2 * MS)
+    assert s.drafts.len() == 1 && txt(s.snapshot.devices[0], "macros.0").is_empty()
+}
+
+test "editing on the page can be undone and new steps follow the selected line" {
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let before = s.macros.macros[0].steps.clone()
+    update(mut s, macro_send(.Row { index: 1 }), mut cmds)
+    update(mut s, macro_send(.Type { field: .Hold, text: "75" }), mut cmds)
+    assert s.macros.macros[0].steps[1].ms == 75 && s.desk.typed == "75"
+    update(mut s, macro_send(.Type { field: .Hold, text: "" }), mut cmds)
+    assert s.macros.macros[0].steps[1].ms == 75 && s.desk.typed.is_empty()
+    update(mut s, macro_send(.Key { code: 9 }), mut cmds)
+    update(mut s, macro_send(.Key { code: 10 }), mut cmds)
+    let rows = macro_rows(s.macros.macros[0])
+    assert rows[2].key == 9 && rows[3].key == 10 && s.desk.row == 3
+    for _ in 0..3u64 { update(mut s, macro_send(.Undo), mut cmds) }
+    assert s.macros.macros[0].steps == before
+    // Inside a tap: two keys one after the other, both while the first is held.
+    update(mut s, macro_send(.Row { index: 1 }), mut cmds)
+    update(mut s, macro_send(.Inside { on: true }), mut cmds)
+    update(mut s, macro_send(.Key { code: 9 }), mut cmds)
+    update(mut s, macro_send(.Key { code: 10 }), mut cmds)
+    rows = macro_rows(s.macros.macros[0])
+    assert rows[1].kind == .Press && rows[2].key == 9 && rows[3].key == 10 && rows[3].depth == 2 && rows[4].kind == .Release
+}
+
+test "deleting a macro asks, and its keys keep working" {
+    let s = desk_state()
+    let core = Core { demo: s.snapshot.clone() }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Delete), mut cmds)
+    assert s.macros.macros.len() == 3 && s.ask is .Some(_)
+    update(mut s, .Accept, mut cmds)
+    let _ = core.turn(mut s, MS)
+    assert s.macros.macros.len() == 2 && s.desk.sel == 2
+}

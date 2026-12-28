@@ -1,0 +1,409 @@
+/// The page that makes macros: what is open there, and what its controls do to the library.
+namespace gearapp
+
+const NO_ROW: u64 = 18446744073709551615
+/// How many changes "Undo" takes back.
+const MACRO_UNDO: u64 = 40
+/// A change is saved this long after the last one.
+const MACRO_SAVE_AFTER: u64 = 600
+
+@derive(Copy, Eq)
+enum MacroAdd { None, Key, Mouse, Text }
+
+/// The number that is being typed.
+@derive(Copy, Eq)
+enum MacroField { None, Hold, Wait, Times, Fixed }
+
+struct MacroDesk {
+    open: bool = false
+    sel: u64 = 0
+    row: u64 = NO_ROW
+    add: MacroAdd = .None
+    /// Modifiers for the next key from the picture of the keyboard.
+    mods: u64 = 0
+    /// New steps go inside the selected key press instead of after it.
+    inside: bool = false
+    field: MacroField = .None
+    typed: str = ""
+    /// The text to turn into steps.
+    text: str = ""
+    recording: bool = false
+    /// Keep the steps there are and record behind them.
+    extend: bool = false
+    /// Record mouse buttons too.
+    mouse: bool = false
+    /// The window started to listen for keys.
+    hears: bool = false
+    rec: Recorder = Recorder {}
+    undo: Vec<Macro> = []
+    /// When the library has to be saved, in `now_ms`; 0 when nothing changed.
+    save_at: u64 = 0
+}
+
+enum MacroEdit {
+    Open { on: bool }
+    New
+    Select { id: u64 }
+    Copy
+    Delete
+    Rename { name: str }
+    Row { index: u64 }
+    Move { up: bool }
+    Drop
+    Clear
+    Undo
+    Add { what: MacroAdd }
+    Inside { on: bool }
+    Mods { bit: u64 }
+    Key { code: u64 }
+    Text { text: str }
+    TextDone
+    Mode { mode: u64 }
+    Fixed { on: bool }
+    /// A number being typed; the steppers send `Set` as well.
+    Type { field: MacroField, text: str }
+    Set { field: MacroField, value: u64 }
+    Record { extend: bool }
+    Mouse { on: bool }
+    Stop
+    Heard { key: u64, down: bool, ms: u64 }
+    /// Which modifiers are held now, where the system does not name the single key.
+    HeardMods { mods: u64, ms: u64 }
+    /// Gives a macro to the selected keys of the keyboard on the screen.
+    Assign { id: u64 }
+    /// Opens the keys of a keyboard to choose one.
+    ToKeys { device: str }
+    /// Brings the copies in the devices up to date.
+    Sync { device: str }
+    /// Takes a macro the app does not know into the library.
+    Adopt { slot: u64 }
+}
+
+fn macro_send(move edit: MacroEdit) -> Msg { .Macro { edit: move edit } }
+
+/// The command behind the question whether to delete a macro, for `Core.request`.
+const DROP_MACRO: str = "DropMacro"
+
+fn close_desk(mut s: State) {
+    if !s.desk.open { return }
+    stop_recording(mut s)
+    s.desk.open = false
+    s.desk.field = .None
+}
+
+fn desk_macro(s: State) -> Option<Macro> { s.macros.find(s.desk.sel) }
+
+/// Changes the open macro, with a way back.
+fn change_macro(mut s: State, edit: |mut Macro| -> ()) -> bool {
+    for i in 0..s.macros.macros.len() {
+        if s.macros.macros[i].id != s.desk.sel { continue }
+        let before = s.macros.macros[i].clone()
+        edit(mut s.macros.macros[i])
+        if s.macros.macros[i] == before { return false }
+        if s.desk.undo.len() >= MACRO_UNDO { let _old = s.desk.undo.remove(0) ?? Macro {} }
+        s.desk.undo.push(move before)
+        s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+        return true
+    }
+    false
+}
+
+fn open_macro(mut s: State, id: u64) {
+    stop_recording(mut s)
+    s.desk.sel = id
+    s.desk.row = NO_ROW
+    s.desk.undo = []
+    s.desk.field = .None
+    s.desk.add = .None
+    s.desk.inside = false
+}
+
+fn new_macro(mut s: State) {
+    let name = s.macros.free_name()
+    let id = s.macros.add(Macro { name: move name })
+    open_macro(mut s, id)
+    s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+}
+
+/// Puts steps where the page says and selects the line after them.
+fn add_steps(mut s: State, steps: Vec<MacroStep>) {
+    if steps.is_empty() { return }
+    let (row, inside) = (s.desk.row, s.desk.inside)
+    let ok = false
+    let _ = change_macro(mut s) { mut m => ok = insert_steps(mut m, if row == NO_ROW { .None } else { .Some(row) }, inside, steps) }
+    if !ok {
+        show_toast(mut s, tr(s, "Phím này đang được giữ ở đúng chỗ đó. Hãy chọn một bước khác.", "That key is already held at this place. Select another step."))
+        return
+    }
+    if row == NO_ROW { return }
+    // The next one goes behind what was just added.
+    let .Some(m) = desk_macro(s) else { return }
+    let rows = macro_rows(m)
+    let added = row
+    if inside {
+        for i in row..rows.len() { if rows[i].kind == .Release && rows[i].depth == rows[row].depth { added = std.num.max(i, 1) - 1; break } }
+        s.desk.inside = rows[added].kind == .Press
+    } else {
+        let before = m.steps.len() - steps.len()
+        let end = rows[row].at + rows[row].count + steps.len()
+        if before > 0 { for i in row..rows.len() { if rows[i].at + rows[i].count == end { added = i } } }
+    }
+    s.desk.row = added
+}
+
+fn stop_recording(mut s: State) {
+    if !s.desk.recording { return }
+    s.desk.recording = false
+    let end = s.desk.rec.last + TAP_HOLD
+    let steps = s.desk.rec.finish(end)
+    s.desk.rec = Recorder {}
+    if steps.is_empty() { return }
+    let extend = s.desk.extend
+    let _ = change_macro(mut s) { mut m =>
+        if !extend { m.steps = [] }
+        for one in steps { m.steps.push(one.clone()) }
+    }
+    s.desk.row = NO_ROW
+}
+
+/// The number in a field, or `.None` while there is none in it.
+fn set_number(mut s: State, field: MacroField, value: u64) {
+    let row = s.desk.row
+    let _ = change_macro(mut s) { mut m =>
+        match field {
+            .Times => m.times = std.num.clamp(value, 1, MACRO_TIMES_MAX)
+            .Fixed => m.fixed = std.num.clamp(value, 1, MACRO_WAIT_MAX)
+            .Hold | .Wait => {
+                let rows = macro_rows(m)
+                if row < rows.len() {
+                    let at = rows[row].at + if field == .Wait { rows[row].count - 1 } else { 0 }
+                    m.steps[at].ms = std.num.min(value, MACRO_WAIT_MAX)
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+fn macro_edit(mut s: State, move edit: MacroEdit) {
+    // Whatever else is clicked ends a recording, and a number is done.
+    if !(edit is .Heard { .. } | .HeardMods { .. } | .Stop | .Mouse { .. }) { stop_recording(mut s) }
+    if !(edit is .Type { .. } | .Set { .. }) { s.desk.field = .None }
+    match move edit {
+        .Open { on } => {
+            s.settings = false
+            s.tour = 0
+            if !on { close_desk(mut s); return }
+            stop_live(mut s)
+            s.picks.insert("record", 0)
+            s.picks.insert("dialog", DIALOG_NONE)
+            s.picker = .None
+            s.desk.open = true
+            if s.macros.find(s.desk.sel) is .None { open_macro(mut s, if s.macros.macros.is_empty() { 0 } else { s.macros.macros[0].id }) }
+        }
+        .New => { if !s.desk.open { macro_edit(mut s, .Open { on: true }) }; new_macro(mut s) }
+        .Select { id } => { if !s.desk.open { macro_edit(mut s, .Open { on: true }) }; open_macro(mut s, id) }
+        .Copy => if desk_macro(s) is .Some(m) {
+            m.name = "${m.name} (2)"
+            let id = s.macros.add(m.clone())
+            open_macro(mut s, id)
+            s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+        }
+        .Delete => if desk_macro(s) is .Some(m) {
+            let id = m.id
+            let used = false
+            for d in s.snapshot.devices { for k in macro_keys(d) { if macro_owner(s.macros, d, k.slot) == id { used = true } } }
+            if m.steps.is_empty() && !used { delete_macro(mut s, id); return }
+            s.ask = .Some(Ask {
+                title: tr(s, "Xóa “${m.name}”?", "Delete “${m.name}”?")
+                body: if used { tr(s, "Phím đang dùng macro này vẫn chạy bản đã lưu trong bàn phím, cho tới khi bạn gán chức năng khác.", "Keys that use this macro keep playing the copy stored in the keyboard until you give them another function.") } else { tr(s, "Không thể hoàn tác.", "This cannot be undone.") }
+                ok: tr(s, "Xóa", "Delete"), danger: true
+                commands: [command("", DROP_MACRO, "{\"macro_id\":$id}")]
+            })
+        }
+        .Rename { name } => {
+            // Typing a name is not worth a step of "Undo" for every letter.
+            for i in 0..s.macros.macros.len() { if s.macros.macros[i].id == s.desk.sel { s.macros.macros[i].name = name.clone() } }
+            s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+        }
+        .Row { index } => {
+            s.desk.row = if s.desk.row == index { NO_ROW } else { index }
+            s.desk.inside = false
+        }
+        .Move { up } => {
+            let row = s.desk.row
+            let ok = false
+            let _ = change_macro(mut s) { mut m => ok = move_row(mut m, row, up) }
+            if ok {
+                let now = if desk_macro(s) is .Some(m) { macro_rows(m).len() } else { 0 }
+                s.desk.row = std.num.min(if up { row - 1 } else { row + 1 }, minus(now, 1))
+            }
+        }
+        .Drop => {
+            let row = s.desk.row
+            let _ = change_macro(mut s) { mut m => drop_row(mut m, row) }
+            s.desk.row = NO_ROW
+        }
+        .Clear => {
+            let _ = change_macro(mut s) { mut m => m.steps = [] }
+            s.desk.row = NO_ROW
+        }
+        .Undo => if !s.desk.undo.is_empty() {
+            let old = s.desk.undo.pop() ?? return
+            for i in 0..s.macros.macros.len() {
+                if s.macros.macros[i].id == old.id { old.name = s.macros.macros[i].name.clone(); s.macros.macros[i] = old.clone() }
+            }
+            s.desk.row = NO_ROW
+            s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+        }
+        .Add { what } => s.desk.add = if s.desk.add == what { .None } else { what }
+        .Inside { on } => s.desk.inside = on
+        .Mods { bit } => s.desk.mods = s.desk.mods ^ bit
+        .Key { code } => {
+            let mods = if code >= MACRO_MOUSE { 0 } else { s.desk.mods }
+            add_steps(mut s, tap_steps(mods, code))
+        }
+        .Text { text } => s.desk.text = move text
+        .TextDone => {
+            let (steps, left) = text_steps(s.desk.text)
+            if !left.is_empty() { show_toast(mut s, tr(s, "Bàn phím không có phím cho: $left", "No key writes: $left")) }
+            add_steps(mut s, steps)
+            s.desk.text = ""
+        }
+        .Mode { mode } => { let _ = change_macro(mut s) { mut m => m.mode = mode } }
+        .Fixed { on } => { let _ = change_macro(mut s) { mut m => m.fixed = if on { 30 } else { 0 } } }
+        .Type { field, text } => {
+            // The value follows at once; an empty field waits for more.
+            let number: Option<u64> = try std.num.parse_u64(text.trim())
+            if number is .Some(value) { set_number(mut s, field, value) }
+            s.desk.field = field
+            s.desk.typed = move text
+        }
+        .Set { field, value } => {
+            s.desk.field = .None
+            set_number(mut s, field, value)
+        }
+        .Record { extend } => {
+            if desk_macro(s) is .None { return }
+            s.desk.recording = true
+            s.desk.extend = extend
+            s.desk.rec = Recorder {}
+            s.desk.row = NO_ROW
+            s.desk.add = .None
+        }
+        .Mouse { on } => s.desk.mouse = on
+        .Stop => stop_recording(mut s)
+        .Heard { key, down, ms } => if s.desk.recording { let _ = s.desk.rec.hear(key, down, ms) }
+        .HeardMods { mods, ms } => if s.desk.recording {
+            for (bit, code) in [(1u64, 224u64), (2, 225), (4, 226), (8, 227)] { let _ = s.desk.rec.hear(code, mods & bit != 0, ms) }
+        }
+        .Assign { id } => assign_macro(mut s, id)
+        .ToKeys { device } => {
+            select_device(mut s, device)
+            s.picks.insert("kb.tab", 1)
+            s.picks.insert("kb.cat", CAT_MACRO)
+        }
+        .Sync { device } => {
+            let .Some(m) = desk_macro(s) else { return }
+            for d in s.snapshot.devices { if device.is_empty() || d.id == device { for raw in macro_updates(s.macros, d, m) { s.queue.push(raw.clone()) } } }
+        }
+        .Adopt { slot } => {
+            let .Some(d) = selected_device(s) else { return }
+            let data = d.t.lookup("macros.$slot") ?? ""
+            let .Some(m) = macro_of(data) else { return }
+            m.name = s.macros.free_name()
+            for k in macro_keys(d) { if k.slot == slot { m.mode = k.mode } }
+            let id = s.macros.add(move m)
+            s.macros.links.push(MacroLink { device: d.id.clone(), slot, id, data })
+            s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+            show_toast(mut s, tr(s, "Đã lưu vào thư viện macro", "Saved to the macro library"))
+        }
+    }
+}
+
+fn delete_macro(mut s: State, id: u64) {
+    let at: u64 = 0
+    for i in 0..s.macros.macros.len() { if s.macros.macros[i].id == id { at = i } }
+    s.macros.macros.retain { m => m.id != id }
+    s.macros.links.retain { l => l.id != id }
+    let left = s.macros.macros.len()
+    open_macro(mut s, if left == 0 { 0 } else { s.macros.macros[std.num.min(at, left - 1)].id })
+    s.desk.save_at = s.now_ms + MACRO_SAVE_AFTER
+}
+
+/// The category of the macros on the page that assigns keys.
+const CAT_MACRO: u64 = 4
+
+fn assign_macro(mut s: State, id: u64) {
+    let .Some(d) = selected_device(s) else { return }
+    let .Some(m) = s.macros.find(id) else { return }
+    if s.kb_sel.is_empty() { return }
+    if ry_macro_size(m) > RY_MACRO_ROOM {
+        show_toast(mut s, tr(s, "Macro này dài quá bộ nhớ của bàn phím.", "This macro is too long for the memory of the keyboard."))
+        return
+    }
+    let place = macro_place(s.macros, d, m)
+    let slot = match place { .At { slot } => slot, .Over { slot, .. } => slot, .Full => {
+        show_toast(mut s, tr(s, "Bàn phím chỉ nhớ được 16 macro và cả 16 đang được dùng. Hãy gỡ bớt một macro khỏi phím.", "The keyboard remembers 16 macros and all are in use. Take one off its key first."))
+        return
+    } }
+    let out: Vec<str> = []
+    if macro_held(s.macros, d, slot) != .Some(macro_data(m)) || macro_owner(s.macros, d, slot) != m.id { out.push(macro_write(d, slot, m, false)) }
+    for key in s.kb_sel { out.push(kb_bind(d, key, kb_fn_layer(s, d), macro_bind_entry(m.mode, slot))) }
+    let .Over { id: old, .. } = place else {
+        for raw in out { s.queue.push(raw.clone()) }
+        return
+    }
+    let body = if s.macros.find(old) is .Some(gone) {
+        tr(s, "Bộ nhớ macro của bàn phím đã đầy. “${gone.name}” sẽ bị thay trong bàn phím; phím ở hồ sơ khác đang dùng nó sẽ chạy macro mới. Thư viện của bạn không đổi.", "The macro memory of the keyboard is full. “${gone.name}” will be replaced there; keys of other profiles that use it will play the new macro. Your library does not change.")
+    } else if macro_held(s.macros, d, slot) == .None {
+        tr(s, "App không đọc được bộ nhớ macro của bàn phím nên không biết ở đó đã có gì. Nếu có, một macro cũ sẽ bị ghi đè.", "The app could not read the macro memory of the keyboard, so it does not know what is there. If there is anything, one old macro will be overwritten.")
+    } else {
+        tr(s, "Bàn phím có macro không nằm trong thư viện. Một macro trong số đó sẽ bị ghi đè; phím ở hồ sơ khác đang dùng nó sẽ chạy macro mới.", "The keyboard holds macros that are not in your library. One of them will be overwritten; keys of other profiles that use it will play the new macro.")
+    }
+    s.ask = .Some(Ask { title: tr(s, "Thay một macro trong bàn phím?", "Replace a macro in the keyboard?"), body, ok: tr(s, "Thay và gán", "Replace and assign"), commands: move out })
+}
+
+// ---- the main loop
+
+/// Whether the system tells about every key. Elsewhere the page only hears what Blood passes on.
+fn hears_keys() -> bool { std.os.target() is .Windows || std.os.target() is .MacOs }
+
+/// Listens while something is recorded, and saves the library. True when something changed.
+fn desk_turn(mut s: State) -> bool needs { TraySys } {
+    if s.hidden || s.settings || !s.desk.open { stop_recording(mut s) }
+    let changed = false
+    if hears_keys() {
+        if s.desk.recording != s.desk.hears {
+            s.desk.hears = s.desk.recording
+            TraySys.keys(if s.desk.hears { 1 } else { 0 })
+            changed = true
+        }
+        loop {
+            let event = TraySys.key()
+            if event == 0 { break }
+            if !s.desk.recording { continue }
+            changed = true
+            // Another window took the keys away.
+            if event & 255 == 1 { stop_recording(mut s); break }
+            let _ = s.desk.rec.hear(event & 255, event & 256 != 0, event >> 9)
+        }
+    }
+    if s.desk.save_at > 0 && s.now_ms >= s.desk.save_at {
+        s.desk.save_at = 0
+        s.effects.push(.SaveMacros)
+    }
+    changed
+}
+
+/// For screenshots.
+fn sample_macros(en: bool) -> MacroLibrary {
+    let lib = MacroLibrary {}
+    let combo: Vec<MacroStep> = []
+    for (key, down, ms) in [(224u64, true, 48u64), (6, true, 62), (6, false, 110), (225, true, 35), (25, true, 58), (25, false, 41), (225, false, 22), (224, false, 180), (40, true, 71), (40, false, 60)] { combo.push(MacroStep { key, down, ms }) }
+    let _a = lib.add(Macro { name: if en { "Copy and paste plain" } else { "Chép và dán không định dạng" }, steps: move combo })
+    let (hello, _) = text_steps("GG WP, thanks!")
+    let _b = lib.add(Macro { name: "GG WP", steps: move hello })
+    let _c = lib.add(Macro { name: if en { "Auto click" } else { "Tự bấm chuột" }, mode: PLAY_TOGGLE, fixed: 45, steps: [MacroStep { key: 240, down: true, ms: 45 }, MacroStep { key: 240, down: false, ms: 45 }] })
+    move lib
+}

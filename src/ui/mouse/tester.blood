@@ -21,6 +21,10 @@ fn side_turn(mut s: State) -> bool needs { TraySys } {
     loop {
         let event = TraySys.side()
         if event == 0 { return changed }
+        if s.desk.recording && s.desk.mouse {
+            let _ = s.desk.rec.hear(MACRO_MOUSE + 2 + (event & 3), event & 4 != 0, (event >> 3) / 1000000)
+            changed = true
+        }
         if testing { mouse_event(mut s, side_action(event), event >> 3); changed = true }
     }
 }

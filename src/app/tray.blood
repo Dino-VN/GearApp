@@ -15,6 +15,11 @@ extern service TraySys {
     fn rest() = "gearapp_tray_rest";
     /// The next press or release of a side button of the mouse, 0 for none: see `side_turn`.
     fn side() -> u64 = "gearapp_side_take";
+    /// Windows and macOS: starts (1) or ends (0) listening to every key while the window is in front.
+    /// The keys then do nothing else in the app. See `desk_turn`.
+    fn keys(on: i32) = "gearapp_keys_listen";
+    /// The next key, 0 for none: HID usage, 256 for a press, then the time in ms from bit 9 on. Usage 1: the window lost the keys.
+    fn key() -> u64 = "gearapp_keys_take";
 }
 
 /// Turns before memory goes back to the system: 2 s after hiding, then every 5 minutes; and once after

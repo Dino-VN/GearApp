@@ -40,6 +40,99 @@ static void side_event(WPARAM wp, bool down) {
 // The oldest press or release not taken yet, 0 for none: 1 back or 2 forward, 4 for a press, then the time in ns.
 uint64_t gearapp_side_take(void) { return g_side_in == g_side_out ? 0 : g_side[g_side_out++ % SIDE_ROOM]; }
 
+// Recording of a macro: every key as the keyboard sends it, before layouts and input methods.
+#define KEY_ROOM 256u
+static uint64_t g_key[KEY_ROOM];
+static uint32_t g_key_in, g_key_out;
+static bool g_listens, g_real; // `g_real`: a hardware key was seen in this recording
+static uint8_t g_down[256];
+static uint64_t g_typed_ms;    // first key an input method typed since the last hardware key
+
+static uint64_t clock_ms(void) {
+    LARGE_INTEGER now, per;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&per);
+    uint64_t t = (uint64_t)now.QuadPart, f = (uint64_t)per.QuadPart;
+    return t / f * 1000u + t % f * 1000u / f;
+}
+
+static void key_event(uint8_t hid, bool down, uint64_t ms) {
+    if (g_key_in - g_key_out == KEY_ROOM) g_key_out++;
+    g_key[g_key_in++ % KEY_ROOM] = ms << 9 | (down ? 256u : 0u) | hid;
+}
+
+// Scan codes of set 1 to HID usages.
+static uint8_t hid_of_scan(USHORT code, bool e0, bool e1) {
+    static const uint8_t plain[0x80] = {
+        0, 41, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 42, 43,
+        20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48, 40, 224, 4, 22,
+        7, 9, 10, 11, 13, 14, 15, 51, 52, 53, 225, 49, 29, 27, 6, 25,
+        5, 17, 16, 54, 55, 56, 229, 85, 226, 44, 57, 58, 59, 60, 61, 62,
+        63, 64, 65, 66, 67, 83, 71, 95, 96, 97, 86, 92, 93, 94, 87, 89,
+        90, 91, 98, 99, 0, 0, 100, 68, 69, 103, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 0,
+        136, 0, 0, 135, 0, 0, 115, 0, 0, 138, 0, 139, 0, 137, 133, 0,
+    };
+    if (e1) return code == 0x1D ? 72 : 0;
+    if (code >= 0x80) return 0;
+    if (!e0) return plain[code];
+    switch (code) {
+        case 0x1C: return 88;  case 0x1D: return 228; case 0x35: return 84;  case 0x37: return 70;
+        case 0x38: return 230; case 0x46: return 72;  case 0x47: return 74;  case 0x48: return 82;
+        case 0x49: return 75;  case 0x4B: return 80;  case 0x4D: return 79;  case 0x4F: return 77;
+        case 0x50: return 81;  case 0x51: return 78;  case 0x52: return 73;  case 0x53: return 76;
+        case 0x5B: return 227; case 0x5C: return 231; case 0x5D: return 101;
+        default: return 0; // among them the Shift that Print Screen and the arrows pretend
+    }
+}
+
+static void raw_key(HRAWINPUT in) {
+    RAWINPUT r;
+    UINT size = sizeof r;
+    if (GetRawInputData(in, RID_INPUT, &r, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1 || r.header.dwType != RIM_TYPEKEYBOARD) return;
+    const RAWKEYBOARD *k = &r.data.keyboard;
+    if (k->VKey == 0xFF) return; // the second half of Pause
+    uint64_t now = clock_ms();
+    bool real = r.header.hDevice != NULL;
+    // An input method, such as one for Vietnamese, takes a key away and types others for it. Programs
+    // that type everything themselves, like remote control, are heard as long as no hardware key came.
+    if (!real && (g_real || k->VKey == VK_PACKET)) {
+        if (!g_typed_ms) g_typed_ms = now;
+        return;
+    }
+    if (real) g_real = true;
+    USHORT code = k->MakeCode;
+    bool e0 = (k->Flags & RI_KEY_E0) != 0;
+    if (!code && k->VKey < 0xFF) {
+        UINT full = MapVirtualKeyW(k->VKey, MAPVK_VK_TO_VSC_EX);
+        code = (USHORT)(full & 0xFF);
+        e0 = (full >> 8) == 0xE0;
+    }
+    uint8_t hid = hid_of_scan(code, e0, (k->Flags & RI_KEY_E1) != 0);
+    if (!hid) return;
+    bool down = !(k->Flags & RI_KEY_BREAK);
+    // The press an input method took away: it came with the first key typed for it.
+    if (!down && !g_down[hid] && g_typed_ms) key_event(hid, true, g_typed_ms);
+    g_typed_ms = 0;
+    g_down[hid] = down;
+    key_event(hid, down, now);
+}
+
+void gearapp_keys_listen(int32_t on) {
+    HWND h = g_bar.hwnd;
+    if (!h || (on != 0) == g_listens) return;
+    // Without the legacy messages no button of the app hears the keys, nor does Alt open a menu.
+    RAWINPUTDEVICE d = { 1, 6, on ? RIDEV_NOLEGACY : RIDEV_REMOVE, on ? h : NULL };
+    if (!RegisterRawInputDevices(&d, 1, sizeof d)) return;
+    g_listens = on != 0;
+    g_real = false;
+    g_typed_ms = 0;
+    g_key_in = g_key_out = 0;
+    ZeroMemory(g_down, sizeof g_down);
+}
+
+uint64_t gearapp_keys_take(void) { return g_key_in == g_key_out ? 0 : g_key[g_key_out++ % KEY_ROOM]; }
+
 static int scaled(HWND h, int v) { return MulDiv(v, (int)GetDpiForWindow(h), 96); }
 
 static int frame_y(HWND h) {
@@ -144,6 +237,12 @@ static LRESULT CALLBACK title_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
         case WM_XBUTTONUP:
             side_event(wp, false);
             return TRUE;
+        case WM_INPUT:
+            if (g_listens) raw_key((HRAWINPUT)lp);
+            break;
+        case WM_KILLFOCUS:
+            if (g_listens) key_event(1, false, clock_ms());
+            break;
         case WM_NCDESTROY:
             RemoveWindowSubclass(h, title_proc, id);
             g_bar.hwnd = NULL;

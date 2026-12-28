@@ -9,7 +9,10 @@ struct Draft { key: str, request: Request }
 const APPLY_EDITS: str = "ApplyEdits"
 const DROP_EDITS: str = "DropEdits"
 
-fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "KbSetKeyBinding" | "KbSetFnKeyBinding" }
+fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "KbSetKeyBinding" | "KbSetFnKeyBinding" | "KbWriteMacro" }
+
+/// Whether a request of the interface asks to skip the waiting.
+fn is_urgent(args: str) -> bool { arg_on(std.json.Value.parse(args) ?? return false, "now") == 1 }
 
 /// Adds an edit as the last one. It replaces an earlier edit of the same setting.
 fn add_draft(mut drafts: Vec<Draft>, move request: Request) {
@@ -40,10 +43,10 @@ fn sweep_drafts(mut drafts: Vec<Draft>, base: Vec<Device>, shown: Vec<Device>) {
     }
 }
 
-/// How many edits of a device wait, of all devices for `""`.
+/// How many edits of a device wait, of all devices for `""`. A macro goes with the key that plays it.
 fn draft_count(drafts: Vec<Draft>, id: str) -> u64 {
     let n: u64 = 0
-    for d in drafts { if id.is_empty() || d.request.id == id { n += 1 } }
+    for d in drafts { if d.request.op != "KbWriteMacro" && (id.is_empty() || d.request.id == id) { n += 1 } }
     n
 }
 
@@ -61,8 +64,9 @@ fn Core.add_edit(mut core: Core, mut s: State, move request: Request) {
     core.edited = true
 }
 
-fn Core.sweep(mut core: Core, mut s: State) {
+fn Core.sweep(mut core: Core, mut s: State, now: u64) {
     if s.drafts.is_empty() { return }
+    if drop_idle_macros(mut s.drafts, s.snapshot.devices) { core.reshow(mut s, now) }
     if s.demo { sweep_drafts(mut s.drafts, core.demo.devices, s.snapshot.devices) } else { sweep_drafts(mut s.drafts, core.real.devices, s.snapshot.devices) }
 }
 
@@ -87,6 +91,7 @@ fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
     }
     s.drafts = move later
     for request in ready {
+        core.sent_macro(mut s, request)
         if s.demo { let _ = apply_to(mut core.demo.devices, request); continue }
         let _ = apply_to(mut core.real.devices, request)
     }
@@ -96,4 +101,11 @@ fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
     } else if !ready.is_empty() {
         show_toast(mut s, if s.demo { tr(s, "Đã áp dụng", "Applied") } else { tr(s, "Đã gửi thay đổi tới thiết bị", "Changes sent to the device") })
     }
+}
+
+/// Keeps in mind which macro is where on a device.
+fn Core.sent_macro(mut core: Core, mut s: State, request: Request) {
+    if !(request.op is "KbWriteMacro" | "KbFactoryReset") { return }
+    note_macro(mut s.macros, request)
+    s.effects.push(.SaveMacros)
 }

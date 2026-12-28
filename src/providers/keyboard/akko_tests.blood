@@ -29,6 +29,12 @@ struct FakeRy {
     writes: Vec<Vec<u8>> = []
     /// Commands sent while the receiver was not ready or not switched to the keyboard.
     rude: u64 = 0
+    /// 16 places of 256 bytes, the buffer in which a macro is collected, and how reading counts places.
+    macros: Vec<u8> = Vec.filled<u8>(4096, 0)
+    parts: Vec<u8> = Vec.filled<u8>(256, 0x55)
+    macro_way: u64 = 0
+    /// Loses this chunk of every macro.
+    macro_loss: u64 = 99
 }
 
 priv fn fake_ry() -> FakeRy {
@@ -69,12 +75,21 @@ priv fn fake_answer(mut k: FakeRy, q: Vec<u8>) -> Vec<u8> {
         0x90 => return fake_page(k.fn_layer, q[2].to_u64())
         0xe5 if k.magnetic && q[1] < 10 => return fake_page(k.travel[q[1].to_u64()], q[3].to_u64())
         0xe5 => return q.clone()
+        0x8b => {
+            let at = q[1].to_u64() * (if k.macro_way == 1 { 512u64 } else { 256 }) + q[2].to_u64() * 64
+            for i in 0..64u64 { r[i] = if at + i < 4096 { k.macros[at + i] } else { 0xff } }
+        }
         _ => {
             k.writes.push(q.clone())
             if q[0] == 0x65 && q[2] == 0 && q[1] < 10 { k.travel[q[1].to_u64()][q[3].to_u64()] = q[8] }
             if q[0] == 0x65 && q[2] == 1 && q[1] < 10 { for i in 0..56u64 { if q[3].to_u64() * 56 + i < 128 { k.travel[q[1].to_u64()][q[3].to_u64() * 56 + i] = q[8 + i] } } }
             if q[0] == 0x13 { for i in 0..4u64 { k.layers[(q[1] % 4).to_u64()][q[2].to_u64() * 4 + i] = q[8 + i] } }
             if q[0] == 0x1d { k.preset = q[1] }
+            if q[0] is 0x16 | 0x0b && q[3] == 56 {
+                let part = q[2].to_u64()
+                if part != k.macro_loss { for i in 0..56u64 { if part * 56 + i < 256 { k.parts[part * 56 + i] = q[8 + i] } } }
+                if q[4] == 1 { for i in 0..256u64 { k.macros[q[1].to_u64() * 256 + i] = k.parts[i] } }
+            }
         }
     }
     move r
@@ -363,4 +378,80 @@ test "live travel reports" {
     assert ry_live_depth(d, [1, 2, 3, 4]) is .None
     d.n.insert("travel_scale", 100)
     assert ry_live_depth(d, [5, 0x1b, 0x2c, 1]) == .Some(300)
+}
+
+priv fn long_macro(count: u64, ms: u64) -> Macro {
+    let m = Macro { id: 7, times: 3 }
+    for i in 0..count {
+        m.steps.push(MacroStep { key: 4 + i % 20, down: true, ms })
+        m.steps.push(MacroStep { key: 4 + i % 20, down: false, ms })
+    }
+    move m
+}
+
+test "a macro is written in chunks, read back and stays inside its place" {
+    for way in 0..2u64 {
+        let k = fake_ry()
+        k.macro_way = way
+        let state = std.hot.box_new<FakeRy>(move k)
+        provide { FakeKb(state) } {
+            let d = ry_unit(true)
+            assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d)
+            assert macro_room(d) == 16 && txt(d, "macros.3").is_empty() && d.t.contains("macros.15")
+            // 54 taps are 218 bytes with the number of runs, and four zeros end them: the most that fits.
+            let m = long_macro(54, 30)
+            assert ry_macro_size(m) == 222
+            assert ry_run(mut d, "KbWriteMacro", "{\"macro_slot\":3,\"macro_id\":7,\"macro_data\":${macro_data(m)}}")
+            let w = ry_writes(state)
+            assert w.len() == 4 && w[0][0] == 0x16 && w[0][1] == 3 && w[3][2] == 3 && w[2][4] == 0 && w[3][4] == 1
+            assert w[0][8] == 3 && w[0][9] == 0 && w[0][10] == 4 && w[0][11] == 158 && w[0][12] == 4 && w[0][13] == 30
+            assert num(d, "macro_ids.3") == 7 && txt(d, "macros.3") == macro_data(m)
+            let k = std.hot.box_take<FakeRy>(state)
+            let near = k.macros[1023] + k.macros[767 - 1]
+            let next = k.macros[1024]
+            let rude = k.rude
+            std.hot.box_put<FakeRy>(state, move k)
+            assert next == 0 && rude == 0
+            assert near < 255
+            // One tap more does not fit, and no fifth chunk may go out.
+            assert !ry_run(mut d, "KbWriteMacro", "{\"macro_slot\":3,\"macro_id\":7,\"macro_data\":${macro_data(long_macro(55, 30))}}")
+            assert !ry_run(mut d, "KbWriteMacro", "{\"macro_slot\":16,\"macro_id\":7,\"macro_data\":${macro_data(long_macro(1, 30))}}")
+            assert ry_writes(state).is_empty()
+        }
+        std.hot.box_drop<FakeRy>(state)
+    }
+}
+
+test "a macro that did not arrive whole is wiped" {
+    let k = fake_ry()
+    k.macro_loss = 1
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        let k = std.hot.box_take<FakeRy>(state)
+        k.dongle = false
+        std.hot.box_put<FakeRy>(state, move k)
+        assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d)
+        assert !ry_run(mut d, "KbWriteMacro", "{\"macro_slot\":0,\"macro_id\":7,\"macro_data\":${macro_data(long_macro(30, 30))}}")
+        let k = std.hot.box_take<FakeRy>(state)
+        let first = k.macros[2] + k.macros[3]
+        std.hot.box_put<FakeRy>(state, move k)
+        assert first == 0
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "macro waits survive the way to the keyboard and back" {
+    for ms in [0u64, 1, 127, 128, 256, 1000, 60000] {
+        let m = long_macro(3, ms)
+        let raw = ry_macro_encode(macro_data(m))
+        assert ry_macro_ends(raw) && raw.len() == ry_macro_size(m)
+        while raw.len() < 256 { raw.push(0) }
+        assert ry_macro_text(raw) == macro_data(m)
+    }
+    assert ry_macro_text(Vec.filled<u8>(64, 0)).is_empty() && ry_macro_text(Vec.filled<u8>(64, 0xff)).is_empty()
+    // It moves the pointer, which the app does not show.
+    assert ry_macro_text([1, 0, 0xf9, 10, 1, 1, 0, 0, 0, 0]) == "?"
+    assert ry_macro_encode("{\"times\":1,\"steps\":[[4,1,10]]}").is_empty()
+    assert ry_decode_key(ry_encode_key([9, 2, 5, 0])) == [9u8, 2, 5, 0]
 }

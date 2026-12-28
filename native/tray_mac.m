@@ -1062,6 +1062,66 @@ void gearapp_intro_keys(uint8_t *down, uint64_t len) {
     (void)len;
 }
 
+// Recording of a macro: every key while the window is in front, see `desk_turn`. ms << 9 | 256 for a press | HID usage.
+static NSMutableArray<NSNumber *> *g_keys;
+static id g_key_monitor, g_key_blur;
+
+static uint8_t hid_of_mac(unsigned short code) {
+    static const uint8_t table[128] = {
+        4, 22, 7, 9, 11, 10, 29, 27, 6, 25, 100, 5, 20, 26, 8, 21,
+        28, 23, 30, 31, 32, 33, 35, 34, 46, 38, 36, 45, 37, 39, 48, 18,
+        24, 47, 12, 19, 40, 15, 13, 52, 14, 51, 49, 54, 56, 17, 16, 55,
+        43, 44, 53, 42, 0, 41, 231, 227, 225, 57, 226, 224, 229, 230, 228, 0,
+        108, 99, 0, 85, 0, 87, 0, 83, 0, 0, 0, 84, 88, 0, 86, 109,
+        110, 103, 98, 89, 90, 91, 92, 93, 94, 95, 111, 96, 97, 137, 135, 133,
+        62, 63, 64, 60, 65, 66, 145, 68, 144, 104, 107, 105, 0, 67, 101, 69,
+        0, 106, 73, 74, 75, 76, 61, 77, 59, 78, 58, 80, 79, 81, 82, 0,
+    };
+    return code < 128 ? table[code] : 0;
+}
+
+static void key_event(uint8_t hid, BOOL down, NSTimeInterval at) {
+    if (g_keys.count == 256) [g_keys removeObjectAtIndex:0];
+    [g_keys addObject:@((uint64_t)(at * 1000) << 9 | (down ? 256u : 0u) | hid)];
+}
+
+void gearapp_keys_listen(int32_t on) {
+    if ((on != 0) == (g_key_monitor != nil)) return;
+    if (!on) {
+        [NSEvent removeMonitor:g_key_monitor];
+        [NSNotificationCenter.defaultCenter removeObserver:g_key_blur];
+        g_key_monitor = g_key_blur = nil;
+        return;
+    }
+    g_keys = [NSMutableArray array];
+    g_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *e) {
+        uint8_t hid = hid_of_mac(e.keyCode);
+        if (!hid) return nil;
+        if (e.type != NSEventTypeFlagsChanged) {
+            if (e.type == NSEventTypeKeyUp || !e.isARepeat) key_event(hid, e.type == NSEventTypeKeyDown, e.timestamp);
+        } else if (hid == 57) { // Caps Lock only tells that it switched.
+            key_event(hid, YES, e.timestamp);
+            key_event(hid, NO, e.timestamp + 0.04);
+        } else {
+            // One bit for each of the eight modifier keys, left and right apart.
+            static const NSUInteger bits[8] = { 0x0001, 0x0002, 0x0020, 0x0008, 0x2000, 0x0004, 0x0040, 0x0010 };
+            key_event(hid, (e.modifierFlags & bits[hid - 224]) != 0, e.timestamp);
+        }
+        return nil;
+    }];
+    g_key_blur = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        key_event(1, NO, NSProcessInfo.processInfo.systemUptime);
+    }];
+}
+
+uint64_t gearapp_keys_take(void) {
+    if (!g_keys.count) return 0;
+    uint64_t first = g_keys[0].unsignedLongLongValue;
+    [g_keys removeObjectAtIndex:0];
+    return first;
+}
+
 // The two side buttons, which the ui package leaves out: 1 back or 2 forward, 4 for a press, then the
 // time in ns; 0 when there is nothing new. Listens from the first call on, on the main thread like it.
 uint64_t gearapp_side_take(void) {

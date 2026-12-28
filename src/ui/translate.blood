@@ -56,8 +56,6 @@ fn english_label(label: str) -> str {
         "Dữ liệu HID vượt giới hạn." => "HID data exceeds the size limit."
         "Ghi Mod-Tap" => "Save Mod-Tap"
         "Ghi cấu hình DKS" => "Save DKS"
-        "Ghi đè macro trong ô đã chọn?" => "Overwrite the macro in the selected slot?"
-        "Ghi đè macro tại vị trí này." => "Overwrite the macro in this slot."
         "Ghép" => "Pair"
         "Giai đoạn" => "Stage"
         "Giao diện" => "Appearance"
@@ -272,7 +270,6 @@ fn english_label(label: str) -> str {
 fn english_part(label: str) -> str {
     if label.starts_with("Mức ") { return label.replace("Mức ","Stage ") }
     if label.starts_with("Gán ") && label.contains("->") { return label.replace("Gán ","Assign ") }
-    if label.starts_with("Ghi macro ") { return label.replace("Ghi macro ","Save macro ") }
     if label.starts_with("Vị trí ") { return label.replace("Vị trí ","Slot ") }
     if label.starts_with("Ghép ") { return label.replace("Ghép ","Pair ") }
     if label.starts_with("Bỏ ghép ") { return label.replace("Bỏ ghép ","Unpair ") }

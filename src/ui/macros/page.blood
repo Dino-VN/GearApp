@@ -1,0 +1,438 @@
+// The macro page: the library on the left, the steps of one macro in the middle, how it runs on the right.
+namespace gearapp
+
+fn macros_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
+    let wide = is_wide(mut v)
+    let nav_w = if wide { 285.0f32 } else { 216.0f32 }
+    let side_w = if wide { 380.0f32 } else { 284.0f32 }
+    let room = v.width() - nav_w
+    v.row("macros", ui.Box { h: px(h) }) { mut v =>
+        macro_nav(s, wide, nav_w, p, mut v)
+        let .Some(m) = desk_macro(s) else { macro_none(s, room, p, mut v); return }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("pane", ui.Box { w: px(room - side_w), h: .Fill, style: clip }) { mut v =>
+            let turn = v.style(page_style(s, s.panel_in, panel_page(s)))
+            let side = if wide { 44.0f32 } else { 20.0f32 }
+            let w = std.f32.min(room - side_w - 2.0 * side, 760.0)
+            v.scroll("scroll", ui.Box { h: .Fill, style: turn, align: .Center, pad: ui.Insets { left: side, top: if wide { 28.0 } else { 18.0 }, right: side, bottom: 26.0 } }) { mut v =>
+                v.col("m${m.id}", ui.Box { w: px(w), gap: 16.0 }) { mut v =>
+                    macro_name(s, m, w, p, mut v)
+                    macro_record(s, m, w, p, mut v)
+                    macro_add(s, m, w, p, mut v)
+                    macro_steps(s, m, w, p, mut v)
+                }
+            }
+            scrollbar(s, room - side_w, p, mut v)
+        }
+        macro_side(s, m, side_w, wide, p, mut v)
+    }
+}
+
+fn macro_len(s: State, m: Macro) -> str {
+    if m.steps.is_empty() { return tr(s, "Chưa có bước nào", "No steps yet") }
+    let n = macro_rows(m).len()
+    "$n ${tr(s, "bước", if n == 1 { "step" } else { "steps" })} · ${macro_time(s, m.length_ms())}"
+}
+
+// "340 ms", "1,4 giây"
+fn macro_time(s: State, ms: u64) -> str {
+    if ms < 1000 { return "$ms ms" }
+    let tenths = (ms + 50) / 100
+    if is_english(s) { "${tenths / 10}.${tenths % 10} s" } else { "${tenths / 10},${tenths % 10} giây" }
+}
+
+fn macro_nav(s: State, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.rail_bg) })
+    let side = if wide { 16.0f32 } else { 10.0f32 }
+    v.col("nav", ui.Box { style: st, w: px(w), h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: view_off(s), bottom: 0.0 } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 1.0, 0.0, 1.0, 8000.0), fill: p.edge })
+        let come = v.style(ui.Style { opacity: view_fade(s) })
+        v.col("in", ui.Box { style: come, w: px(w), h: .Fill, gap: 10.0, pad: ui.Insets { left: side, top: if wide { 28.0 } else { 18.0 }, right: side + 1.0, bottom: 16.0 } }) { mut v =>
+            v.row("title", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                say(mut v, "t", "Macro", if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
+            }
+            v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+                for m in s.macros.macros { macro_item(s, m, p, mut v) }
+            }
+            if !s.macros.macros.is_empty() { macro_button(mut v, "new", .Plus, tr(s, "Macro mới", "New macro"), .Fill, p, macro_send(.New)) }
+        }
+    }
+}
+
+fn macro_item(s: State, m: Macro, p: Palette, mut v: ui.View<Msg>) {
+    let active = m.id == s.desk.sel
+    let t = lit(mut v, "on${m.id}", active)
+    let over = blend(p.rail_bg, p.hover, p.hover_a)
+    let st = v.style(ui.Style { radius: 9.0, bg: if t > 0.002 { .Some(mix(p.rail_bg, p.pale, t)) } else { .None }, hover_bg: .Some(mix(over, p.pale, t)), transition: .Snap })
+    v.col("m${m.id}", ui.Box { style: st, h: px(50.0), justify: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        say_fill(mut v, "n", macro_title(s, m), 13.5, if active { F_SEMI } else { F_MED }, mix(p.ink, p.deep, t))
+        say_fill(mut v, "d", macro_len(s, m), 11.5, F_REG, p.mut_text)
+    }
+    v.on_click(macro_send(.Select { id: m.id }))
+}
+
+fn macro_title(s: State, m: Macro) -> str { if m.name.trim().is_empty() { tr(s, "Chưa đặt tên", "Untitled") } else { m.name.clone() } }
+
+fn macro_none(s: State, room: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.col("none", ui.Box { w: px(room), h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        icon(mut v, "i", .Macro, 40.0, p.accent)
+        say(mut v, "t", tr(s, "Chưa có macro nào", "No macros yet"), 18.0, F_SEMI, p.ink)
+        let w: f32 = 430.0
+        let text = tr(s, "Macro là một chuỗi phím chạy bằng một phím. Bạn gõ một lần cho GearApp ghi lại, rồi gán vào phím nào cũng được.", "A macro plays a series of keys from a single key. Type it once while GearApp records, then give it to any key.")
+        para(mut v, "d", text, 13.0, F_REG, p.sub, w, line_h(13.0))
+        v.spacer("s", px(1.0), px(4.0))
+        btn_primary(mut v, "new", tr(s, "Tạo macro đầu tiên", "Create the first macro"), p, macro_send(.New))
+    }
+}
+
+// Bordered button with an icon, 34 high.
+fn macro_button(mut v: ui.View<Msg>, key: str, i: Icon, label: str, w: ui.Sizing, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), pressed_bg: .Some(p.inset), transition: .Snap })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, gap: 6.0, w, h: px(34.0), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        icon(mut v, "i", i, 15.0, p.sub)
+        say(mut v, "l", label, 12.5, F_MED, p.ink)
+    }
+    v.on_click(move msg)
+}
+
+fn macro_name(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.row("name", ui.Box { w: px(w), align: .Center, gap: 6.0 }) { mut v =>
+        let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(16.0, F_SEMI) })
+        v.field("field", tr(s, "Tên macro", "Macro name"), m.name, ui.FieldSpec { h: px(38.0), style: st }) { move next => macro_send(.Rename { name: move next }) }
+        btn_icon(mut v, "copy", .Copy, tr(s, "Nhân bản", "Duplicate"), 36.0, 17.0, p.sub, p.paper, p, macro_send(.Copy))
+        btn_icon(mut v, "drop", .Trash, tr(s, "Xóa macro", "Delete macro"), 36.0, 17.0, p.sub, p.paper, p, macro_send(.Delete))
+    }
+}
+
+// ---- recording
+
+fn macro_record(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let on = s.desk.recording
+    let t = lit(mut v, "rec-on", on)
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(mix(p.edge, p.danger, t)), bg: .Some(p.soft) })
+    v.col("record", ui.Box { style: st, w: px(w), gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        if on {
+            v.row("head", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                let dot = v.style(ui.Style { corners: .Circle, bg: .Some(p.danger) })
+                v.rect("dot", ui.Box { style: dot, w: px(10.0), h: px(10.0) })
+                say_fill(mut v, "t", if s.desk.rec.steps.is_empty() { tr(s, "Đang nghe, hãy gõ phím…", "Listening, type your keys…") } else { macro_heard(s) }, 13.5, F_SEMI, p.ink)
+                btn_primary(mut v, "stop", tr(s, "Dừng ghi", "Stop"), p, macro_send(.Stop))
+            }
+        } else {
+            v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let first = m.steps.is_empty()
+                let go = v.style(ui.Style { radius: 8.0, bg: .Some(p.primary), hover_opacity: .Some(0.92), pressed_opacity: .Some(0.8), transition: .Snap })
+                v.row("go", ui.Box { style: go, align: .Center, justify: .Center, gap: 7.0, w: .Hug, h: px(34.0), pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(p.primary_ink) })
+                    v.rect("dot", ui.Box { style: dot, w: px(9.0), h: px(9.0) })
+                    say(mut v, "l", if first { tr(s, "Bắt đầu ghi", "Record") } else { tr(s, "Ghi lại từ đầu", "Record again") }, 13.0, F_SEMI, p.primary_ink)
+                }
+                v.on_click(macro_send(.Record { extend: false }))
+                if !first { btn(mut v, "more", tr(s, "Ghi tiếp vào cuối", "Record more"), p, .Hug, 34.0, macro_send(.Record { extend: true })) }
+            }
+        }
+        toggle_row(mut v, "mouse", tr(s, "Ghi cả nút chuột", "Record mouse buttons too"), "", .None, s.desk.mouse, w - 28.0, p, macro_send(.Mouse { on: !s.desk.mouse }))
+        // Clicks count only in here, or stopping would be one of them. Without the help of the system the keys need it as well.
+        if on && (s.desk.mouse || !hears_keys()) {
+            let pad = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge) })
+            v.col("pad", ui.Box { style: pad, h: px(84.0), align: .Center, justify: .Center }) { mut v =>
+                say(mut v, "t", if hears_keys() { tr(s, "Bấm chuột trong khung này", "Click inside this box") } else { tr(s, "Bấm vào khung này, rồi gõ phím", "Click this box, then type") }, 13.0, F_MED, p.sub)
+            }
+            macro_pad(s.desk.mouse, mut v)
+        } else if !on && m.steps.is_empty() {
+            kb_hint(mut v, "hint", if hears_keys() { tr(s, "Gõ như bình thường, GearApp ghi cả thời gian giữ và nghỉ. Phím Windows và Alt+Tab vẫn thuộc về hệ thống, hãy thêm bằng tay ở dưới.", "Type as usual; GearApp records how long you hold and pause as well. The Windows key and Alt+Tab still belong to the system, so add them by hand below.") } else { tr(s, "Gõ như bình thường, GearApp ghi cả thời gian giữ và nghỉ.", "Type as usual; GearApp records how long you hold and pause as well.") }, 12.0, w - 28.0, p)
+        }
+    }
+}
+
+fn macro_heard(s: State) -> str { macro_tail(s, s.desk.rec.steps) }
+
+// The last keys, so that one sees what came in.
+fn macro_tail(s: State, steps: Vec<MacroStep>) -> str {
+    let names: Vec<str> = []
+    for one in steps { if one.down { names.push(macro_key_name(s, one.key)) } }
+    let from = minus(names.len(), 9)
+    let shown: Vec<str> = []
+    for i in from..names.len() { shown.push(names[i].clone()) }
+    "${if from > 0 { "…  " } else { "" }}${std.text.join(shown, "  ")}"
+}
+
+fn macro_pad(mouse: bool, mut v: ui.View<Msg>) {
+    v.on_input { move e =>
+        let ms = e.time_ns / 1000000
+        match e.kind {
+            .Down { button, .. } => if mouse { .Send(macro_send(.Heard { key: macro_button_key(button), down: true, ms })) } else { .Take }
+            .Up { button } => if mouse { .Send(macro_send(.Heard { key: macro_button_key(button), down: false, ms })) } else { .Take }
+            .Key { key, .. } => .Send(macro_send(.Heard { key: hid_of_key(key), down: true, ms }))
+            .KeyUp { key } => .Send(macro_send(.Heard { key: hid_of_key(key), down: false, ms }))
+            .Text { text } => if text.is_empty() { .Pass } else { .Send(macro_send(.Heard { key: hid_of_char(text.byte(0).to_u32()), down: true, ms })) }
+            .Mods => .Send(macro_send(.HeardMods { mods: hid_mods(e.mods), ms }))
+            _ => .Pass
+        }
+    }
+}
+
+fn macro_button_key(b: ui.Button) -> u64 { match b { .Left => 240, .Right => 241, .Middle => 242 } }
+
+fn macro_key_name(s: State, key: u64) -> str {
+    match key {
+        240 => tr(s, "Chuột trái", "Left click")
+        241 => tr(s, "Chuột phải", "Right click")
+        242 => tr(s, "Chuột giữa", "Middle click")
+        243 => tr(s, "Chuột lùi", "Mouse back")
+        244 => tr(s, "Chuột tiến", "Mouse forward")
+        224 => "Ctrl", 225 => "Shift", 226 => "Alt", 227 => "Win"
+        228 => tr(s, "Ctrl phải", "Right Ctrl"), 229 => tr(s, "Shift phải", "Right Shift"), 230 => tr(s, "Alt phải", "Right Alt"), 231 => tr(s, "Win phải", "Right Win")
+        _ => hid_key_name(key)
+    }
+}
+
+// ---- adding by hand
+
+fn macro_add(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.col("add", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
+        section_head(mut v, "head", tr(s, "Thêm bằng tay", "Add by hand"), .None, "", p)
+        v.row("what", ui.Box { gap: 6.0 }) { mut v =>
+            let each = (w - 12.0) / 3.0
+            for (key, label, what) in [("k", tr(s, "Phím", "Key"), MacroAdd.Key), ("m", tr(s, "Nút chuột", "Mouse button"), .Mouse), ("t", tr(s, "Một đoạn chữ", "Text"), .Text)] {
+                option_h(mut v, key, label, s.desk.add == what, true, each, 34.0, p, macro_send(.Add { what }))
+            }
+        }
+        if s.desk.add == .None { return }
+        let rows = macro_rows(m)
+        if s.desk.row < rows.len() && rows[s.desk.row].kind != .Release {
+            let name = macro_key_name(s, rows[s.desk.row].key)
+            if rows[s.desk.row].kind == .Tap {
+                seg_track(mut v, "where", w, [tr(s, "Sau bước đang chọn", "After the selected step"), tr(s, "Trong lúc giữ $name", "While holding $name")], if s.desk.inside { 1 } else { 0 }, p) { i => macro_send(.Inside { on: i == 1 }) }
+            }
+        } else if s.desk.row >= rows.len() && !m.steps.is_empty() {
+            kb_hint(mut v, "end", tr(s, "Thêm vào cuối. Muốn chèn vào giữa, hãy chọn một bước trong danh sách.", "Added at the end. To insert elsewhere, select a step in the list."), 12.0, w, p)
+        }
+        match s.desk.add {
+            .Key => {
+                mods_row(s, mut v, w, s.desk.mods, true, p) { bit => macro_send(.Mods { bit }) }
+                // The list is below the fold while the keyboard is open.
+                if !m.steps.is_empty() {
+                    v.row("so-far", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        say(mut v, "l", tr(s, "Đang có", "So far"), 12.0, F_MED, p.sub)
+                        say_fill(mut v, "t", macro_tail(s, m.steps), 12.5, F_SEMI, p.ink)
+                    }
+                }
+                key_pad(mut v, "pad", w, 0, false, p) { code => macro_send(.Key { code }) }
+            }
+            .Mouse => {
+                let codes: [u64; 5] = [240, 242, 241, 243, 244]
+                option_grid(mut v, "buttons", 5, 5.0, 34.0, w, [tr(s, "Trái", "Left"), tr(s, "Giữa", "Middle"), tr(s, "Phải", "Right"), tr(s, "Lùi", "Back"), tr(s, "Tiến", "Forward")], 9, p) { i => macro_send(.Key { code: codes[i] }) }
+            }
+            _ => {
+                v.row("text", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(13.0, F_REG) })
+                    v.field("field", tr(s, "Đoạn chữ cần gõ", "Text to type"), s.desk.text, ui.FieldSpec { h: px(34.0), style: st }) { move next => macro_send(.Text { text: move next }) }
+                    v.key(.Enter, ui.Mods {}, macro_send(.TextDone))
+                    btn_primary(mut v, "ok", tr(s, "Thêm", "Add"), p, macro_send(.TextDone))
+                }
+                kb_hint(mut v, "note", tr(s, "Chữ không dấu, số và ký hiệu có trên bàn phím. Nhớ tắt bộ gõ tiếng Việt khi chạy macro này.", "Letters, digits and symbols of a US keyboard."), 12.0, w, p)
+            }
+        }
+    }
+}
+
+// ---- the steps
+
+fn macro_steps(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let shown = if s.desk.recording { Macro { steps: s.desk.rec.steps.clone() } } else { m.clone() }
+    let rows = macro_rows(shown)
+    v.col("steps", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
+        section_head_with(mut v, "head", tr(s, "Các bước", "Steps"), .None, p) { mut v =>
+            if !s.desk.recording && !s.desk.undo.is_empty() { btn_ghost(mut v, "undo", .Some(Icon.Reset), tr(s, "Hoàn tác", "Undo"), p.sub, p.paper, p, macro_send(.Undo)) }
+            if !s.desk.recording && !rows.is_empty() { btn_ghost(mut v, "clear", .None, tr(s, "Xóa hết", "Clear all"), p.sub, p.paper, p, macro_send(.Clear)) }
+        }
+        if rows.is_empty() {
+            kb_hint(mut v, "none", tr(s, "Các phím bạn ghi hoặc thêm sẽ hiện ở đây.", "Keys you record or add show up here."), 12.5, w, p)
+            return
+        }
+        let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.edge), clip_children: true })
+        v.col("list", ui.Box { style: st, w: px(w) }) { mut v =>
+            for i in 0..rows.len() {
+                if i > 0 { hline(mut v, "l$i", p.edge) }
+                macro_row(s, shown, i, rows[i], rows.len(), w, p, mut v)
+            }
+        }
+    }
+}
+
+fn macro_row(s: State, m: Macro, i: u64, r: MacroRow, count: u64, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let active = !s.desk.recording && s.desk.row == i
+    let st = v.style(ui.Style { bg: .Some(if active { p.pale } else { p.surface }), hover_bg: .Some(if active { p.pale } else { p.soft }), transition: .Snap })
+    let name = macro_key_name(s, r.key)
+    let mouse = r.key >= MACRO_MOUSE
+    let verb = match r.kind {
+        .Tap => if mouse { tr(s, "Bấm", "Click") } else { tr(s, "Gõ", "Tap") }
+        .Press => tr(s, "Giữ", "Hold")
+        .Release => tr(s, "Thả", "Release")
+    }
+    v.col("r$i", ui.Box { style: st, w: px(w) }) { mut v =>
+        v.row("line", ui.Box { h: px(42.0), align: .Center, gap: 9.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            // Keys held around a step push it to the right.
+            for d in 0..std.num.min(r.depth, 6) {
+                v.row("d$d", ui.Box { w: px(13.0), h: .Fill }) { mut v => vline(mut v, "l", 42.0, p.active_edge) }
+            }
+            v.row("verb", ui.Box { w: px(if is_english(s) { 52.0 } else { 30.0 }) }) { mut v => say(mut v, "t", verb, 12.5, F_REG, p.sub) }
+            macro_cap(mut v, name, p)
+            v.space()
+            // The keys of the last recording step are still down: their times are not known yet.
+            if r.kind == .Tap { say(mut v, "hold", "${tr(s, "giữ", "held")} ${r.hold} ms", 12.0, F_REG, p.mut_text) }
+            if i + 1 < count || r.wait > 0 { say(mut v, "wait", "${tr(s, "nghỉ", "wait")} ${r.wait} ms", 12.0, F_REG, if r.kind == .Tap { p.sub } else { p.mut_text }) }
+        }
+        if !s.desk.recording { v.on_click(macro_send(.Row { index: i })) }
+        if active {
+            v.row("edit", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+                if m.fixed > 0 {
+                    say(mut v, "fixed", tr(s, "Đang dùng nhịp đều ở bên phải", "Even timing is on, see the right side"), 12.0, F_REG, p.sub)
+                } else {
+                    if r.kind == .Tap { macro_number(s, mut v, "hold", tr(s, "Giữ", "Hold"), "ms", .Hold, r.hold, p) }
+                    macro_number(s, mut v, "wait", tr(s, "Nghỉ", "Wait"), "ms", .Wait, r.wait, p)
+                }
+                v.space()
+                btn_icon(mut v, "up", .ArrowUp, tr(s, "Lên", "Up"), 28.0, 15.0, if i > 0 { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: true }))
+                btn_icon(mut v, "down", .ArrowDown, tr(s, "Xuống", "Down"), 28.0, 15.0, if i + 1 < count { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: false }))
+                btn_icon(mut v, "drop", .Trash, tr(s, "Xóa bước", "Delete step"), 28.0, 15.0, p.danger, p.pale, p, macro_send(.Drop))
+            }
+        }
+    }
+}
+
+fn macro_cap(mut v: ui.View<Msg>, name: str, p: Palette) {
+    let skirt = v.style(ui.Style { radius: 6.0, bg: .Some(p.key_skirt) })
+    let face = v.style(ui.Style { radius: 6.0, bg: .Some(p.key_face), border_w: 1.0, border: .Some(p.key_skirt) })
+    let w = std.f32.max(std.f32.ceil(v.measure_text(name, font(12.0, F_SEMI))) + 16.0, 26.0)
+    v.col("cap", ui.Box { style: skirt, w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.row("face", ui.Box { style: face, w: px(w), h: px(24.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", name, 12.0, F_SEMI, p.key_text) }
+    }
+}
+
+// A labelled number to type.
+fn macro_number(s: State, mut v: ui.View<Msg>, key: str, label: str, unit: str, field: MacroField, value: u64, p: Palette) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        if !label.is_empty() { say(mut v, "l", label, 12.0, F_MED, p.sub) }
+        let st = v.style(ui.Style { radius: 7.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(12.5, F_SEMI), text_align: .Some(.Center) })
+        let text = if s.desk.field == field { s.desk.typed.clone() } else { "$value" }
+        v.field("n", label, text, ui.FieldSpec { w: px(64.0), h: px(28.0), style: st }) { move next => macro_send(.Type { field, text: move next }) }
+        if !unit.is_empty() { say(mut v, "u", unit, 12.0, F_REG, p.sub) }
+    }
+}
+
+// ---- the right side
+
+fn macro_side(s: State, m: Macro, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.paper) })
+    let side = if wide { 28.0f32 } else { 18.0f32 }
+    let room = w - 2.0 * side - 1.0
+    v.col("side", ui.Box { style: st, w: px(w), h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, 8000.0), fill: p.edge })
+        v.scroll("in", ui.Box { h: .Fill, pad: ui.Insets { left: side + 1.0, top: if wide { 12.0 } else { 4.0 }, right: side, bottom: 20.0 } }) { mut v =>
+            group(mut v, "mode", true, p) { mut v =>
+                section_head(mut v, "head", tr(s, "Khi nhấn phím", "When the key is pressed"), .None, "", p)
+                v.col("ways", ui.Box { gap: 2.0 }) { mut v =>
+                    for (mode, label) in [(PLAY_TIMES, tr(s, "Chạy theo số lần", "Play a number of times")), (PLAY_HOLD, tr(s, "Lặp trong lúc giữ", "Repeat while held")), (PLAY_TOGGLE, tr(s, "Lặp đến khi nhấn lại", "Repeat until pressed again"))] {
+                        option_row(mut v, "o$mode", label, "", m.mode == mode, p, macro_send(.Mode { mode }))
+                    }
+                }
+                if m.mode == PLAY_TIMES {
+                    v.row("times", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                        say_fill(mut v, "t", tr(s, "Số lần chạy", "Times"), 13.0, F_MED, p.ink)
+                        step_button(mut v, "dec", "−", p, macro_send(.Set { field: .Times, value: minus(m.times, 1) }))
+                        macro_number(s, mut v, "n", "", "", .Times, m.times, p)
+                        step_button(mut v, "inc", "+", p, macro_send(.Set { field: .Times, value: m.times + 1 }))
+                    }
+                }
+            }
+            group(mut v, "time", false, p) { mut v =>
+                section_head(mut v, "head", tr(s, "Nhịp", "Timing"), .None, macro_time(s, m.length_ms()), p)
+                seg_track(mut v, "how", room, [tr(s, "Như đã ghi", "As recorded"), tr(s, "Đều nhau", "Even")], if m.fixed > 0 { 1 } else { 0 }, p) { i => macro_send(.Fixed { on: i == 1 }) }
+                if m.fixed > 0 {
+                    v.row("every", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                        say_fill(mut v, "t", tr(s, "Nghỉ giữa các bước", "Wait between steps"), 13.0, F_MED, p.ink)
+                        macro_number(s, mut v, "n", "", "ms", .Fixed, m.fixed, p)
+                    }
+                }
+            }
+            macro_places(s, m, room, p, mut v)
+        }
+    }
+}
+
+// The keys that play this macro, for every connected device that takes macros.
+fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    group(mut v, "keys", false, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Đang gán cho", "Used by"), .None, "", p)
+        if m.steps.is_empty() {
+            kb_hint(mut v, "empty", tr(s, "Thêm ít nhất một bước rồi mới gán được.", "Add at least one step before you assign it."), 12.0, w, p)
+            return
+        }
+        let any = false
+        for d in s.snapshot.devices {
+            if macro_room(d) == 0 || d.rows.is_empty() { continue }
+            any = true
+            let keys: Vec<str> = []
+            for k in macro_keys(d) {
+                let name = if k.layer { "Fn + ${kb_name(d, k.key)}" } else { kb_name(d, k.key) }
+                if macro_owner(s.macros, d, k.slot) == m.id && !keys.contains(name) { keys.push(move name) }
+            }
+            v.col(d.id, ui.Box { gap: 7.0 }) { mut v =>
+                v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.col("t", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        say_fill(mut v, "n", device_title(d), 13.0, F_MED, p.ink)
+                        say_fill(mut v, "k", if keys.is_empty() { tr(s, "Chưa gán phím nào", "No key yet") } else { std.text.join(keys, ", ") }, 12.0, F_REG, if keys.is_empty() { p.mut_text } else { p.deep })
+                    }
+                    if ry_macro_size(m) <= RY_MACRO_ROOM { btn(mut v, "go", if keys.is_empty() { tr(s, "Chọn phím", "Choose key") } else { tr(s, "Đổi", "Change") }, p, .Hug, 30.0, macro_send(.ToKeys { device: d.id.clone() })) }
+                }
+                if ry_macro_size(m) > RY_MACRO_ROOM {
+                    notice(mut v, "long", tr(s, "Macro dài hơn bộ nhớ của bàn phím này. Bớt vài bước, hoặc đổi sang nhịp đều dưới 128 ms.", "Too long for the memory of this keyboard. Remove some steps, or use even timing below 128 ms."), w, p)
+                } else if !keys.is_empty() && !macro_updates(s.macros, d, m).is_empty() {
+                    let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.pale) })
+                    v.row("old", ui.Box { style: st, align: .Center, gap: 8.0, pad: ui.Insets { left: 11.0, top: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+                        say_fill(mut v, "t", tr(s, "Bàn phím còn bản cũ", "Keyboard has an older copy"), 12.0, F_MED, p.deep)
+                        btn_primary(mut v, "sync", tr(s, "Cập nhật", "Update"), p, macro_send(.Sync { device: d.id.clone() }))
+                    }
+                }
+            }
+        }
+        if !any { kb_hint(mut v, "none", tr(s, "Cắm bàn phím Akko hoặc MonsGeek để gán. Các dòng khác sẽ có sau.", "Connect an Akko or MonsGeek keyboard to assign it. Other brands will follow."), 12.0, w, p) }
+    }
+}
+
+// ---- choosing a macro for a key
+
+/// The name of what a key does, with the macros by the names the user gave them.
+fn key_does(s: State, d: Device, entry: str, disabled: str) -> str {
+    if macro_entry(entry) is .Some((slot, _)) { if s.macros.find(macro_owner(s.macros, d, slot)) is .Some(m) { return macro_title(s, m) } }
+    kb_label(entry, disabled)
+}
+
+/// The category "Macro" on the page that assigns keys. `now`: what the selected keys do, `""` when they differ.
+fn macro_choices(s: State, d: Device, now: str, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    let playing: u64 = 0
+    if macro_entry(now) is .Some((slot, _)) {
+        playing = macro_owner(s.macros, d, slot)
+        if s.macros.find(playing) is .None && macro_of(d.t.lookup("macros.$slot") ?? "") is .Some(_) {
+            v.row("adopt", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.col("t", ui.Box { w: .Fill }) { mut v => para(mut v, "p", tr(s, "Macro này có sẵn trong bàn phím, chưa nằm trong thư viện.", "This macro is in the keyboard but not in your library."), 12.0, F_REG, p.sub, w - 130.0, line_h(12.0)) }
+                btn(mut v, "keep", tr(s, "Lưu vào thư viện", "Save to library"), p, .Hug, 32.0, macro_send(.Adopt { slot }))
+            }
+        }
+    }
+    let some = false
+    v.col("list", ui.Box { gap: 2.0 }) { mut v =>
+        for m in s.macros.macros {
+            if m.steps.is_empty() { continue }
+            some = true
+            option_row(mut v, "m${m.id}", macro_title(s, m), macro_time(s, m.length_ms()), m.id == playing, p, macro_send(.Assign { id: m.id }))
+        }
+    }
+    if !some { kb_hint(mut v, "none", tr(s, "Thư viện chưa có macro nào để gán.", "There is no macro in your library to assign yet."), 12.5, w, p) }
+    v.row("more", ui.Box { gap: 6.0 }) { mut v =>
+        macro_button(mut v, "new", .Plus, tr(s, "Macro mới", "New macro"), .Fill, p, macro_send(.New))
+        if some { btn(mut v, "edit", tr(s, "Mở thư viện", "Open library"), p, .Fill, 34.0, if playing > 0 { macro_send(.Select { id: playing }) } else { macro_send(.Open { on: true }) }) }
+    }
+}

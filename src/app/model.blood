@@ -109,6 +109,9 @@ struct State {
     /// Demo chosen in the settings: connected devices do not end it.
     demo_kept: bool = false
     settings: bool = false
+    /// The macros of the app and the page that edits them, see app/macros.blood and app/macro_desk.blood.
+    macros: MacroLibrary = MacroLibrary {}
+    desk: MacroDesk = MacroDesk {}
     message: str = ""
     message_error: bool = false
 }
@@ -118,6 +121,7 @@ struct Ask { title: str = "", body: str = "", ok: str = "", danger: bool = false
 
 enum Msg {
     Kb { edit: KbEdit }
+    Macro { edit: MacroEdit }
     Ask { ask: Ask }
     /// The typed DPI value; `.None` leaves the text field.
     DpiEdit { text: Option<str> }
@@ -181,6 +185,7 @@ fn select_device(mut s: State, id: str) {
         s.message = ""
     }
     s.settings = false
+    close_desk(mut s)
 }
 
 fn command(id: str, op: str, args: str) -> str {

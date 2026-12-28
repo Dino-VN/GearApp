@@ -14,13 +14,14 @@ fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
                 icon(mut v, "logo", .Logo, 28.0, p.accent)
                 say(mut v, "name", "GearApp", 17.0, F_BOLD, p.ink)
             }
-            if s.settings {
+            if s.settings || s.desk.open {
                 settings_back(s, p, mut v)
                 drag_area(mut v)
             } else {
                 if s.demo { demo_badge(p, mut v) }
                 drag_area(mut v)
                 if s.news_due { header_pill(mut v, "news", .Gift, tr(s, "Có gì mới", "What’s new"), .News { open: true }, .News { open: false }, p) }
+                btn_ghost(mut v, "macros", .Some(Icon.Macro), "Macro", p.sub, p.paper, p, macro_send(.Open { on: true }))
                 guide_entry(s, p, mut v)
                 if s.demo { btn_ghost(mut v, "exit-demo", .Some(Icon.Exit), tr(s, "Thoát Demo", "Exit Demo"), p.ink, p.paper, p, .Demo) }
                 v.stack("gear", ui.Box { w: px(32.0), h: px(32.0) }) { mut v =>
@@ -36,14 +37,14 @@ fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
 
 fn settings_back(s: State, p: Palette, mut v: ui.View<Msg>) {
     let name = tr(s, "Thiết bị", "Devices")
-    for d in s.snapshot.devices { if d.id == s.selected { name = device_title(d) } }
+    if s.settings && s.desk.open { name = "Macro" } else { for d in s.snapshot.devices { if d.id == s.selected { name = device_title(d) } } }
     vline(mut v, "line", 18.0, p.edge)
     let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(blend(p.paper, p.hover, p.hover_a)), transition: .Snap })
     v.row("back", ui.Box { style: st, w: .Hug, h: px(32.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
         icon(mut v, "i", .ChevronLeft, 16.0, p.mut_text)
         say(mut v, "t", name, 13.5, F_SEMI, p.ink)
     }
-    v.on_click(.Settings)
+    v.on_click(if s.settings { .Settings } else { macro_send(.Open { on: false }) })
 }
 
 fn demo_badge(p: Palette, mut v: ui.View<Msg>) {

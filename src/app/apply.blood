@@ -122,10 +122,13 @@ fn apply_keyboard(mut d: Device, op: str, a: std.json.Value) -> bool {
         "KbSetDks" | "KbSetModTap" | "KbSetToggleKey" | "KbClearAdvancedKey" => return apply_advanced(mut d, op, std.num.min(slot, 127), a)
         "KbWriteMacro" => {
             let data = arg_json(a, "macro_data")
-            if data.is_empty() { return false }
-            d.t.insert("macros.${std.num.min(arg(a, "macro_slot"), 15)}", data)
+            let place = arg(a, "macro_slot", 255)
+            if data.is_empty() || place >= macro_room(d) { return false }
+            d.t.insert("macros.$place", data)
+            put(mut d, "macro_ids.$place", arg(a, "macro_id"))
         }
-        "KbFactoryReset" | "KbCalibrateStart" | "KbSetMagnetismReport" | "RefreshDevice" | "SyncDeviceOnOpen" => {}
+        "KbFactoryReset" => for i in 0..macro_room(d) { let _old = d.n.remove("macro_ids.$i") }
+        "KbCalibrateStart" | "KbSetMagnetismReport" | "RefreshDevice" | "SyncDeviceOnOpen" => {}
         _ => return false
     }
     true

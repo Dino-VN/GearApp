@@ -47,7 +47,7 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         kb_group(mut v, "empty", p) { mut v =>
             v.row("hint", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 icon(mut v, "i", .Keymap, 22.0, p.accent)
-                kb_hint(mut v, "t", tr(s, "Chọn một hoặc nhiều phím trên bàn phím bên trái, rồi chọn chức năng mới ở đây.", "Select one or more keys on the board, then choose their new function here."), 12.5, w - 32.0, p)
+                kb_hint(mut v, "t", if pick(s, "kb.cat") == CAT_MACRO { tr(s, "Chọn phím trên bàn phím bên trái, rồi chọn macro cho phím đó ở đây.", "Select a key on the board, then choose its macro here.") } else { tr(s, "Chọn một hoặc nhiều phím trên bàn phím bên trái, rồi chọn chức năng mới ở đây.", "Select one or more keys on the board, then choose their new function here.") }, 12.5, w - 32.0, p)
             }
         }
         kb_group(mut v, "changed", p) { mut v =>
@@ -68,7 +68,7 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let own = now == kb_factory(d, first, layer)
     let e = entry_bytes(now)
     let is_key = e[0] == 0 && e[2] != 0 && e[3] == 0
-    let value = if mixed { tr(s, "Nhiều chức năng", "Several functions") } else if now == NO_KEY_ENTRY { if layer { tr(s, "Mặc định của máy", "Keyboard default") } else { tr(s, "Đã tắt", "Off") } } else { kb_label(now, "") }
+    let value = if mixed { tr(s, "Nhiều chức năng", "Several functions") } else if now == NO_KEY_ENTRY { if layer { tr(s, "Mặc định của máy", "Keyboard default") } else { tr(s, "Đã tắt", "Off") } } else { key_does(s, d, now, "") }
     let (state, tint) = if mixed { (tr(s, "Chọn một chức năng để gán cho tất cả", "Choose one function for all of them"), p.sub) }
         else if own { (tr(s, "Mặc định", "Default"), p.sub) }
         else if layer && is_builtin_fn(now) { (tr(s, "Phím tắt Fn có sẵn trong bàn phím", "Fn shortcut built into the keyboard"), p.charge) }
@@ -86,6 +86,10 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         cats.push(3)
         names.push(tr(s, "Chức năng", "Functions"))
     }
+    if macro_room(d) > 0 {
+        cats.push(CAT_MACRO)
+        names.push("Macro")
+    }
     let cat = pick(s, "kb.cat")
     let at: u64 = 0
     for i in 0..cats.len() { if cats[i] == cat { at = i } }
@@ -99,6 +103,8 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             mods_row(s, mut v, w, mods, is_key || mixed, p) { bit => kb_send(.HoldWith { bit }) }
             capture_button(s, mut v, pick(s, "record") == 1, p, kb_pick("record", if pick(s, "record") == 1 { 0 } else { 1 }), kb_pick("record", 0)) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
             shortcut_row(s, mut v, w, mods, sel, p) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
+        } else if cats[at] == CAT_MACRO {
+            macro_choices(s, d, if mixed { "" } else { now }, w, p, mut v)
         } else {
             let groups = action_groups(s, d, cats[at])
             for g in 0..groups.len() {
@@ -135,7 +141,7 @@ fn changed_rows(s: State, d: Device, layer: bool, slots: [u64], p: Palette, mut 
                 let slot = slots[i]
                 if i > 0 { hline(mut v, "l$i", p.edge) }
                 v.row("r$slot", ui.Box { h: px(44.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    say_fill(mut v, "t", "${kb_name(d, slot)}  →  ${kb_label(kb_bound(d, slot, layer), tr(s, "Đã tắt", "Off"))}", 12.5, F_MED, p.ink)
+                    say_fill(mut v, "t", "${kb_name(d, slot)}  →  ${key_does(s, d, kb_bound(d, slot, layer), tr(s, "Đã tắt", "Off"))}", 12.5, F_MED, p.ink)
                     btn(mut v, "back", tr(s, "Khôi phục", "Restore"), p, .Hug, 26.0, kb_send(.Restore { slots: [slot], all: false }))
                 }
             }

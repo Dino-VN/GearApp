@@ -241,3 +241,80 @@ fn ry_key_at(table: [u8], slot: u64) -> str {
 
 /// Tables of the Ry5088 options and of its Fn layers number the systems differently.
 fn ry_fn_system(option: u64) -> u8 { match option { 1 => 1, 2 => 3, 3 => 2, _ => 0 } }
+
+// ---- macros
+//
+// 256 bytes for each: how often to play, then events of a HID usage or mouse button and its wait, then zeros.
+// Waits of 1 to 127 ms share a byte with the direction, others take two more.
+
+/// What fits into the four reports of a macro: a fifth would run into the macro after it.
+const RY_MACRO_ROOM: u64 = 224
+/// The zeros at the end. The firmware keeps older bytes behind them.
+const RY_MACRO_END: u64 = 4
+
+fn ry_short(ms: u64) -> bool { ms >= 1 && ms <= 127 }
+
+/// How many bytes a macro takes, as `macro_data` writes it.
+fn ry_macro_size(m: Macro) -> u64 {
+    let n = 2 + RY_MACRO_END
+    for i in 0..m.steps.len() { n += if ry_short(m.wait(i)) { 2 } else { 4 } }
+    n
+}
+
+/// `[]` for steps this keyboard cannot play, or too many of them.
+fn ry_macro_encode(data: str) -> Vec<u8> {
+    let .Some(m) = macro_of(data) else { return [] }
+    if ry_macro_size(m) > RY_MACRO_ROOM || !steps_ok(m.steps) { return [] }
+    let times = std.num.clamp(m.times, 1, MACRO_TIMES_MAX)
+    let out: Vec<u8> = [(times % 256).to_u8(), (times / 256).to_u8()]
+    for one in m.steps {
+        if one.key < 4 || one.key > 244 || one.ms > 65535 { return [] }
+        let way: u8 = if one.down { 128 } else { 0 }
+        out.push(one.key.to_u8())
+        if ry_short(one.ms) { out.push(way + one.ms.to_u8()); continue }
+        for b in [way, (one.ms % 256).to_u8(), (one.ms / 256).to_u8()] { out.push(b) }
+    }
+    for _ in 0..RY_MACRO_END { out.push(0) }
+    move out
+}
+
+/// Where the event at `at` ends, `at` itself for the end of the macro. 249 moves the pointer.
+fn ry_macro_next(raw: [u8], at: u64) -> u64 {
+    if at + 1 >= raw.len() || raw[at] is 0 | 255 { return at }
+    at + if raw[at] == 249 || raw[at + 1] % 128 == 0 { 4 } else { 2 }
+}
+
+fn ry_macro_ends(raw: [u8]) -> bool {
+    let at: u64 = 2
+    loop {
+        let next = ry_macro_next(raw, at)
+        if next == at { return at < raw.len() }
+        at = next
+        if at >= raw.len() { return false }
+    }
+}
+
+/// `""` for an empty place, "?" for something the app cannot show.
+fn ry_macro_text(raw: [u8]) -> str {
+    let m = Macro { times: std.num.max(ry_le(raw, 0), 1) }
+    let at: u64 = 2
+    loop {
+        let next = ry_macro_next(raw, at)
+        if next == at { break }
+        if next > raw.len() || raw[at] < 4 || raw[at] > 244 { return "?" }
+        let ms = if next == at + 2 { (raw[at + 1] % 128).to_u64() } else { ry_le(raw, at + 2) }
+        m.steps.push(MacroStep { key: raw[at].to_u64(), down: raw[at + 1] >= 128, ms })
+        at = next
+    }
+    if m.steps.is_empty() { "" } else { macro_data(m) }
+}
+
+/// 0: place and page, as most firmware wants it. 1: some FUN60 firmware reads as if a place had 512 bytes.
+/// 2: the R98 counts pages through all places.
+fn ry_macro_request(slot: u64, page: u64, way: u64) -> Vec<u8> {
+    match way {
+        1 => [0x8b, (slot / 2).to_u8(), (slot % 2 * 4 + page).to_u8()]
+        2 => [0x8b, 0, (slot * 4 + page).to_u8()]
+        _ => [0x8b, slot.to_u8(), page.to_u8()]
+    }
+}
