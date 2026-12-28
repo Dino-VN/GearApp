@@ -1,0 +1,247 @@
+/// Macros in the memory of a mouse. Each button has a place of its own there, so writing a macro and
+/// giving it to a button is one command, `SetButtonMacro`.
+namespace gearapp
+
+const COMPX_MACROS: u64 = 768
+const COMPX_MACRO_SIZE: u64 = 384
+const BIT_MACROS: u64 = 113
+const BIT_MACRO_SIZE: u64 = 430
+const SHARK_MACRO: u8 = 9
+
+/// How many presses and releases the mouse remembers for a button, 0 when the app cannot write macros to it.
+fn mouse_macro_room(d: Device) -> u64 {
+    if mouse_slot_list(d).is_empty() { return 0 }
+    match txt(d, "usb_kind") {
+        "COMPX" | "BitMouse" => 70
+        "Shark" => if num(d, "shark_model") is 0x55 | 0x07 | 0x4d && !txt(d, "shark_layout").is_empty() { 50 } else { 0 }
+        // A demo mouse.
+        "" => if flag(d, "is_logitech") { 0 } else { 70 }
+        _ => 0
+    }
+}
+
+/// How often a mouse can play a macro for one click.
+fn mouse_macro_times(d: Device) -> u64 { match txt(d, "usb_kind") { "BitMouse" => 99, "Shark" => 255, _ => 250 } }
+
+/// How much of that room a macro takes. Long waits cost an Attack Shark a second place.
+fn mouse_macro_need(d: Device, m: Macro) -> u64 {
+    let n: u64 = 0
+    let shark = txt(d, "usb_kind") == "Shark"
+    for one in m.played() { n += if shark && one.ms > 1279 { 2 } else { 1 } }
+    n
+}
+
+/// The X3 was seen to ignore macros that count.
+fn mouse_macro_mode(d: Device, mode: u64) -> bool { mode != PLAY_TIMES || txt(d, "usb_kind") != "Shark" || num(d, "shark_model") != 0x4d }
+
+/// What a mouse remembers of a macro, as the argument of `SetButtonMacro`: here the button does not know the mode.
+fn mouse_macro_data(m: Macro) -> str { "{\"mode\":${m.mode},${macro_data(m)[1..]}" }
+
+fn mouse_macro_args(slot: u64, id: u64, data: str, now: bool) -> str {
+    "{\"slot\":${std.json.encode(mouse_slots()[slot])},\"macro_id\":$id,\"macro_data\":$data${if now { ",\"now\":true" } else { "" }}}"
+}
+
+fn mouse_macro_request(d: Device, args: str) -> Option<MouseArgs> {
+    let a = std.json.Value.parse(args) ?? return .None
+    let slot = mouse_slot_index(if a.get_view("slot") is .Some(v) { v.as_str() ?? "" } else { "" })
+    let data = arg_json(a, "macro_data")
+    let m = macro_of(data)?
+    if !mouse_slot_list(d).contains(slot) || mouse_macro_need(d, m) > mouse_macro_room(d) { return .None }
+    if m.mode > PLAY_HOLD || !mouse_macro_mode(d, m.mode) || !steps_ok(m.steps) { return .None }
+    for one in m.steps { if one.key < 4 || (one.key > 231 && one.key < MACRO_MOUSE) || one.key > MACRO_MOUSE + 4 || one.ms > MACRO_WAIT_MAX { return .None } }
+    .Some(MouseArgs { slot, bind: MouseBind { name: "Macro", id: arg(a, "macro_id"), data } })
+}
+
+/// The buttons are about to be read again.
+fn mouse_drop_macros(mut d: Device) { for k in 0..mouse_slots().len() { mouse_drop_macro(mut d, k) } }
+
+fn mouse_drop_macro(mut d: Device, k: u64) {
+    let _data = d.t.remove("macros.$k")
+    let _id = d.n.remove("macro_ids.$k")
+}
+
+/// Takes in what a button of the mouse plays, nothing for steps the app does not know.
+fn mouse_keep_macro(mut d: Device, k: u64, m: Macro) {
+    d.t.insert("binding_$k", "Macro")
+    if !m.steps.is_empty() && steps_ok(m.steps) { d.t.insert("macros.$k", mouse_macro_data(m)) }
+}
+
+// Left, right, middle, back, forward: one bit each in the reports of a mouse. 0 for something else.
+fn mouse_bit(key: u64) -> u64 { if key >= MACRO_MOUSE && key < MACRO_MOUSE + 5 { [1u64, 2, 4, 8, 16][key - MACRO_MOUSE] } else { 0 } }
+
+fn mouse_of_bit(bits: u64) -> u64 {
+    for i in 0..5u64 { if bits == [1u64, 2, 4, 8, 16][i] { return MACRO_MOUSE + i } }
+    0
+}
+
+// ---- COMPX: a name of up to 30 letters, then the number of steps, five bytes for each and a checksum.
+
+fn compx_macro_record(m: Macro) -> Vec<u8> {
+    let out: Vec<u8> = [mbyte(m.steps.len())]
+    let bits = [1u64, 2, 4, 8, 16, 32, 64, 128]
+    for one in m.steps {
+        let kind = if one.key >= MACRO_MOUSE { 4u64 } else if one.key >= 224 { 0 } else { 1 }
+        out.push(mbyte((if one.down { 0x80u64 } else { 0x40 }) + kind))
+        out.push(mbyte(match kind { 4 => mouse_bit(one.key), 0 => bits[one.key - 224], _ => one.key }))
+        out.push(0)
+        out.push(mbyte(one.ms / 256))
+        out.push(mbyte(one.ms))
+    }
+    let crc = compx_crc(out)
+    out.push(crc)
+    move out
+}
+
+fn compx_macro_run(m: Macro) -> u8 { match m.mode { 1 => 253, 2 => 254, _ => mbyte(std.num.clamp(m.times, 1, 250)) } }
+
+fn compx_set_macro(h: u64, slot: u64, data: str) -> bool needs { MousePort } {
+    let .Some(m) = macro_of(data) else { return false }
+    if slot > 5 { return false }
+    // Another program may have given the place of this button to another one.
+    let taken: Vec<u64> = []
+    for pair in 0..3u64 {
+        let block = compx_read(h, 96 + pair * 8, 8)
+        if block.is_empty() { return false }
+        for side in 0..2u64 { if block[side * 4] == 6 && pair * 2 + side != slot { taken.push(mval(block, side * 4 + 1)) } }
+    }
+    let place = slot
+    if taken.contains(slot) { for i in 0..6u64 { if !taken.contains(i) { place = i; break } } }
+    let raw = Vec.filled<u8>(31, 0xff)
+    let name = [7u8, 0x47, 0x65, 0x61, 0x72, 0x41, 0x70, 0x70]
+    for i in 0..name.len() { raw[i] = name[i] }
+    for b in compx_macro_record(m) { raw.push(b) }
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.num.min(at + 10, raw.len())
+        if !compx_store(h, COMPX_MACROS + place * COMPX_MACRO_SIZE + at, raw[at..end]) { return false }
+        at = end
+    }
+    let entry: Vec<u8> = [6, mbyte(place), compx_macro_run(m)]
+    let crc = compx_crc(entry)
+    entry.push(crc)
+    compx_store(h, 96 + slot * 4, entry)
+}
+
+/// The macro in a place; without steps when there is none, or one with steps the app does not know.
+fn compx_read_macro(h: u64, place: u64, run: u64) -> Macro needs { MousePort } {
+    let m = Macro { mode: match run { 253 | 255 => PLAY_TOGGLE, 254 => PLAY_HOLD, _ => PLAY_TIMES } }
+    if m.mode == PLAY_TIMES { m.times = std.num.max(run, 1) }
+    if place > 11 { return move m }
+    let base = COMPX_MACROS + place * COMPX_MACRO_SIZE + 31
+    let raw = compx_read(h, base, 10)
+    if raw.is_empty() || raw[0] == 0 || raw[0] > 70 { return move m }
+    let size = 2 + mval(raw, 0) * 5
+    while raw.len() < size {
+        let more = compx_read(h, base + raw.len(), 10)
+        if more.is_empty() { return move m }
+        for b in more { raw.push(b) }
+    }
+    if compx_crc(raw[..size - 1]) != raw[size - 1] { return move m }
+    for i in 0..mval(raw, 0) {
+        let at = 1 + i * 5
+        let code = mval(raw, at + 1)
+        let key = match (raw[at] & 15) {
+            0 => { let k = 0u64; for b in 0..8u64 { if code == (1u64 << b) { k = 224 + b } }; k }
+            1 => if code >= 4 && code < 232 { code } else { 0 }
+            4 => mouse_of_bit(code)
+            _ => 0
+        }
+        if key == 0 { m.steps = []; return move m }
+        m.steps.push(MacroStep { key, down: raw[at] >= 128, ms: mbe(raw, at + 3) })
+    }
+    move m
+}
+
+// ---- BitMouse: one frame for each step; the last one names the macro and gives it to the button.
+
+fn bit_set_macro(h: u64, target: u8, slot: u64, data: str) -> bool needs { MousePort } {
+    let .Some(m) = macro_of(data) else { return false }
+    if slot > 5 { return false }
+    let start: u8 = match m.mode { 1 => 3, 2 => 1, _ => 4 }
+    for i in 0..m.steps.len() {
+        let one = m.steps[i].clone()
+        let bits = mouse_bit(one.key)
+        let last = i + 1 == m.steps.len()
+        let frame = [
+            mbyte(slot), mbyte(i), if bits > 0 { 1 } else { 0 }, if one.down { 0 } else { 1 }, mbyte(if bits > 0 { bits } else { one.key }), 0
+            mbyte(one.ms), mbyte(one.ms / 256), if last { mbyte(slot + 1) } else { 0 }, start, mbyte(std.num.clamp(m.times, 1, 99)),
+        ]
+        if bit_call(h, target, 6, 14, 11, frame).is_empty() { return false }
+        MousePort.wait(15)
+    }
+    true
+}
+
+fn bit_read_macro(h: u64, target: u8, slot: u64) -> Macro needs { MousePort } {
+    let base = BIT_MACROS + slot * BIT_MACRO_SIZE
+    let raw = bit_read(h, target, base, 10)
+    if raw.is_empty() || raw[0] == 0 || raw[0] > 4 { return Macro {} }
+    let m = Macro { mode: match raw[0] { 1 => PLAY_HOLD, 4 => PLAY_TIMES, _ => PLAY_TOGGLE } }
+    if m.mode == PLAY_TIMES { m.times = std.num.clamp(mval(raw, 1), 1, 99) }
+    for i in 0..70u64 {
+        let at = 2 + i * 6
+        while raw.len() < at + 6 {
+            let more = bit_read(h, target, base + raw.len(), 10)
+            if more.is_empty() { return Macro { mode: m.mode, times: m.times } }
+            for b in more { raw.push(b) }
+        }
+        let code = mval(raw, at + 2)
+        if raw[at] == 0 && raw[at + 1] == 0 && code == 0 { break }
+        // The mouse keeps the bits of a released button turned over.
+        let key = if raw[at] == 1 { if raw[at + 1] == 1 && mouse_of_bit(code) == 0 { mouse_of_bit(255 - code) } else { mouse_of_bit(code) } } else if raw[at] == 0 && code >= 4 && code < 232 { code } else { 0 }
+        if key == 0 || raw[at + 1] > 1 { m.steps = []; break }
+        m.steps.push(MacroStep { key, down: raw[at + 1] == 0, ms: mle(raw, at + 4) })
+    }
+    move m
+}
+
+// ---- Attack Shark: one block of 128 bytes in three reports. It cannot be read back.
+
+/// The place of the macro of a button: that of its key entry, counted from 1. Place 0 never plays.
+fn shark_macro_id(d: Device, slot: u64) -> u64 { (shark_key_at(d, slot) - 3) / 3 + 1 }
+
+fn shark_macro_block(m: Macro) -> Vec<u8> {
+    let b = Vec.filled<u8>(128, 0)
+    b[0] = match m.mode { 1 => 1, 2 => 2, _ => 0 }
+    b[4] = mbyte(std.num.clamp(m.times, 1, 255))
+    let name = [0x47u8, 0x65, 0x61, 0x72, 0x41, 0x70, 0x70]
+    for i in 0..name.len() { b[5 + i] = name[i] }
+    let at: u64 = 26
+    for one in m.steps {
+        let way: u64 = if one.down { 0 } else { 128 }
+        let code = mbyte(if one.key >= MACRO_MOUSE { one.key + 1 } else { one.key })
+        let ms = std.num.clamp(one.ms, 10, 50000)
+        if at + (if ms > 1279 { 4u64 } else { 2 }) > 126 { return [] }
+        b[at + 1] = code
+        if ms <= 1279 { b[at] = mbyte(way + ms / 10); at += 2; continue }
+        b[at] = mbyte(way + ms % 200 / 10)
+        b[at + 2] = mbyte(ms / 200)
+        b[at + 3] = 3
+        at += 4
+    }
+    b[25] = mbyte((at - 26) / 2)
+    let sum: u64 = 0
+    for i in 0..126u64 { sum += mval(b, i) }
+    b[126] = mbyte(sum / 256)
+    b[127] = mbyte(sum)
+    move b
+}
+
+fn shark_put_macro(h: u64, d: Device, slot: u64, data: str) -> bool needs { MousePort } {
+    let .Some(m) = macro_of(data) else { return false }
+    let block = shark_macro_block(m)
+    if block.is_empty() { return false }
+    let id = mbyte(shark_macro_id(d, slot))
+    for page in 0..3u64 {
+        let frame = Vec.filled<u8>(64, 0)
+        frame[0] = SHARK_MACRO
+        // The program of the X3 tells how much of the last report counts, that of the X11 does not.
+        frame[1] = if page == 2 && txt(d, "shark_layout") != "table" { 12 } else { 64 }
+        frame[2] = id
+        frame[3] = mbyte(page)
+        for i in 0..(if page == 2 { 8u64 } else { 60 }) { frame[4 + i] = block[page * 60 + i] }
+        if !shark_set(h, frame) { return false }
+        MousePort.wait(if flag(d, "is_wired") { 20 } else { 80 })
+    }
+    true
+}

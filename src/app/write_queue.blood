@@ -25,6 +25,8 @@ fn write_key(request: Request) -> str {
     let part = match request.op {
         "SetStageDpi" | "SetStageColor" => "${arg(a, "stage_index")}"
         "SetButtonBinding" => arg_json(a, "slot")
+        // A button does one thing: the two replace each other.
+        "SetButtonMacro" => return "${request.id}|SetButtonBinding|${arg_json(a, "slot")}"
         "KbSetKeyMagnetism" | "KbSetKeyBinding" | "KbSetFnKeyBinding" => "${arg(a, "matrix_index")}"
         "KbSetDks" | "KbSetModTap" | "KbSetToggleKey" | "KbClearAdvancedKey" => return "${request.id}|advanced|${arg(a, "matrix_index")}"
         "KbSetSocdPair" => {

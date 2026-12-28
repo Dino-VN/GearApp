@@ -253,6 +253,7 @@ fn shark_bind(b: [u8]) -> MouseBind {
     let name = match b[0] {
         1 => "Disabled", 2 => "LeftClick", 3 => "RightClick", 4 => "MiddleClick", 5 => "SideBack", 6 => "SideForward", 7 => "DoubleClick"
         9 => "ScrollUp", 10 => "ScrollDown", 11 => "ScrollLeft", 12 => "ScrollRight", 13 => "DpiCycle", 14 => "DpiUp", 15 => "DpiDown"
+        0x12 => "Macro"
         0x11 => return MouseBind { name: "KeyCombo", mods: mval(b, 1), key: mval(b, 2) }
         0x16 => "PrevTrack", 0x17 => "NextTrack", 0x18 => "PlayPause", 0x1a => "Mute", 0x1b => "VolumeUp", 0x1c => "VolumeDown"
         _ => "Other"
@@ -266,6 +267,7 @@ fn shark_key_entry(bind: MouseBind) -> Vec<u8> {
         "Disabled" => 1, "LeftClick" => 2, "RightClick" => 3, "MiddleClick" => 4, "SideBack" => 5, "SideForward" => 6, "DoubleClick" => 7
         "ScrollUp" => 9, "ScrollDown" => 10, "ScrollLeft" => 11, "ScrollRight" => 12, "DpiCycle" => 13, "DpiUp" => 14, "DpiDown" => 15
         "KeyCombo" => return [0x11, mbyte(bind.mods), mbyte(bind.key)]
+        "Macro" => return [0x12, 0, mbyte(bind.key)]
         "PrevTrack" => 0x16, "NextTrack" => 0x17, "PlayPause" => 0x18, "Mute" => 0x1a, "VolumeUp" => 0x1b, "VolumeDown" => 0x1c
         _ => return []
     }
@@ -511,7 +513,7 @@ fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
             b[4] = mbyte((mval(b, 4) & 0xf0) + [5u64, 3, 1][a.speed])
             b[5] = mbyte((mval(b, 5) & 0xf0) + bright)
         }
-        "SetButtonBinding" => {
+        "SetButtonBinding" | "SetButtonMacro" => {
             let entry = shark_key_entry(a.bind)
             let at = shark_key_at(d, a.slot)
             for i in 0..3u64 { b[at + i] = entry[i] }
@@ -551,13 +553,14 @@ fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs {
         frame = [SHARK_RATE, 9, 1, mbyte(code), mbyte(255 - code), 0, 0, 0, 0]
     } else {
         // Every edit starts from what the mouse has, so that everything else survives.
-        let id = if op == "SetButtonBinding" { SHARK_KEYS } else if op is "SetSleep" | "SetDebounceMs" | "SetDpiLed" { SHARK_LIGHT } else { SHARK_DPI }
+        let id = if op is "SetButtonBinding" | "SetButtonMacro" { SHARK_KEYS } else if op is "SetSleep" | "SetDebounceMs" | "SetDpiLed" { SHARK_LIGHT } else { SHARK_DPI }
         let old = shark_kept(d, id)
         if old.is_empty() { old = shark_ask(h, id, wired) }
         if old.is_empty() { return false }
+        if op == "SetButtonMacro" { request.bind.key = shark_macro_id(d, request.slot) }
         frame = shark_edit(d, op, request, move old)
     }
-    if frame.is_empty() { return false }
+    if frame.is_empty() || (op == "SetButtonMacro" && !shark_put_macro(h, d, request.slot, request.bind.data)) { return false }
     match shark_put(h, m, frame, wired, num(d, "shark_mute") > 1) {
         .Failed => {
             // Read anew before the next edit.

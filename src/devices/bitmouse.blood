@@ -262,7 +262,12 @@ fn bit_led_data(enabled: bool, mode: u64, brightness: u64, speed: u64) -> Vec<u8
 fn bit_read_buttons(h: u64, mut d: Device) needs { MousePort } {
     let raw = bit_read_span(h, bit_target(d), 82, 3)
     if raw.len() < 30 { return }
+    mouse_drop_macros(mut d)
     for k in 0..6u64 {
+        if raw[k * 5] == 4 {
+            mouse_keep_macro(mut d, k, bit_read_macro(h, bit_target(d), k))
+            continue
+        }
         let bind = bit_decode_key(raw[k * 5..k * 5 + 5])
         if bind.name.is_empty() { bind = mouse_default_bind(k, false) }
         d.t.insert("binding_$k", mouse_bind_text(bind))
@@ -403,6 +408,7 @@ fn bit_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort 
             bit_set(h, t, 31, [0u64, 4, 5][a.mode])
         }
         "SetButtonBinding" => bit_set_button(h, t, a.slot, a.bind)
+        "SetButtonMacro" => bit_set_macro(h, t, a.slot, a.bind.data)
         _ => false
     }
 }

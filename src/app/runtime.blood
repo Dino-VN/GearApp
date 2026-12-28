@@ -258,7 +258,7 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         .Rejected { id, op } => {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
-            if op == "KbWriteMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
+            if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)

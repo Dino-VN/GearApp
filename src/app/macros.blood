@@ -5,8 +5,10 @@ namespace gearapp
 
 /// HID usages 4 to 231 are keys, `MACRO_MOUSE` and the four after it the mouse buttons left, right,
 /// middle, back and forward. `ms`: the wait after this step.
+/// A step with `text` types all of it: it stays one step here and becomes keys on its way to a device.
+/// `pace`: how long each of its keys is held, and the wait after it.
 @derive(std.Json, Eq)
-struct MacroStep { key: u64, down: bool, ms: u64 = 0 }
+struct MacroStep { key: u64, down: bool, ms: u64 = 0, text: str = "", pace: u64 = 0 }
 
 const MACRO_MOUSE: u64 = 240
 const MACRO_WAIT_MAX: u64 = 60000
@@ -85,23 +87,43 @@ fn MacroLibrary.free_name(lib: MacroLibrary) -> str {
 /// The wait after step `i` as it is played.
 fn Macro.wait(m: Macro, i: u64) -> u64 { if m.fixed > 0 { m.fixed } else { m.steps[i].ms } }
 
+/// The steps as a device plays them: texts as keys, every wait as it is.
+fn Macro.played(m: Macro) -> Vec<MacroStep> {
+    let out: Vec<MacroStep> = []
+    for i in 0..m.steps.len() {
+        let one = m.steps[i].clone()
+        if !one.down || one.text.is_empty() {
+            if one.key != 0 { one.ms = m.wait(i); out.push(move one) }
+            continue
+        }
+        let (keys, _) = text_keys(one.text, one.pace)
+        let last = keys.len()
+        for k in 0..last {
+            let key = keys[k].clone()
+            if m.fixed > 0 { key.ms = m.fixed } else if k + 1 == last { key.ms = one.ms }
+            out.push(move key)
+        }
+    }
+    move out
+}
+
 fn Macro.length_ms(m: Macro) -> u64 {
     let sum: u64 = 0
-    for i in 0..m.steps.len() { sum += m.wait(i) }
+    for one in m.played() { sum += one.ms }
     sum
 }
 
 /// What a device plays, as the argument of `KbWriteMacro`. `times` only counts in the mode that has it.
 fn macro_data(m: Macro) -> str {
     let parts: Vec<str> = []
-    for i in 0..m.steps.len() { parts.push("[${m.steps[i].key},${if m.steps[i].down { "1" } else { "0" }},${m.wait(i)}]") }
+    for one in m.played() { parts.push("[${one.key},${if one.down { "1" } else { "0" }},${one.ms}]") }
     "{\"times\":${if m.mode == PLAY_TIMES { std.num.max(m.times, 1) } else { 1u64 }},\"steps\":[${std.text.join(parts, ",")}]}"
 }
 
 /// The other way round. `.None` for anything a device holds that is not a macro the app can show.
 fn macro_of(data: str) -> Option<Macro> {
     let a = std.json.Value.parse(data) ?? return .None
-    let out = Macro { times: std.num.max(arg(a, "times"), 1) }
+    let out = Macro { mode: arg(a, "mode"), times: std.num.max(arg(a, "times"), 1) }
     let .Some(steps) = a.get_view("steps") else { return .None }
     for i in 0..steps.len() {
         let step = steps.at_view(i) ?? continue
@@ -115,7 +137,7 @@ fn macro_of(data: str) -> Option<Macro> {
 /// Every release needs its press before it, and nothing stays pressed at the end.
 fn steps_ok(steps: Vec<MacroStep>) -> bool {
     let held: Vec<u64> = []
-    for one in steps {
+    for one in (Macro { steps: steps.clone() }).played() {
         if one.down == held.contains(one.key) { return false }
         if one.down { held.push(one.key) } else { held.retain { k => k != one.key } }
     }
@@ -123,10 +145,10 @@ fn steps_ok(steps: Vec<MacroStep>) -> bool {
 }
 
 @derive(Copy, Eq)
-enum RowKind { Tap, Press, Release }
+enum RowKind { Tap, Press, Release, Text }
 
 /// A line of the step list. A key let go right after its press is one line, "tap".
-/// `hold`: how long a tap lasts; `wait`: the pause after the line; `depth`: keys held around it.
+/// `hold`: how long a tap or each key of a text lasts; `wait`: the pause after the line; `depth`: keys held around it.
 @derive(Copy, Eq)
 struct MacroRow { at: u64, count: u64, kind: RowKind, key: u64, hold: u64, wait: u64, depth: u64 }
 
@@ -136,6 +158,11 @@ fn macro_rows(m: Macro) -> Vec<MacroRow> {
     let i: u64 = 0
     while i < m.steps.len() {
         let (key, down) = (m.steps[i].key, m.steps[i].down)
+        if key == 0 {
+            out.push(MacroRow { at: i, count: 1, kind: .Text, key, hold: if m.fixed > 0 { m.fixed } else { m.steps[i].pace }, wait: m.wait(i), depth })
+            i += 1
+            continue
+        }
         if down && i + 1 < m.steps.len() && m.steps[i + 1].key == key && !m.steps[i + 1].down {
             out.push(MacroRow { at: i, count: 2, kind: .Tap, key, hold: m.wait(i), wait: m.wait(i + 1), depth })
             i += 2
@@ -172,7 +199,7 @@ fn drop_row(mut m: Macro, index: u64) {
     let row = rows[index]
     let other = m.steps.len()
     match row.kind {
-        .Tap => {}
+        .Tap | .Text => {}
         .Press => for i in (row.at + 1)..m.steps.len() { if other == m.steps.len() && m.steps[i].key == row.key && !m.steps[i].down { other = i } }
         .Release => for i in 0..row.at { if m.steps[i].key == row.key && m.steps[i].down { other = i } }
     }
@@ -189,13 +216,14 @@ fn row_steps(m: Macro, index: u64) -> Vec<MacroStep> {
     let row = rows[index]
     let (from, to) = (row.at, row.at + row.count)
     match row.kind {
-        .Tap => {}
+        .Tap | .Text => {}
         .Press => { to = m.steps.len(); for i in (row.at + 1)..m.steps.len() { if to == m.steps.len() && m.steps[i].key == row.key && !m.steps[i].down { to = i + 1 } } }
         .Release => for i in 0..row.at { if m.steps[i].key == row.key && m.steps[i].down { from = i } }
     }
     let held: Vec<u64> = []
     for i in from..to {
         let one = m.steps[i].clone()
+        if one.key == 0 { out.push(move one); continue }
         if one.down { held.push(one.key) } else if held.contains(one.key) { held.retain { k => k != one.key } } else { continue }
         out.push(move one)
     }
@@ -233,8 +261,13 @@ fn tap_steps(mods: u64, key: u64) -> Vec<MacroStep> {
     move out
 }
 
+const TEXT_PACE: u64 = 20
+
+/// One step that types `text`.
+fn text_step(text: str) -> MacroStep { MacroStep { key: 0, down: true, ms: TAP_WAIT, text: text.clone(), pace: TEXT_PACE } }
+
 /// The taps that write `text` on a US layout, and the characters no key writes.
-fn text_steps(text: str) -> (Vec<MacroStep>, str) {
+fn text_keys(text: str, pace: u64) -> (Vec<MacroStep>, str) {
     let out: Vec<MacroStep> = []
     let left = ""
     let shift = false
@@ -246,10 +279,10 @@ fn text_steps(text: str) -> (Vec<MacroStep>, str) {
             continue
         }
         let upper = needs_shift(c)
-        if upper != shift { out.push(MacroStep { key: 225, down: upper, ms: 10 }) }
+        if upper != shift { out.push(MacroStep { key: 225, down: upper, ms: std.num.min(pace, 10) }) }
         shift = upper
-        out.push(MacroStep { key, down: true, ms: 15 })
-        out.push(MacroStep { key, down: false, ms: 15 })
+        out.push(MacroStep { key, down: true, ms: pace })
+        out.push(MacroStep { key, down: false, ms: pace })
     }
     if shift { out.push(MacroStep { key: 225, down: false, ms: 10 }) }
     (move out, move left)
@@ -299,13 +332,49 @@ fn Recorder.finish(mut r: Recorder, ms: u64) -> Vec<MacroStep> {
 
 // ---- places in a device
 
-/// How many macros the memory of a device takes, 0 when the app cannot write any there.
-fn macro_room(d: Device) -> u64 { if flag(d, "supports_macros") { 16 } else { 0 } }
+/// How many places for macros a device has, 0 when the app cannot write any there. A mouse has one for each button.
+fn macro_room(d: Device) -> u64 {
+    if d.kind == "mouse" { return if mouse_macro_room(d) > 0 { mouse_slots().len() } else { 0 } }
+    if flag(d, "supports_macros") { 16 } else { 0 }
+}
+
+/// The number of a place in the links: every profile of a mouse has macros of its own.
+fn macro_spot(d: Device, slot: u64) -> u64 { if d.kind == "mouse" { num(d, "profile_index") * 16 + slot } else { slot } }
+
+@derive(Eq)
+enum MacroFit {
+    Fits
+    /// Presses and releases, and how many of them there is room for; `room` 0 where that depends on the waits.
+    Long { need: u64, room: u64 }
+    /// The keyboard keeps all macros together and has only room for `room` more presses and releases.
+    Crowded { need: u64, room: u64 }
+    /// The device does not play this mode.
+    Mode
+}
+
+fn macro_fit(lib: MacroLibrary, d: Device, m: Macro) -> MacroFit {
+    if d.kind == "mouse" {
+        let (need, room) = (mouse_macro_need(d, m), mouse_macro_room(d))
+        if need > room { return .Long { need, room } }
+        return if mouse_macro_mode(d, m.mode) { .Fits } else { .Mode }
+    }
+    if table_macros(d) {
+        let room = table_space(d)
+        for slot in 0..macro_room(d) {
+            if macro_owner(lib, d, slot) == m.id { continue }
+            if macro_of(macro_held(lib, d, slot) ?? "") is .Some(other) { room = minus(room, table_need(d, other)) }
+        }
+        let head = table_need(d, Macro {})
+        let need = table_need(d, m)
+        return if need > room { .Crowded { need: need - head, room: minus(room, head) } } else { .Fits }
+    }
+    if ry_macro_size(m) > RY_MACRO_ROOM { .Long { need: m.played().len(), room: 0 } } else { .Fits }
+}
 
 /// The macro of the library in a place of a device, 0 for none or one the app does not know.
 fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
     if d.n.lookup("macro_ids.$slot") is .Some(id) { return id }
-    for l in lib.links { if l.device == d.id && l.slot == slot { return l.id } }
+    for l in lib.links { if l.device == d.id && l.slot == macro_spot(d, slot) { return l.id } }
     0
 }
 
@@ -313,7 +382,9 @@ fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
 /// than what the device answers, as some firmware mixes the places up when they are read.
 fn macro_held(lib: MacroLibrary, d: Device, slot: u64) -> Option<str> {
     if d.n.contains("macro_ids.$slot") { return d.t.lookup("macros.$slot") }
-    for l in lib.links { if l.device == d.id && l.slot == slot { return .Some(l.data.clone()) } }
+    for l in lib.links { if l.device == d.id && l.slot == macro_spot(d, slot) { return .Some(l.data.clone()) } }
+    // These cannot be read, but the first write already replaced all that was in them.
+    if table_macros(d) { for l in lib.links { if l.device == d.id { return .Some("") } } }
     d.t.lookup("macros.$slot")
 }
 
@@ -323,7 +394,7 @@ fn macro_entry(entry: str) -> Option<(u64, u64)> {
     if e[0] == 9 { .Some((e[2], e[1])) } else { .None }
 }
 
-fn macro_bind_entry(mode: u64, slot: u64) -> str { "[9,$mode,$slot,0]" }
+fn macro_bind_entry(d: Device, m: Macro, slot: u64) -> str { if table_macros(d) { table_bind_entry(d, m, slot) } else { "[9,${m.mode},$slot,0]" } }
 
 struct MacroKey { key: u64, layer: bool, slot: u64, mode: u64 }
 
@@ -331,6 +402,10 @@ struct MacroKey { key: u64, layer: bool, slot: u64, mode: u64 }
 fn macro_keys(d: Device) -> Vec<MacroKey> {
     let out: Vec<MacroKey> = []
     if macro_room(d) == 0 { return move out }
+    if d.kind == "mouse" {
+        for i in mouse_slot_list(d) { if txt(d, "binding_$i") == "Macro" { out.push(MacroKey { key: i, layer: false, slot: i, mode: 0 }) } }
+        return move out
+    }
     for key in kb_slots(d) {
         for layer in [false, true] {
             if macro_entry(txt(d, if layer { "fn_keymap.$key" } else { "keymap.$key" })) is .Some((slot, mode)) { out.push(MacroKey { key, layer, slot, mode }) }
@@ -372,7 +447,7 @@ fn macro_place(lib: MacroLibrary, d: Device, m: Macro) -> MacroPlace {
 }
 
 /// Whether a device can be brought up to date now.
-fn macro_ready(d: Device, demo: bool) -> bool { macro_room(d) > 0 && !d.rows.is_empty() && !flag(d, "unread") && (d.online || demo) }
+fn macro_ready(d: Device, demo: bool) -> bool { macro_room(d) > 0 && (d.kind == "mouse" || !d.rows.is_empty()) && !flag(d, "unread") && (d.online || demo) }
 
 /// Devices with this macro that cannot be reached now, by id and name.
 fn macro_away(lib: MacroLibrary, devices: Vec<Device>, id: u64, demo: bool) -> Vec<(str, str)> {
@@ -387,30 +462,47 @@ fn macro_away(lib: MacroLibrary, devices: Vec<Device>, id: u64, demo: bool) -> V
     move out
 }
 
-fn macro_write(d: Device, slot: u64, m: Macro, now: bool) -> str {
-    command(d.id, "KbWriteMacro", "{\"macro_slot\":$slot,\"macro_id\":${m.id},\"macro_data\":${macro_data(m)}${if now { ",\"now\":true" } else { "" }}}")
+fn macro_write(lib: MacroLibrary, d: Device, slot: u64, m: Macro, now: bool) -> str {
+    if d.kind == "mouse" { return command(d.id, "SetButtonMacro", mouse_macro_args(slot, m.id, mouse_macro_data(m), now)) }
+    let table = ""
+    if table_macros(d) {
+        // The driver writes all places at once.
+        let parts: Vec<str> = []
+        for i in 0..macro_room(d) { if i != slot { if macro_of(macro_held(lib, d, i) ?? "") is .Some(_) { parts.push("\"$i\":${macro_held(lib, d, i) ?? ""}") } } }
+        table = ",\"macro_table\":{${std.text.join(parts, ",")}}"
+    }
+    command(d.id, "KbWriteMacro", "{\"macro_slot\":$slot,\"macro_id\":${m.id},\"macro_data\":${macro_data(m)}$table${if now { ",\"now\":true" } else { "" }}}")
 }
 
 /// The commands that bring a device up to the present macro: its steps and the way its keys start it. `[]` when nothing changed.
 fn macro_updates(lib: MacroLibrary, d: Device, m: Macro) -> Vec<str> {
     let out: Vec<str> = []
+    if macro_fit(lib, d, m) != .Fits { return move out }
+    if d.kind == "mouse" {
+        for k in macro_keys(d) { if macro_owner(lib, d, k.slot) == m.id && macro_held(lib, d, k.slot) != .Some(mouse_macro_data(m)) { out.push(macro_write(lib, d, k.slot, m, true)) } }
+        return move out
+    }
     for slot in 0..macro_room(d) {
         if macro_owner(lib, d, slot) != m.id { continue }
-        if macro_held(lib, d, slot) != .Some(macro_data(m)) { out.push(macro_write(d, slot, m, true)) }
+        if macro_held(lib, d, slot) != .Some(macro_data(m)) { out.push(macro_write(lib, d, slot, m, true)) }
         for k in macro_keys(d) {
-            if k.slot != slot || k.mode == m.mode || txt(d, if k.layer { "fn_keymap.${k.key}" } else { "keymap.${k.key}" }) != macro_bind_entry(k.mode, slot) { continue }
-            out.push(command(d.id, if k.layer { "KbSetFnKeyBinding" } else { "KbSetKeyBinding" }, "{\"matrix_index\":${k.key},\"entry\":${macro_bind_entry(m.mode, slot)},\"now\":true}"))
+            let (now, want) = (entry_bytes(txt(d, if k.layer { "fn_keymap.${k.key}" } else { "keymap.${k.key}" })), macro_bind_entry(d, m, slot))
+            // Not a key that plays it in one of its extra actions, nor one with more in its entry than the app knows.
+            if k.slot != slot || now[0] != 9 || now[2] != slot || (!table_macros(d) && now[3] != 0) || now == entry_bytes(want) { continue }
+            out.push(command(d.id, if k.layer { "KbSetFnKeyBinding" } else { "KbSetKeyBinding" }, "{\"matrix_index\":${k.key},\"entry\":$want,\"now\":true}"))
         }
     }
     move out
 }
 
-/// Remembers what was sent. The newest link of a device is the last one.
-fn note_macro(mut lib: MacroLibrary, request: Request) {
+/// Remembers what was sent. The newest link of a device is the last one. `profile`: the present one of a mouse.
+fn note_macro(mut lib: MacroLibrary, request: Request, profile: u64) {
     if request.op == "KbFactoryReset" { lib.links.retain { l => l.device != request.id } }
-    if request.op != "KbWriteMacro" { return }
+    if !(request.op is "KbWriteMacro" | "SetButtonMacro" | "SetButtonBinding") { return }
     let a = std.json.Value.parse(request.args) ?? return
-    let (slot, id) = (arg(a, "macro_slot"), arg(a, "macro_id"))
+    let id = arg(a, "macro_id")
+    let slot = if request.op == "KbWriteMacro" { arg(a, "macro_slot") } else { profile * 16 + mouse_slot_index(if a.get_view("slot") is .Some(v) { v.as_str() ?? "" } else { "" }) }
+    if request.op == "SetButtonBinding" { lib.links.retain { l => l.device != request.id || l.slot != slot }; return }
     let before = false
     for l in lib.links { if l.device == request.id && l.slot == slot && l.id == id { before = true } }
     lib.links.retain { l => l.device != request.id || l.slot != slot }

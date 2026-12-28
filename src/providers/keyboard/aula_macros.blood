@@ -1,0 +1,190 @@
+/// Macros of the AULA keyboards. They keep all macros in one table that is always written whole, and the
+/// key says how a macro plays. The app cannot read the table, so what it holds comes from the links of
+/// the library. The F series is told presses and waits in one record, the S75 Pro in two.
+namespace gearapp
+
+/// What a table for the F series has: the size its own driver writes on the cable, and what fits into the
+/// 255 packets one write can have on the air.
+const SINO_MACRO_TABLE: u64 = 4096
+const SINO_MACRO_BYTES: u64 = 3500
+/// The S75 Pro counts records of eight bytes, and one for the head of each macro.
+const S75_MACRO_RECORDS: u64 = 337
+
+fn table_macros(d: Device) -> bool { txt(d, "proto").starts_with("Aula") && flag(d, "supports_macros") }
+
+/// How many presses and releases a table has room for when nothing else is in it.
+fn table_space(d: Device) -> u64 { if txt(d, "proto") == "AulaS75Pro" { S75_MACRO_RECORDS } else { (SINO_MACRO_BYTES - 16 * 4) / 4 } }
+
+/// What a macro takes of that: one for the head on the S75 Pro, on the F series two for its name.
+fn table_need(d: Device, m: Macro) -> u64 { m.played().len() + if txt(d, "proto") == "AulaS75Pro" { 1 } else { 2 } }
+
+/// The key entry that plays a macro: these keyboards number the ways to play it differently, and one byte holds the count.
+fn table_bind_entry(d: Device, m: Macro, slot: u64) -> str {
+    let times = std.num.clamp(m.times, 1, 255)
+    let s75 = txt(d, "proto") == "AulaS75Pro"
+    let (mode, count) = match m.mode {
+        PLAY_TOGGLE => (if s75 { 2u64 } else { 4 }, 1u64)
+        PLAY_HOLD => (if s75 { 3u64 } else { 2 }, 1u64)
+        _ => (if s75 && times == 1 { 0u64 } else { 1 }, times)
+    }
+    "[9,$mode,$slot,$count]"
+}
+
+/// The 16 places after a `KbWriteMacro`: what this run of the app wrote counts more than what it remembers.
+/// `[]` when the new macro cannot be written.
+fn table_places(next: Device, args: str) -> Vec<Macro> {
+    let a = std.json.Value.parse(args) ?? return []
+    let slot = arg(a, "macro_slot", 255)
+    if slot > 15 { return [] }
+    let out: Vec<Macro> = []
+    let sum: u64 = 0
+    for i in 0..16u64 {
+        let data = if i == slot { arg_json(a, "macro_data") } else if next.n.contains("macro_ids.$i") { txt(next, "macros.$i") } else if a.get_view("macro_table") is .Some(t) { arg_json(t, "$i") } else { "" }
+        let m = macro_of(data) ?? Macro {}
+        let fine = !m.steps.is_empty() && steps_ok(m.steps)
+        for one in m.steps { if one.key < 4 || (one.key > 231 && one.key < MACRO_MOUSE) || one.key > MACRO_MOUSE + 4 || one.ms > MACRO_WAIT_MAX { fine = false } }
+        if !fine { if i == slot { return [] }; m = Macro {} }
+        if !m.steps.is_empty() { sum += table_need(next, m) }
+        out.push(move m)
+    }
+    if sum > table_space(next) { return [] }
+    move out
+}
+
+fn put_le(mut b: Vec<u8>, at: u64, value: u64) {
+    b[at] = (value % 256).to_u8()
+    b[at + 1] = (value / 256).to_u8()
+}
+
+// ---- the F series
+
+/// Place and size of each macro, then the macros: the bytes of the name, the name, and four bytes for
+/// each press or release with the wait after it. An empty place points to a release of no key.
+fn sino_macro_table(places: Vec<Macro>) -> Vec<u8> {
+    let count = places.len()
+    let out = Vec.filled<u8>(count * 4, 0)
+    let idle = out.len()
+    for b in [0u8, 0x80, 0, 0, 0] { out.push(b) }
+    for i in 0..count {
+        put_le(mut out, i * 4, if places[i].steps.is_empty() { idle } else { out.len() })
+        if places[i].steps.is_empty() { put_le(mut out, i * 4 + 2, 5); continue }
+        let from = out.len()
+        for b in [4u8, 77, 0, 65 + i.to_u8(), 0] { out.push(b) }
+        for one in places[i].steps {
+            let mouse = mouse_bit(one.key)
+            let kind: u8 = if mouse != 0 { 2 } else if one.key >= 224 { 1 } else { 0 }
+            out.push((if one.down { 0u8 } else { 0x80 }) + kind * 16 + (one.ms / 65536).to_u8())
+            out.push((one.ms / 256 % 256).to_u8())
+            out.push((one.ms % 256).to_u8())
+            out.push((if mouse != 0 { mouse } else { one.key }).to_u8())
+        }
+        put_le(mut out, i * 4 + 2, out.len() - from)
+    }
+    move out
+}
+
+fn sino_write_macros(mut l: SinoLink, next: Device, args: str) -> bool needs { KbPort } {
+    let places = table_places(next, args)
+    if places.is_empty() { return false }
+    let table = sino_macro_table(places)
+    if l.dongle { return sino_air_write(mut l, 3, 0, table, .Bytes) }
+    let used = (table.len() + 511) / 512
+    while table.len() < SINO_MACRO_TABLE { table.push(0) }
+    if !sino_put_macros(l, table) { return false }
+    // Whether it can be read is not known for every model. Where the first page comes back as it was
+    // written, a later one that does not shows that the memory is smaller than that.
+    let whole = true
+    for page in 0..used {
+        let r = sino_macro_page(l, page)
+        let same = r.len() == 512
+        if same { for i in 0..512u64 { if r[i] != table[page * 512 + i] { same = false } } }
+        if !same { if page == 0 { return true }; whole = false; break }
+    }
+    if whole { return true }
+    let slot = arg(std.json.Value.parse(args) ?? return false, "macro_slot")
+    places[slot] = Macro {}
+    let before = sino_macro_table(places)
+    while before.len() < SINO_MACRO_TABLE { before.push(0) }
+    let _ = sino_put_macros(l, before)
+    false
+}
+
+fn sino_put_macros(l: SinoLink, table: [u8]) -> bool needs { KbPort } {
+    let total = table.len() / 512
+    for page in 0..total {
+        let packet = sino_report(l.rid, 5, 0, 512, table[(page * 512)..(page * 512 + 512)])
+        packet[4] = total.to_u8()
+        packet[5] = page.to_u8()
+        let sent = false
+        for turn in 0..3u64 {
+            if sent { break }
+            KbPort.wait(if turn > 0 { 70 } else { 20 })
+            sent = KbPort.feature(l.h, packet) > 0
+        }
+        if !sent { return false }
+    }
+    // It goes to flash now.
+    KbPort.wait(120)
+    true
+}
+
+fn sino_macro_page(l: SinoLink, page: u64) -> Vec<u8> needs { KbPort } {
+    let ask = sino_report(l.rid, 0x85, 0, 512, [])
+    ask[4] = (SINO_MACRO_TABLE / 512).to_u8()
+    ask[5] = page.to_u8()
+    KbPort.wait(20)
+    if KbPort.feature(l.h, ask) <= 0 { return [] }
+    KbPort.wait(25)
+    let r = Vec.filled<u8>(520, 0)
+    r[0] = l.rid
+    let count = KbPort.get_feature(l.h, mut r)
+    let at = if r[0] == l.rid { 1u64 } else { 0 }
+    if count < (519 + at).to_i32() || r[at] != 0x85 { return [] }
+    r.slice(at + 7, at + 519)
+}
+
+// ---- the S75 Pro
+
+/// A hundred places of two bytes and two more, then the macros: the count of their records in eight
+/// bytes, a record of four bytes for each press or release, and one for the wait after it.
+fn s75_macro_table(places: Vec<Macro>) -> Vec<u8> {
+    let out = Vec.filled<u8>(400, 255)
+    for i in 0..places.len() {
+        let steps = places[i].steps.clone()
+        if steps.is_empty() { continue }
+        put_le(mut out, i * 4, out.len())
+        put_le(mut out, i * 4 + 2, 0)
+        let count = steps.len() * 2
+        for b in [(count % 256).to_u8(), (count / 256).to_u8(), 0, 0, 0, 0, 0, 0] { out.push(b) }
+        for one in steps {
+            let mouse = mouse_bit(one.key)
+            let kind: u8 = if mouse != 0 { if one.down { 0x90 } else { 0x10 } } else if one.down { 0xb0 } else { 0x30 }
+            let ms = std.num.max(one.ms, 10)
+            for b in [0u8, 0, (if mouse != 0 { mouse } else { one.key }).to_u8(), kind, (ms % 256).to_u8(), (ms / 256).to_u8(), 0, 0x50] { out.push(b) }
+        }
+    }
+    move out
+}
+
+fn s75_write_macros(h: u64, dongle: bool, next: Device, args: str) -> bool needs { KbPort } {
+    let places = table_places(next, args)
+    if places.is_empty() { return false }
+    let table = s75_macro_table(places)
+    let size = table.len()
+    // One part more than the table needs, with the mark at its end.
+    let part = if dongle { 28u64 } else { 64 }
+    let count = (size + part - 1) / part + 1
+    while table.len() < count * part { table.push(0) }
+    table[count * part - 2] = 0xaa
+    table[count * part - 1] = 0x55
+    if !dongle { return s75_session(h, 0x15, 0, table, false, 0x19) }
+    let heard = false
+    for i in 0..count {
+        // The last frame states what was left over of the table.
+        let length = if i + 1 == count { size % 28 } else { 28 }
+        let frame = s75_frame(9, length.to_u8(), i.to_u8(), table[(i * 28)..(i * 28 + 28)])
+        if !s75_exchange(h, frame, 300).is_empty() { heard = true }
+        KbPort.wait(2)
+    }
+    heard
+}

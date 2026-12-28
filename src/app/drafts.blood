@@ -9,7 +9,7 @@ struct Draft { key: str, request: Request }
 const APPLY_EDITS: str = "ApplyEdits"
 const DROP_EDITS: str = "DropEdits"
 
-fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "KbSetKeyBinding" | "KbSetFnKeyBinding" | "KbWriteMacro" }
+fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "SetButtonMacro" | "KbSetKeyBinding" | "KbSetFnKeyBinding" | "KbWriteMacro" }
 
 /// Whether a request of the interface asks to skip the waiting.
 fn is_urgent(args: str) -> bool { arg_on(std.json.Value.parse(args) ?? return false, "now") == 1 }
@@ -105,8 +105,11 @@ fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
 
 /// Keeps in mind which macro is where on a device.
 fn Core.sent_macro(mut core: Core, mut s: State, request: Request) {
-    if !(request.op is "KbWriteMacro" | "KbFactoryReset") { return }
-    note_macro(mut s.macros, request)
+    if !(request.op is "KbWriteMacro" | "KbFactoryReset" | "SetButtonMacro" | "SetButtonBinding") { return }
+    if request.op is "KbFactoryReset" | "SetButtonBinding" && s.macros.links.is_empty() { return }
+    let profile: u64 = 0
+    for d in s.snapshot.devices { if d.id == request.id { profile = num(d, "profile_index") } }
+    note_macro(mut s.macros, request, profile)
     name_links(mut s.macros, s.snapshot.devices)
     s.effects.push(.SaveMacros)
 }

@@ -19,7 +19,7 @@ fn Core.sync_macros(mut core: Core, mut s: State, only: u64, now: u64) -> Vec<st
         if !ready.contains(d.id) { continue }
         let wrote = false
         for m in s.macros.macros.clone() {
-            if (only != 0 && m.id != only) || m.steps.is_empty() || ry_macro_size(m) > RY_MACRO_ROOM { continue }
+            if (only != 0 && m.id != only) || m.steps.is_empty() { continue }
             for raw in macro_updates(s.macros, d, m) {
                 let request = parse_request(raw)
                 if core.synced.contains(request) { continue }
@@ -38,7 +38,7 @@ fn Core.sync_saved(mut core: Core, mut s: State, id: u64, now: u64) {
     core.synced = []
     let done = core.sync_macros(mut s, id, now).len()
     let left = macro_away(s.macros, s.snapshot.devices, id, s.demo).len()
-    let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu và cập nhật bàn phím", "Saved, keyboard updated") } else { tr(s, "Đã lưu và cập nhật $done bàn phím", "Saved, $done keyboards updated") }
+    let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu và cập nhật thiết bị", "Saved, device updated") } else { tr(s, "Đã lưu và cập nhật $done thiết bị", "Saved, $done devices updated") }
     if left > 0 { text = tr(s, "$text. $left cái chưa kết nối sẽ tự cập nhật sau", "$text. $left not connected, updated later") }
     show_toast(mut s, move text)
 }

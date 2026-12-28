@@ -257,7 +257,7 @@ fn ry_short(ms: u64) -> bool { ms >= 1 && ms <= 127 }
 /// How many bytes a macro takes, as `macro_data` writes it.
 fn ry_macro_size(m: Macro) -> u64 {
     let n = 2 + RY_MACRO_END
-    for i in 0..m.steps.len() { n += if ry_short(m.wait(i)) { 2 } else { 4 } }
+    for one in m.played() { n += if ry_short(one.ms) { 2 } else { 4 } }
     n
 }
 

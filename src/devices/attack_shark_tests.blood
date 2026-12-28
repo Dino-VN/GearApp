@@ -203,6 +203,37 @@ test "Attack Shark X11 wakes up, is read and written" {
     std.hot.box_drop<FakeShark>(state)
 }
 
+test "Attack Shark macros go in three reports, then to their button" {
+    // Seven times C as the program of the X3 sends it, apart from the name.
+    let tap: Vec<MacroStep> = []
+    for _ in 0..7u64 { tap.push(MacroStep { key: 6, down: true, ms: 10 }); tap.push(MacroStep { key: 6, down: false, ms: 10 }) }
+    let b = shark_macro_block(Macro { mode: PLAY_HOLD, steps: move tap })
+    assert b[0] == 2 && b[4] == 1 && b[25] == 14 && b[26..30] == [1u8, 6, 0x81, 6] && b[54] == 0
+    let slow = shark_macro_block(Macro { mode: PLAY_TIMES, times: 5, steps: [MacroStep { key: 241, down: true, ms: 1530 }, MacroStep { key: 241, down: false, ms: 0 }] })
+    assert slow[4] == 5 && slow[25] == 3 && slow[26..32] == [13u8, 0xf2, 7, 3, 0x81, 0xf2]
+    let state = std.hot.box_new<FakeShark>(x11())
+    provide { SharkPort(state) } {
+        let d = found(0xfa60)
+        let _named = shark_hear(mut d, [3, 0x55, 0x40, 1, 7])
+        assert shark_send(1, 2, mut d, "RefreshDevice", "{}") && mouse_macro_room(d) == 50
+        let m = Macro { id: 4, steps: [text_step("hello")] }
+        assert shark_send(1, 2, mut d, "SetButtonMacro", mouse_macro_args(3, 4, mouse_macro_data(m), false))
+        let w = writes_of(state)
+        assert w.len() == 4 && w[0][..5] == [9u8, 64, 8, 0, 0] && w[2][..4] == [9u8, 64, 8, 2]
+        let sum = 0u64
+        for i in 0..3u64 { for k in 4..64u64 { if !(i == 2 && k is 10 | 11) { sum += mval(w[i], k) } } }
+        assert mbe(w[2], 10) == sum && w[3][0] == 8 && w[3][24..27] == [0x12u8, 0, 8]
+        assert txt(d, "binding_3") == "Macro" && num(d, "macro_ids.3") == 4
+        assert !shark_send(1, 2, mut d, "SetButtonMacro", mouse_macro_args(0, 4, mouse_macro_data(m), false))
+        assert writes_of(state).is_empty()
+        d.n.insert("shark_model", 0x4d)
+        assert macro_fit(MacroLibrary {}, d, m) == .Mode
+        d.n.insert("shark_model", 0x85)
+        assert mouse_macro_room(d) == 0
+    }
+    std.hot.box_drop<FakeShark>(state)
+}
+
 test "Attack Shark buttons keep what is not touched, and a left button" {
     let state = std.hot.box_new<FakeShark>(x6())
     provide { SharkPort(state) } {

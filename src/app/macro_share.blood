@@ -2,7 +2,7 @@
 /// a stranger, so only what the page itself could have made gets into the library.
 namespace gearapp
 
-/// The step list is `[key, 1 down | 0 up, ms]`, short enough to read and to edit by hand.
+/// The step list is `[key, 1 down | 0 up, ms]`, or `["text", ms for each key, ms]`: short enough to read and to edit by hand.
 const SHARE_VERSION: u64 = 1
 const SHARE_BYTES: u64 = 4000000
 const SHARE_MACROS: u64 = 500
@@ -13,7 +13,10 @@ fn share_text(macros: Vec<Macro>) -> str {
     let all: Vec<str> = []
     for m in macros {
         let steps: Vec<str> = []
-        for one in m.steps { steps.push("[${one.key},${if one.down { "1" } else { "0" }},${one.ms}]") }
+        for one in m.steps {
+            if one.key == 0 { steps.push("[${std.json.encode(one.text)},${one.pace},${one.ms}]"); continue }
+            steps.push("[${one.key},${if one.down { "1" } else { "0" }},${one.ms}]")
+        }
         all.push("    {\"name\":${std.json.encode(m.name)},\"mode\":${m.mode},\"times\":${m.times},\"fixed\":${m.fixed},\"steps\":[${std.text.join(steps, ",")}]}")
     }
     "{\"gearapp_macros\":$SHARE_VERSION,\"macros\":[\n${std.text.join(all, ",\n")}\n]}\n"
@@ -39,6 +42,15 @@ fn shared_macro(a: std.json.Value) -> Option<Macro> {
     let out = Macro { name: shared_name(if a.get_view("name") is .Some(v) { v.as_str() ?? "" } else { "" }), mode: arg(a, "mode"), times: std.num.clamp(arg(a, "times", 1), 1, MACRO_TIMES_MAX), fixed: std.num.min(arg(a, "fixed"), MACRO_WAIT_MAX) }
     for i in 0..steps.len() {
         let step = steps.at_view(i) ?? return .None
+        if step.at_view(0) is .Some(v) {
+            if v.as_str() is .Some(text) {
+                let pace = if step.at_view(1) is .Some(p) { p.as_u64() ?? return .None } else { TEXT_PACE }
+                let ms = if step.at_view(2) is .Some(w) { w.as_u64() ?? return .None } else { TAP_WAIT }
+                if text.is_empty() || text.len() > SHARE_STEPS { return .None }
+                out.steps.push(MacroStep { key: 0, down: true, ms: std.num.min(ms, MACRO_WAIT_MAX), text: text.clone(), pace: std.num.clamp(pace, 1, 1000) })
+                continue
+            }
+        }
         let n = [0u64, 9, 0]
         for k in 0..3u64 { if step.at_view(k) is .Some(v) { n[k] = v.as_u64() ?? return .None } }
         if !(n[0] >= 4 && n[0] <= 231 || n[0] >= MACRO_MOUSE && n[0] < MACRO_MOUSE + 5) || n[1] > 1 { return .None }

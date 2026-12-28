@@ -42,9 +42,10 @@ fn s75_command(h: u64, op: u8, count: u8, flag: u8) -> bool needs { KbPort } {
     op == 2
 }
 
-fn s75_session(h: u64, op: u8, flag: u8, data: [u8], apply: bool) -> bool needs { KbPort } {
+/// `begin`: the command that opens the session, another one for macros.
+fn s75_session(h: u64, op: u8, flag: u8, data: [u8], apply: bool, begin: u8 = 0x18) -> bool needs { KbPort } {
     let count = data.len() / 64
-    if !s75_command(h, 0x18, 0, 0) || !s75_command(h, op, count.to_u8(), flag) { return false }
+    if !s75_command(h, begin, 0, 0) || !s75_command(h, op, count.to_u8(), flag) { return false }
     for i in 0..count {
         KbPort.wait(35)
         let sent = false
@@ -233,7 +234,7 @@ fn s75_light(h: u64, dongle: bool, next: Device) -> bool needs { KbPort } {
     s75_long(h, dongle, 0x23, 0x14, b)
 }
 
-fn s75_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64) -> bool needs { KbPort } {
+fn s75_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64, args: str) -> bool needs { KbPort } {
     let dongle = flag(d, "is_dongle")
     match op {
         "PollStatus" | "SyncDeviceOnOpen" => { if dongle { s75_awake(h, mut d) }; true }
@@ -251,6 +252,7 @@ fn s75_send(h: u64, mut d: Device, mut next: Device, op: str, slot: u64) -> bool
             for key in [92u64, 93, 95] { set_key_entry(mut d, key, 0, txt(next, "keymap.$key")) }
             true
         }
+        "KbWriteMacro" => s75_write_macros(h, dongle, next, args)
         "KbSetKeyBinding" | "KbSetFnKeyBinding" => s75_slots(d, false).contains(slot) && s75_put_keys(h, dongle, next, op == "KbSetFnKeyBinding")
         "KbFactoryReset" => {
             s75_defaults(mut next)

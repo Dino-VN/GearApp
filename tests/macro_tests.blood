@@ -60,11 +60,36 @@ test "steps go after a line or inside its key" {
 }
 
 test "text becomes keys" {
-    let (steps, left) = text_steps("Ab!ế1")
+    let (steps, left) = text_keys("Ab!ế1", 15)
     assert left == "ế" && steps_ok(steps)
     let keys: Vec<u64> = []
     for one in steps { if one.down { keys.push(one.key) } }
     assert keys == [225u64, 4, 5, 225, 30, 30]
+}
+
+test "a text stays one step until a device gets it" {
+    let m = Macro { steps: [step(224, true, 5), text_step("Hi"), step(224, false, 7)] }
+    let rows = macro_rows(m)
+    assert rows.len() == 3 && rows[1].kind == .Text && rows[1].depth == 1 && rows[1].wait == TAP_WAIT
+    let played = m.played()
+    assert played.len() == 8 && played[1].key == 225 && played[6] == step(12, false, TAP_WAIT)
+    assert !macro_data(m).contains("Hi") && macro_of(macro_data(m)) == .Some(Macro { steps: move played })
+    assert row_steps(m, 1) == [text_step("Hi")] && row_steps(m, 0) == m.steps && steps_ok(m.steps)
+    // Its capital needs the Shift that is held already.
+    assert !steps_ok([step(225, true, 1), text_step("Hi"), step(225, false, 1)])
+    m.fixed = 30
+    assert m.length_ms() == 240
+    let .Some((back, _)) = shared_macros(share_text([m.clone()])) else { assert false; return }
+    assert back[0].steps == m.steps
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Text { text: "ok" }), mut cmds)
+    update(mut s, macro_send(.TextDone), mut cmds)
+    let n = macro_rows(shown(s)).len()
+    update(mut s, macro_send(.Row { index: n - 1 }), mut cmds)
+    update(mut s, macro_send(.RowText { text: "done" }), mut cmds)
+    update(mut s, macro_send(.Type { field: .Hold, text: "25" }), mut cmds)
+    assert macro_rows(shown(s)).len() == n && shown(s).steps[shown(s).steps.len() - 1].text == "done" && shown(s).steps[shown(s).steps.len() - 1].pace == 25
 }
 
 test "a recording keeps times and closes held keys" {
@@ -99,7 +124,7 @@ test "a macro finds its place in the keyboard" {
     let b = lib.macros[1].clone()
     for i in 0..16u64 { d.t.insert("macros.$i", "?") }
     let key = kb_slots(d)[0]
-    d.t.insert("keymap.$key", macro_bind_entry(0, 0))
+    d.t.insert("keymap.$key", macro_bind_entry(d, m, 0))
     let place = macro_place(lib, d, b)
     assert place == .Over { slot: 15, id: 0 }
 }
@@ -174,6 +199,47 @@ test "a keyboard that was away gets the saved macro when it comes back" {
     s.demo = false
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 9000 * MS)
     assert s.macros.links[0].data == macro_data(s.macros.macros[0])
+}
+
+test "a mouse button gets a macro, keeps it up to date and has its own for every profile" {
+    let s = desk_state()
+    for d in demo_devices().devices { if d.id == "demo-f1-ultimate" { s.snapshot.devices = [d.clone()]; s.selected = d.id.clone() } }
+    let core = Core { demo: s.snapshot.clone() }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.ToKeys { device: s.selected.clone() }), mut cmds)
+    assert !s.desk.open && pick(s, "bind-category") == CAT_MACRO
+    s.picks.insert("slot", 3)
+    update(mut s, macro_send(.Assign { id: 1 }), mut cmds)
+    let _ = core.turn(mut s, MS)
+    assert s.drafts.len() == 1 && draft_count(s.drafts, "") == 1 && s.macros.links.is_empty()
+    assert button_does(s, s.snapshot.devices[0], 3) == s.macros.macros[0].name
+    // Another function for the same button replaces it.
+    s.queue.push(command(s.selected, "SetButtonBinding", mouse_binding_args("Back", "\"RightClick\"")))
+    let _ = core.turn(mut s, 2 * MS)
+    assert s.drafts.len() == 1 && s.drafts[0].request.op == "SetButtonBinding" && !s.snapshot.devices[0].t.contains("macros.3")
+    update(mut s, macro_send(.Assign { id: 1 }), mut cmds)
+    let _ = core.turn(mut s, 3 * MS)
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 4 * MS)
+    let profile = num(s.snapshot.devices[0], "profile_index")
+    assert s.drafts.is_empty() && s.macros.links.len() == 1 && s.macros.links[0].slot == profile * 16 + 3
+    assert macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).is_empty()
+    update(mut s, macro_send(.Select { id: 1 }), mut cmds)
+    update(mut s, macro_send(.Mode { mode: PLAY_HOLD }), mut cmds)
+    update(mut s, macro_send(.Save), mut cmds)
+    let _ = core.turn(mut s, 5 * MS)
+    assert txt(s.snapshot.devices[0], "macros.3").starts_with("{\"mode\":2,") && macro_updates(s.macros, s.snapshot.devices[0], s.macros.macros[0]).is_empty()
+    // As the mouse reads after a new start: the link tells which macro it is, but not in another profile.
+    let fresh = s.snapshot.devices[0].clone()
+    let _id = fresh.n.remove("macro_ids.3")
+    assert macro_owner(s.macros, fresh, 3) == 1
+    fresh.n.insert("profile_index", profile + 1)
+    assert macro_owner(s.macros, fresh, 3) == 0
+    s.queue.push(command(s.selected, "SetButtonBinding", mouse_binding_args("Back", "\"SideBack\"")))
+    let _ = core.turn(mut s, 6 * MS)
+    update(mut s, .Apply, mut cmds)
+    let _ = core.turn(mut s, 7 * MS)
+    assert s.macros.links.is_empty() && macro_keys(s.snapshot.devices[0]).is_empty()
 }
 
 test "a new macro is in the library only after Save, and changes can be dropped" {
@@ -335,5 +401,79 @@ test "every button without words on the macro page has a tip" {
             let .Some((got, _)) = tip_under(w) else { assert text == ""; return }
             assert got == text
         }
+    }
+}
+
+test "the window that adds steps stays open and puts them behind the selected one" {
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, macro_send(.Row { index: 1 }), mut cmds)
+    update(mut s, macro_send(.Add { what: .Key }), mut cmds)
+    let before = macro_rows(shown(s)).len()
+    update(mut s, macro_send(.Key { code: 9 }), mut cmds)
+    update(mut s, macro_send(.Add { what: .Mouse }), mut cmds)
+    update(mut s, macro_send(.Key { code: 241 }), mut cmds)
+    let rows = macro_rows(shown(s))
+    assert rows.len() == before + 2 && rows[2].key == 9 && rows[3].key == 241 && s.desk.add == .Mouse
+    update(mut s, macro_send(.Mods { bit: 1 }), mut cmds)
+    update(mut s, macro_send(.Add { what: .None }), mut cmds)
+    assert s.desk.add == .None && s.desk.mods == 0
+    update(mut s, macro_send(.Add { what: .Text }), mut cmds)
+    close_desk(mut s)
+    assert s.desk.add == .None
+}
+
+test "steps are cut, copied and pasted, and the menu closes with whatever is done" {
+    let s = desk_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let before = macro_rows(shown(s)).len()
+    update(mut s, macro_send(.Menu { index: 1, x: 40.0, y: 50.0 }), mut cmds)
+    update(mut s, macro_send(.Menu { index: 1, x: 60.0, y: 70.0 }), mut cmds)
+    assert s.desk.row == 1 && s.desk.menu == .Some(MenuAt { x: 60.0, y: 70.0 })
+    update(mut s, macro_send(.CutSteps), mut cmds)
+    assert s.desk.menu is .None && s.desk.row == NO_ROW && macro_rows(shown(s)).len() == before - 1 && !s.desk.clip.is_empty()
+    update(mut s, macro_send(.Paste), mut cmds)
+    assert macro_rows(shown(s)).len() == before
+    // Nothing is selected: the copied steps stay.
+    let kept = s.desk.clip.len()
+    update(mut s, macro_send(.CutSteps), mut cmds)
+    assert s.desk.clip.len() == kept && macro_rows(shown(s)).len() == before
+    update(mut s, macro_send(.Menu { index: NO_ROW, x: 1.0, y: 1.0 }), mut cmds)
+    close_desk(mut s)
+    assert s.desk.menu is .None
+}
+
+fn menu_does(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, m, mut cmds); cmds }
+
+test "the menu stays in the window and the keys work on the page" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(2048, 1000.0, 701.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let s = desk_state()
+        let before = macro_rows(shown(s)).len()
+        s.desk.row = 1
+        s.desk.menu = .Some(MenuAt { x: 9000.0, y: 9000.0 })
+        let _menu = w.step_host_with(s, mut sh, tip_draw)
+        let .Some(card) = w.rect_of(node_id("menu/card")) else { assert false; return }
+        let .Some(all) = w.rect_of(node_id("menu-back")) else { assert false; return }
+        assert card.x + card.w <= all.w
+        assert card.y + card.h <= all.h
+        w.input_with(mut s, .Key { key: .Escape }, tip_draw, menu_does)
+        assert s.desk.menu is .None && s.desk.row == 1
+        let _again = w.step_host_with(s, mut sh, tip_draw)
+        let ctrl = ui.Mods { cmd: true }
+        w.input_with(mut s, .Key { key: .Char { ch: 'c' }, mods: ctrl }, tip_draw, menu_does)
+        let _d1 = w.step_host_with(s, mut sh, tip_draw)
+        assert s.desk.clip.len() > 0
+        w.input_with(mut s, .Key { key: .Char { ch: 'v' }, mods: ctrl }, tip_draw, menu_does)
+        let _d2 = w.step_host_with(s, mut sh, tip_draw)
+        assert macro_rows(shown(s)).len() == before + 1
+        w.input_with(mut s, .Key { key: .Delete }, tip_draw, menu_does)
+        let _d3 = w.step_host_with(s, mut sh, tip_draw)
+        assert macro_rows(shown(s)).len() == before
+        w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ctrl }, tip_draw, menu_does)
+        let _d4 = w.step_host_with(s, mut sh, tip_draw)
+        assert macro_rows(shown(s)).len() == before + 1
     }
 }

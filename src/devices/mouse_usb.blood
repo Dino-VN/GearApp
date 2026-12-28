@@ -217,6 +217,7 @@ fn stage_max(d: Device) -> u64 {
 
 fn mouse_supports(d: Device, op: str) -> bool {
     if op == "SetStages" { return stage_max(d) > 0 }
+    if op == "SetButtonMacro" { return mouse_macro_room(d) > 0 }
     if op == "SetMouseLed" { return d.t.contains("led_effects") }
     if op == "SetSleep" { return flag(d, "supports_mouse_sleep") }
     if flag(d, "is_logitech") {
@@ -239,6 +240,7 @@ fn mouse_supports(d: Device, op: str) -> bool {
 // Decoded and range-checked arguments, or nothing when this mouse cannot take the command.
 fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
     if !mouse_supports(d, op) { return .None }
+    if op == "SetButtonMacro" { return mouse_macro_request(d, args) }
     if op == "SetButtonBinding" {
         let request = parse_bind_request(args)
         let slot = request.slot
@@ -357,7 +359,15 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
             d.n.insert("dpi_led_brightness", a.brightness)
             d.n.insert("dpi_led_speed", a.speed)
         }
-        "SetButtonBinding" => d.t.insert("binding_${a.slot}", mouse_bind_text(a.bind))
+        "SetButtonBinding" => {
+            d.t.insert("binding_${a.slot}", mouse_bind_text(a.bind))
+            mouse_drop_macro(mut d, a.slot)
+        }
+        "SetButtonMacro" => {
+            d.t.insert("binding_${a.slot}", "Macro")
+            d.t.insert("macros.${a.slot}", a.bind.data.clone())
+            d.n.insert("macro_ids.${a.slot}", a.bind.id)
+        }
         _ => {}
     }
     mouse_update_endurance(mut d)

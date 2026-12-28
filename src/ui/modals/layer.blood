@@ -20,6 +20,10 @@ fn modal_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
         confirm_modal(mut v, ask.title, ask.body, tr(s, "Hủy", "Cancel"), ask.ok, ask.danger, p, .Cancel, .Accept)
         return
     }
+    if s.desk.open && s.desk.menu is .Some(at) { macro_menu(s, at, p, mut v); return }
+    if s.desk.open && s.desk.add != .None {
+        if desk_macro(s) is .Some(m) { macro_add_modal(s, m, p, mut v); return }
+    }
     if s.picker is .Some(picker) {
         picker_modal(s, picker, p, mut v)
         return

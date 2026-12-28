@@ -97,12 +97,26 @@ fn binding_label(s: State, binding: str) -> str {
         "FireMode1" => return tr(s, "Bắn thường", "Fire mode 1")
         "FireMode2" => return tr(s, "Bắn đôi", "Fire mode N")
         "FireMode3" => return tr(s, "Bắn ba", "Fire mode 3")
+        "Macro" => return "Macro"
         "Other" => return tr(s, "Chức năng khác", "Another function")
         "PlayPause" => "play_pause", "NextTrack" => "next_track", "PrevTrack" => "prev_track"
         "VolumeUp" => "vol_up", "VolumeDown" => "vol_down", "Mute" => "mute"
         _ => "disabled"
     }
     t(s, "buttons.bind_$key")
+}
+
+/// What a button does now, a macro by its name in the library.
+fn button_does(s: State, d: Device, i: u64) -> str {
+    let bound = txt(d, "binding_$i")
+    if bound == "Macro" { if s.macros.find(macro_owner(s.macros, d, i)) is .Some(m) { return macro_title(s, m) } }
+    binding_label(s, bound)
+}
+
+/// The button that the page assigns.
+fn picked_button(s: State, d: Device) -> u64 {
+    let list = mouse_slot_list(d)
+    if list.contains(pick(s, "slot")) || list.is_empty() { pick(s, "slot") } else { list[0] }
 }
 
 fn slot_label(s: State, d: Device, i: u64) -> str {
@@ -124,12 +138,16 @@ fn slot_label(s: State, d: Device, i: u64) -> str {
 // Rebinding the only left click asks first, like the Rust app.
 fn bind_msg(s: State, d: Device, index: u64, args: str, is_left: bool) -> Msg {
     if is_left || !mouse_last_left(d, index) { return write(d, "SetButtonBinding", args) }
-    .Ask { ask: Ask {
+    .Ask { ask: ask_left(s, command(d.id, "SetButtonBinding", args)) }
+}
+
+fn ask_left(s: State, raw: str) -> Ask {
+    Ask {
         title: tr(s, "Đổi chức năng chuột trái?", "Rebind left click?")
         body: tr(s, "Bạn đang thay đổi nút chuột trái. Hãy chắc chắn bạn có nút khác thay thế trước khi xác nhận.", "You are changing the primary left mouse button. Make sure another button can click before confirming.")
         ok: tr(s, "Xác nhận đổi", "Confirm rebind")
-        commands: [command(d.id, "SetButtonBinding", args)]
-    } }
+        commands: [raw.clone()]
+    }
 }
 
 fn reset_buttons_msg(s: State, d: Device) -> Msg {
@@ -193,7 +211,7 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
     let w = panel_width(mut v)
     let logitech = flag(d, "is_logitech")
     let list = mouse_slot_list(d)
-    let index = if list.contains(pick(s, "slot")) { pick(s, "slot") } else { list[0] }
+    let index = picked_button(s, d)
     let slot = mouse_slots()[index].clone()
     let current = txt(d, "binding_$index")
     group(mut v, "slots", true, p) { mut v =>
@@ -209,16 +227,19 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
                 })
                 v.row_ix(i, ui.Box { style: st, h: px(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     say_fill(mut v, "n", slot_label(s, d, i), 12.5, F_MED, if active { p.deep } else { p.ink })
-                    say(mut v, "b", binding_label(s, bound), 12.0, if changed { F_SEMI } else { F_REG }, if changed { p.deep } else { p.mut_text })
+                    say(mut v, "b", button_does(s, d, i), 12.0, if changed { F_SEMI } else { F_REG }, if changed { p.deep } else { p.mut_text })
                 }
                 v.on_click(.Pick { key: "slot", value: i })
             }
         }
     }
-    let cat = std.num.min(pick(s, "bind-category"), 3)
+    let names: Vec<str> = [tr(s, "Chuột", "Mouse"), tr(s, "DPI & Hồ sơ", "DPI & Profile"), "Media", tr(s, "Phím", "Keys")]
+    if macro_room(d) > 0 { names.push("Macro") }
+    let cat = std.num.min(pick(s, "bind-category"), names.len() - 1)
     group(mut v, "assign", false, p) { mut v =>
         section_head(mut v, "head", "${tr(s, "Gán cho", "Assign to")} ${slot_label(s, d, index)}", .None, "", p)
-        seg_track(mut v, "categories", w, [tr(s, "Chuột", "Mouse"), tr(s, "DPI & Hồ sơ", "DPI & Profile"), "Media", tr(s, "Phím", "Keys")], cat, p) { i => .Pick { key: "bind-category", value: i } }
+        seg_track(mut v, "categories", w, names, cat, p) { i => .Pick { key: "bind-category", value: i } }
+        if cat == CAT_MACRO { macro_choices(s, d, if current == "Macro" { .Some(index) } else { .None }, w, p, mut v); return }
         if cat == 3 { mouse_keys(s, d, index, slot, current, w, p, mut v); return }
         let options = mouse_options(d, cat)
         let half = (w - 6.0) / 2.0

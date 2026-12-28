@@ -31,10 +31,16 @@ struct FakeSino {
     bad: u64 = 0
     sent: u64 = 0
     reset: bool = false
+    /// The memory for macros, and how many pages of it are real.
+    macros: Vec<u8> = Vec.filled<u8>(4096, 0)
+    pages: u64 = 8
+    /// Macros cannot be read back.
+    shy: bool = false
 }
 
 priv fn fake_store(mut k: FakeSino, cmd: u8, sub: u8, move data: Vec<u8>) {
     if cmd == 4 { for i in 0..128u64 { k.block[i] = data[i] } }
+    if cmd == 5 { for i in 0..data.len() { k.macros[i] = data[i] } }
     if cmd == 10 { for i in 0..483u64 { k.tab[i] = data[i] } }
     if cmd == 6 { for i in 0..378u64 { k.colors[i] = data[i] } }
     if cmd == 3 { for i in 0..std.num.min(data.len(), 504) { k.keys[sub.to_u64()][i] = data[i] } }
@@ -53,6 +59,20 @@ priv layer FakeSinoKb(state: u64): KbPort {
         if k.dongle || b.len() != 520 || b[0] != k.rid { return -1 }
         let size = b[6].to_u64() + b[7].to_u64() * 256
         if b[1] == 0x11 { k.reset = true; return 520 }
+        if b[1] is 5 | 0x85 {
+            let from = b[5].to_u64() * 512
+            if b[1] == 5 {
+                if b[4] != 8 || size != 512 { k.bad += 1 }
+                if b[5].to_u64() < k.pages { for i in 0..512u64 { k.macros[from + i] = b[8 + i] } }
+                return 520
+            }
+            if k.shy { return -1 }
+            let r = Vec.filled<u8>(520, 0)
+            for i in 0..8u64 { r[i] = b[i] }
+            for i in 0..512u64 { r[8 + i] = k.macros[from + i] }
+            k.reply = move r
+            return 520
+        }
         if b[1] < 128 {
             // The key table ends after the length its header states.
             let data: Vec<u8> = []
@@ -93,7 +113,7 @@ priv layer FakeSinoKb(state: u64): KbPort {
             return 20
         }
         if cmd == 6 { k.reset = true; return 20 }
-        let table: u8 = match cmd & 0x0f { 1 => 3, 2 => 6, 9 => 10, 10 => 7, _ => 4 }
+        let table: u8 = match cmd & 0x0f { 1 => 3, 2 => 6, 3 => 5, 9 => 10, 10 => 7, _ => 4 }
         if cmd >= 0x40 {
             let frames = sino_frames(cmd, 0, fake_table(k, table, b[4] / 16), .Full)
             // Last part first, an event in the middle, and an old answer to something else.
@@ -175,7 +195,7 @@ priv fn sino_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
     let next = d.clone()
     if !(op is "PollStatus") && !apply_command(mut next, op, args) { return false }
     let slot = arg(std.json.Value.parse(args) ?? return false, "matrix_index", 255)
-    if !sino_send(1, mut d, next, op, slot) { return false }
+    if !sino_send(1, mut d, next, op, slot, args) { return false }
     op == "PollStatus" || apply_command(mut d, op, args)
 }
 
@@ -542,7 +562,7 @@ priv fn s75_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
     let next = d.clone()
     if !(op is "PollStatus") && !apply_command(mut next, op, args) { return false }
     let slot = arg(std.json.Value.parse(args) ?? return false, "matrix_index", 255)
-    if !s75_send(1, mut d, mut next, op, slot) { return false }
+    if !s75_send(1, mut d, mut next, op, slot, args) { return false }
     op == "PollStatus" || apply_command(mut d, op, args)
 }
 
@@ -722,4 +742,116 @@ test "EDRA EK308 takes whole tables, and only after its answer to the challenge"
         assert !ek_probe(1, mut other, demo_devices()) && !ek_run(mut d, "KbSetRgb", LIGHT_ON) && ek_sent(state).is_empty()
     }
     std.hot.box_drop<FakeEk>(state)
+}
+
+// ---- macros of the AULA keyboards
+
+/// Shift with A for 70000 ms in all, then a click.
+priv fn aula_macro(id: u64) -> Macro {
+    let steps: Vec<MacroStep> = []
+    for (key, down, ms) in [(225u64, true, 20u64), (4, true, 60000), (4, false, 300), (225, false, 5), (240, true, 30), (240, false, 40)] { steps.push(MacroStep { key, down, ms }) }
+    Macro { id, name: "x", times: 3, steps: move steps }
+}
+
+/// Copies a macro to a place the way the app does it.
+priv fn give(mut lib: MacroLibrary, d: Device, slot: u64, m: Macro) -> str {
+    let r = parse_request(macro_write(lib, d, slot, m, false))
+    note_macro(mut lib, r, 0)
+    r.args.clone()
+}
+
+test "an AULA of the F series gets its macros in one table" {
+    for dongle in [false, true] {
+        let state = std.hot.box_new<FakeSino>(fake_sino(if dongle { 0x030000000158 } else { 0x0300000000cd }, dongle))
+        provide { FakeSinoKb(state) } {
+            let d = if dongle { sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver") } else { sino_unit(0x258a, 0x10c, 0xff00, "") }
+            assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d) && macro_room(d) == 16 && table_macros(d)
+            let lib = MacroLibrary {}
+            let m = aula_macro(1)
+            assert macro_held(lib, d, 0) == .None
+            assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 1, m))
+            assert macro_held(lib, d, 0) == .Some("") && macro_held(lib, d, 1) == .Some(macro_data(m))
+            let k = std.hot.box_take<FakeSino>(state)
+            assert k.bad == 0 && k.macros[0..8] == [64u8, 0, 5, 0, 69, 0, 29, 0] && k.macros[64..69] == [0u8, 0x80, 0, 0, 0]
+            assert k.macros[69..74] == [4u8, 77, 0, 66, 0]
+            assert k.macros[74..98] == [0x10u8, 0, 20, 0xe1, 0, 0xea, 0x60, 4, 0x80, 1, 44, 4, 0x90, 0, 5, 0xe1, 0x20, 0, 30, 1, 0xa0, 0, 40, 1]
+            std.hot.box_put<FakeSino>(state, move k)
+            // The next one keeps the first, also when the driver forgot it since.
+            let _ = d.n.remove("macro_ids.1")
+            let _ = d.t.remove("macros.1")
+            assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, Macro { mode: PLAY_HOLD, ..aula_macro(2) }))
+            k = std.hot.box_take<FakeSino>(state)
+            assert k.macros[0..8] == [69u8, 0, 29, 0, 98, 0, 29, 0] && k.macros[103..107] == [0x10u8, 0, 20, 0xe1]
+            std.hot.box_put<FakeSino>(state, move k)
+            // The key holds how it plays.
+            for (mode, wire) in [(PLAY_TIMES, [3u8, 1, 3, 1]), (PLAY_HOLD, [3, 2, 1, 1]), (PLAY_TOGGLE, [3, 4, 1, 1])] {
+                let bind = macro_bind_entry(d, Macro { mode, ..aula_macro(1) }, 1)
+                assert sino_run(mut d, "KbSetKeyBinding", "{\"matrix_index\":9,\"entry\":$bind}")
+                k = std.hot.box_take<FakeSino>(state)
+                assert k.keys[0][36..40] == wire
+                std.hot.box_put<FakeSino>(state, move k)
+            }
+            // The key already plays it like this, so only the steps are sent again.
+            assert macro_updates(lib, d, Macro { mode: PLAY_TOGGLE, times: 1, ..aula_macro(1) }).len() == 1
+        }
+        std.hot.box_drop<FakeSino>(state)
+    }
+}
+
+test "a macro that does not fit into an AULA is taken out again" {
+    let k = fake_sino(0x0300000000cd, false)
+    k.pages = 1
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        let lib = MacroLibrary {}
+        assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, aula_macro(1)))
+        let long = Macro { id: 2, steps: [text_step("a long text that needs more than the five hundred and twelve bytes of a page")] }
+        let args = give(mut lib, d, 1, long)
+        assert !sino_run(mut d, "KbWriteMacro", args)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.macros[2] == 29 && k.macros[6] == 5
+        // Where nothing can be read, the write counts.
+        k.shy = true
+        std.hot.box_put<FakeSino>(state, move k)
+        assert sino_run(mut d, "KbWriteMacro", args)
+        let huge = ""
+        for _ in 0..450u64 { huge.push("a") }
+        assert macro_fit(lib, d, Macro { id: 3, steps: [text_step(huge)] }) is .Crowded { .. }
+        assert !sino_run(mut d, "KbWriteMacro", give(mut lib, d, 2, Macro { id: 3, steps: [text_step(huge)] }))
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "macros of the AULA S75 Pro on both links" {
+    for dongle in [false, true] {
+        let state = std.hot.box_new<FakeS75>(FakeS75 { dongle, colors: Vec.filled<u8>(576, 0) })
+        provide { FakeS75Kb(state) } {
+            let d = if dongle { sino_unit(0x5ac, 0x24f, 0xff60, "2.4G Wireless Receiver") } else { sino_unit(0xc45, 0x800a, 0xff13, "AULA S75 Pro") }
+            assert s75_probe(1, mut d, demo_devices()) && s75_load(1, mut d) && macro_room(d) == 16
+            let lib = MacroLibrary {}
+            let _ = s75_sent(state)
+            assert s75_run(mut d, "KbWriteMacro", give(mut lib, d, 1, aula_macro(1)))
+            let f = s75_sent(state)
+            // 400 bytes of places, 8 of the head and 48 for the steps.
+            let table: Vec<u8> = []
+            if dongle {
+                assert f.len() == 18 && f[0][0..3] == [9u8, 28, 0] && f[17][1] == 8 && f[17][29..31] == [0xaau8, 0x55]
+                for part in f { for b in part[3..31] { table.push(b) } }
+            } else {
+                assert f.len() == 12 && f[0][1] == 0x19 && f[1][1] == 0x15 && f[1][8] == 9 && f[10][62..64] == [0xaau8, 0x55] && f[11][1] == 2
+                for i in 2..11u64 { for b in f[i] { table.push(b) } }
+            }
+            assert table[0..8] == [255u8, 255, 255, 255, 0x90, 1, 0, 0] && table[396..408] == [255u8, 255, 255, 255, 12, 0, 0, 0, 0, 0, 0, 0]
+            assert table[408..424] == [0u8, 0, 0xe1, 0xb0, 20, 0, 0, 0x50, 0, 0, 4, 0xb0, 0x60, 0xea, 0, 0x50]
+            assert table[432..456] == [0u8, 0, 0xe1, 0x30, 10, 0, 0, 0x50, 0, 0, 1, 0x90, 30, 0, 0, 0x50, 0, 0, 1, 0x10, 40, 0, 0, 0x50]
+            for (mode, times, wire) in [(PLAY_TIMES, 1u64, [6u8, 1, 0, 1]), (PLAY_TIMES, 3, [6, 1, 1, 3]), (PLAY_TOGGLE, 1, [6, 1, 2, 1]), (PLAY_HOLD, 1, [6, 1, 3, 1])] {
+                let e: Vec<u8> = []
+                for x in entry_bytes(macro_bind_entry(d, Macro { mode, times }, 1)) { e.push(x.to_u8()) }
+                assert s75_encode_key(e) == wire
+            }
+        }
+        std.hot.box_drop<FakeS75>(state)
+    }
 }

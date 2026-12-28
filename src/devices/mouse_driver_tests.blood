@@ -93,6 +93,16 @@ priv fn fake_bitmouse(mut m: FakeMouse, q: [u8]) {
         for i in 0..8u64 { m.memory[3 + mval(q, 8) * 8 + i] = q[9 + i] }
         if q[17] == 1 { m.memory[1] = q[8] }
     }
+    // A step of a macro, and with the last one the button; released mouse buttons are kept turned over.
+    if q[6] == 6 {
+        let at = 113 + 430 * mval(q, 8)
+        m.memory[at] = q[17]
+        m.memory[at + 1] = q[18]
+        for i in 0..6u64 { m.memory[at + 2 + mval(q, 9) * 6 + i] = q[10 + i] }
+        if q[10] == 1 && q[11] == 1 { m.memory[at + 4 + mval(q, 9) * 6] = 255 - q[12] }
+        for i in 0..6u64 { m.memory[at + 8 + mval(q, 9) * 6 + i] = 0 }
+        if q[16] > 0 { for i in 0..5u64 { m.memory[82 + mval(q, 8) * 5 + i] = [4u8, 0, 0, q[16], 0][i] } }
+    }
     // Status 2 only acknowledges the request.
     let ack = r.clone()
     ack[2] = 2
@@ -303,6 +313,77 @@ test "COMPX buttons, profile and refused commands" {
         assert mouse_usb_send(1, mut d, "SetProfile", r#"{"profile":2}"#)
         assert take_writes(state)[0] == compx_packet(15, 0, 1, [2])
         assert num(d, "profile_index") == 2
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+// Ctrl and a click around it, then a text.
+priv fn mouse_macro(mode: u64) -> Macro {
+    Macro { id: 7, mode, times: 3, steps: [
+        MacroStep { key: 224, down: true, ms: 40 }, MacroStep { key: 240, down: true, ms: 300 }, MacroStep { key: 240, down: false, ms: 20 }
+        MacroStep { key: 224, down: false, ms: 1500 }, text_step("ab"),
+    ] }
+}
+
+priv fn send_macro(mut d: Device, slot: u64, m: Macro) -> bool needs { MousePort } {
+    mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(slot, m.id, mouse_macro_data(m), false))
+}
+
+test "COMPX macros go to the place of their button and are read back" {
+    let state = std.hot.box_new<FakeMouse>(compx_mouse())
+    provide { FakePort(state) } {
+        let d = fake_device("COMPX", 0x373b, 0x11e4)
+        assert mouse_usb_probe(1, mut d) && mouse_macro_room(d) == 70
+        for mode in 0..3u64 {
+            let m = mouse_macro(mode)
+            assert send_macro(mut d, 3, m)
+            let w = take_writes(state)
+            // 31 bytes of name, then 1 + 8 x 5 + 1.
+            assert w.len() == 9 && mbe(w[0], 3) == 768 + 3 * 384
+            assert w[8] == compx_packet(7, 108, 4, [6, 3, [3u8, 253, 254][mode], compx_crc([6, 3, [3u8, 253, 254][mode]])])
+            assert payload(w[3]) == [0xffu8, 8, 0x80, 1, 0, 0, 40, 0x84, 1, 0]
+            assert txt(d, "binding_3") == "Macro" && num(d, "macro_ids.3") == 7
+            let again = fake_device("COMPX", 0x373b, 0x11e4)
+            assert mouse_usb_probe(1, mut again)
+            assert txt(again, "binding_3") == "Macro" && macro_of(txt(again, "macros.3")) == macro_of(mouse_macro_data(if mode == 0 { m } else { Macro { mode, steps: m.steps.clone() } }))
+        }
+        // Another program gave the place of the forward button to the back button.
+        let taken = std.hot.box_take<FakeMouse>(state)
+        put_bytes(mut taken, 108, [6, 4, 1, compx_crc([6, 4, 1])])
+        std.hot.box_put<FakeMouse>(state, move taken)
+        assert send_macro(mut d, 4, mouse_macro(0))
+        let w = take_writes(state)
+        assert mbe(w[0], 3) == 768 && w[8][7] == 0
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Forward","binding":"SideForward"}"#)
+        assert !d.t.contains("macros.4") && !d.n.contains("macro_ids.4")
+        // Too long, a button that is not there, no steps, a name without steps.
+        let long = Macro { steps: [text_step("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] }
+        assert macro_fit(MacroLibrary {}, d, long) == .Long { need: 72, room: 70 }
+        let _w = take_writes(state)
+        assert !send_macro(mut d, 3, long) && !send_macro(mut d, 8, mouse_macro(0)) && !send_macro(mut d, 3, Macro {})
+        assert !mouse_usb_send(1, mut d, "SetButtonBinding", r#"{"slot":"Back","binding":"Macro"}"#)
+        assert take_writes(state).is_empty()
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "BitMouse macros go out step by step and are read back" {
+    let state = std.hot.box_new<FakeMouse>(FakeMouse { kind: .BitMouse })
+    provide { FakePort(state) } {
+        let d = fake_device("BitMouse", 0x373b, 0x1216)
+        d.n.insert("supports_13k", 0)
+        assert mouse_usb_probe(1, mut d) && d.online
+        for mode in 0..3u64 {
+            let m = mouse_macro(mode)
+            assert send_macro(mut d, 4, m)
+            let w = take_writes(state)
+            assert w.len() == 8
+            assert w[1][1..] == [6u8, 14, 11, 4, 1, 1, 0, 1, 0, 44, 1, 0, [4u8, 3, 1][mode]]
+            assert w[7][5] == 7 && w[7][12] == 5
+            let again = fake_device("BitMouse", 0x373b, 0x1216)
+            assert mouse_usb_probe(1, mut again)
+            assert txt(again, "binding_4") == "Macro" && macro_of(txt(again, "macros.4")) == macro_of(mouse_macro_data(if mode == 0 { m } else { Macro { mode, steps: m.steps.clone() } }))
+        }
     }
     std.hot.box_drop<FakeMouse>(state)
 }

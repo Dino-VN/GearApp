@@ -364,6 +364,8 @@ fn sino_defaults(mut d: Device, model: SinoModel) {
     d.n.insert("max_brightness", model.bright)
     d.n.insert("per_key_rgb_mode", sino_custom(model))
     d.n.insert("polling_rate_hz", 1000)
+    // The F68 is of another generation.
+    d.n.insert("supports_macros", if mchose || model.proto == "AulaF68" { 0 } else { 1 })
     d.rates = if mchose && !nine { [250, 500, 1000] } else { [1000] }
     if mchose {
         d.n.insert("min_speed", if nine { 0 } else { 1 })
@@ -531,7 +533,7 @@ fn sino_poll(h: u64, mut d: Device) -> bool needs { KbPort } {
 
 /// Carries out one command. `next` is the device after it. Tables are read right before they are
 /// changed, so bytes the app does not know keep their value.
-fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64) -> bool needs { KbPort } {
+fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64, args: str) -> bool needs { KbPort } {
     match op {
         "PollStatus" | "SyncDeviceOnOpen" => return sino_poll(h, mut d)
         "RefreshDevice" => return sino_load(h, mut d)
@@ -543,6 +545,7 @@ fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64) -> bool ne
     if op == "KbFactoryReset" { return sino_reset(mut l, mut d, spec) }
     let sent = match op {
         "KbSetKeyBinding" | "KbSetFnKeyBinding" => sino_bind(mut l, next, spec, op == "KbSetFnKeyBinding", slot)
+        "KbWriteMacro" => table_macros(d) && sino_write_macros(mut l, next, args)
         "KbSetRgb" | "KbSetPerKeyRgb" => sino_light(mut l, next, spec)
         // A single rate has nothing to write.
         "SetPollingRate" if next.rates.len() < 2 => return true

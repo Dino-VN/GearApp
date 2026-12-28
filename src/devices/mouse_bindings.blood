@@ -6,6 +6,9 @@ struct MouseBind {
     name: str = ""
     mods: u64 = 0
     key: u64 = 0
+    /// Of "Macro": which one of the library, and its steps as in `mouse_macro_data`.
+    id: u64 = 0
+    data: str = ""
 }
 
 fn mouse_slots() -> Vec<str> {
@@ -82,6 +85,8 @@ fn parse_bind_request(args: str) -> BindRequest {
         let slot = mouse_slot_index(root.field("slot")?.as_str()?)
         let binding = root.field("binding")?
         if binding.kind()? == .Str {
+            // A macro comes with its steps, as `SetButtonMacro`.
+            if binding.as_str()? == "Macro" { return BindRequest {} }
             return BindRequest { slot, bind: MouseBind { name: binding.as_str()? } }
         }
         let combo = binding.field("KeyCombo")?

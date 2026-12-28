@@ -104,7 +104,7 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             capture_button(s, mut v, pick(s, "record") == 1, p, kb_pick("record", if pick(s, "record") == 1 { 0 } else { 1 }), kb_pick("record", 0)) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
             shortcut_row(s, mut v, w, mods, sel, p) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
         } else if cats[at] == CAT_MACRO {
-            macro_choices(s, d, if mixed { "" } else { now }, w, p, mut v)
+            macro_choices(s, d, if mixed { .None } else if macro_entry(now) is .Some((slot, _)) { .Some(slot) } else { .None }, w, p, mut v)
         } else {
             let groups = action_groups(s, d, cats[at])
             for g in 0..groups.len() {

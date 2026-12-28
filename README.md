@@ -118,6 +118,14 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 - GMK87
 
+## Macro
+
+**Mới.** Phần ghi vào thiết bị mới chạy với thiết bị mô phỏng, chưa thử trên máy thật.
+
+- Bàn phím Akko, MonsGeek và AULA, trừ F68
+- Chuột ATK, VXE, MAD R, và Attack Shark X11, X11 SE, X3
+- Có thể xuất macro ra tệp để chia sẻ và nhập từ tệp
+
 ## Giới hạn
 
 - GearApp không cập nhật firmware cho thiết bị.

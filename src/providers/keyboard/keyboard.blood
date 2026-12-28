@@ -93,8 +93,8 @@ fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Cl
         "Yc3121" | "Ry5088" => provide { KbPort.Hid } { ry_send(h,mut d,mut next,op,slot,args) }
         "Zuoya" => via_send(h,next,op,slot)
         "Ek308" => provide { KbPort.Hid } { ek_send(h,mut d,mut next,op,slot) }
-        "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot) }
-        _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot) }
+        "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot,args) }
+        _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot,args) }
     }
 }
 

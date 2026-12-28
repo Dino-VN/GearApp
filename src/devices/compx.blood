@@ -231,12 +231,17 @@ fn compx_read_stages(h: u64, mut d: Device) -> bool needs { MousePort } {
 }
 
 fn compx_read_buttons(h: u64, mut d: Device) needs { MousePort } {
+    mouse_drop_macros(mut d)
     for pair in 0..3u64 {
         let block = compx_read(h, 96 + pair * 8, 8)
         if block.is_empty() { continue }
         for side in 0..2u64 {
             let k = pair * 2 + side
             let at = side * 4
+            if block[at] == 6 {
+                mouse_keep_macro(mut d, k, compx_read_macro(h, mval(block, at + 1), mval(block, at + 2)))
+                continue
+            }
             let bind = if block[at] == 5 { compx_read_shortcut(h, k) } else { compx_decode_key(mval(block, at), mval(block, at + 1)) }
             if bind.name.is_empty() { bind = mouse_default_bind(k, false) }
             d.t.insert("binding_$k", mouse_bind_text(bind))
@@ -513,6 +518,7 @@ fn compx_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePor
         "SetLongRange" => !compx(h, 22, 0, 10, [mbyte(on)]).is_empty()
         "SetDpiLed" => compx_store(h, 76, compx_led_block(a.enabled, a.mode, a.brightness, a.speed))
         "SetButtonBinding" => compx_set_button(h, a.slot, a.bind)
+        "SetButtonMacro" => compx_set_macro(h, a.slot, a.bind.data)
         _ => false
     }
 }
