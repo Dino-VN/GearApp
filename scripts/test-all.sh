@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every test suite, three at a time.
+# Runs every test suite, three at a time. BLOOD: another command than `blood`.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT="$(mktemp -d)"
@@ -8,7 +8,7 @@ export OUT
 run() {
   local log
   log="$OUT/$(basename "$1").txt"
-  if blood test "$1" --engine "$2" >"$log" 2>&1; then echo "ok      $1  $(grep -aE 'passed=' "$log" | tail -1)"; else echo "FAILED  $1"; tail -40 "$log"; return 1; fi
+  if "${BLOOD:-blood}" test "$1" --engine "$2" >"$log" 2>&1; then echo "ok      $1  $(grep -aE 'passed=' "$log" | tail -1)"; else echo "FAILED  $1"; tail -40 "$log"; return 1; fi
 }
 export -f run
 # These two need no C library and take long to compile.

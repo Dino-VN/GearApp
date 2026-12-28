@@ -20,7 +20,7 @@ test "desktop entry quoting" {
 test "enable and disable in a fake home" {
     provide { std.sys.Host, gearapp.winreg.RegSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-autostart")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let home = t.path().clone()
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
             assert !is_enabled()

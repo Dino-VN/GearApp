@@ -32,7 +32,7 @@ test "pretty text is what serde_json writes" {
 test "save then load in a fake home" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-settings")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let home = t.path().clone()
         let map = std.sys.EnvMap.from([("HOME", home.clone()), ("APPDATA", home.clone())])?
         provide { std.sys.Env.Fixed(move map) } {
@@ -58,7 +58,7 @@ test "a folder that takes no new files still keeps the settings, and a locked fi
     if std.os.target() is .Windows { return }
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-locked")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let home = t.path().clone()
         let map = std.sys.EnvMap.from([("HOME", home.clone())])?
         provide { std.sys.Env.Fixed(move map) } {

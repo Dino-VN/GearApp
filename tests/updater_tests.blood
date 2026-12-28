@@ -23,7 +23,7 @@ test "release json selects the asset of this platform" {
 test "install verifies the checksum and starts the new program before touching the old one" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-update")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
         let windows = std.os.target() is .Windows
         let program = if windows { "gearapp.exe" } else { "gearapp" }
@@ -75,7 +75,7 @@ fn pack_bundle(dir: str, version: str, oldest: str) -> Vec<u8> needs { std.sys.F
 test "an update replaces the whole bundle" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-bundle")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
         let exe = "$dir/GearApp.app/Contents/MacOS/gearapp"
         std.sys.Fs.make_dir_all("$dir/GearApp.app/Contents/MacOS")?
@@ -109,7 +109,7 @@ test "the app behind a read-only place of macOS is found" {
 test "an update goes to the next place when the app cannot be written to" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("gearapp-places")?
-        defer std.r#test.TempDir.close(move t)?
+        defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
         let _ = pack_bundle(dir, "9.0.0", "12.0")?
         std.sys.Fs.make_dir_all("$dir/locked/GearApp.app")?
