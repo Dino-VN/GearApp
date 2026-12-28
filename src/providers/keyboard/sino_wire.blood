@@ -41,9 +41,12 @@ fn sino_sum(b: [u8], count: u64) -> u8 {
     (sum % 256).to_u8()
 }
 
+/// `sub` is that of the cable: the layer, and 4 more for the tables of macOS, which the receiver has as the
+/// highest bit of the index.
 fn sino_frames(cmd: u8, sub: u8, data: [u8], style: SinoLen) -> Vec<Vec<u8>> {
-    let high = sub * 16
-    if data.is_empty() { return [sino_frame(cmd, 1, 0, high, [])] }
+    let high = sub % 4 * 16
+    let system = (sub / 4).to_u64() * 128
+    if data.is_empty() { return [sino_frame(cmd, 1, system, high, [])] }
     let total = (data.len() + 13) / 14
     let out: Vec<Vec<u8>> = []
     for index in 0..total {
@@ -59,7 +62,7 @@ fn sino_frames(cmd: u8, sub: u8, data: [u8], style: SinoLen) -> Vec<Vec<u8>> {
                 length = high + count.to_u8()
             }
         }
-        out.push(sino_frame(cmd, total, index, length, part))
+        out.push(sino_frame(cmd, total, system + index, length, part))
     }
     move out
 }

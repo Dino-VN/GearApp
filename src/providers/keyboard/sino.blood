@@ -23,6 +23,8 @@ struct SinoLink {
 }
 
 const SINO_F68: u64 = 0x0600000000b6
+/// Layer 1 of the second system.
+const SINO_MAC_FN: u8 = 5
 
 fn sino_dongle(vid: u64, pid: u64, page: u64) -> bool {
     match vid {
@@ -137,7 +139,7 @@ fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Ve
     if l.wrote { KbPort.wait(500); l.wrote = false }
     for turn in 0..tries {
         if turn > 0 { KbPort.wait(100 * turn.to_i64()) }
-        if !sino_push(mut l, sino_frame(cmd, 1, 0, sub * 16, [])) { return [] }
+        if !sino_push(mut l, sino_frames(cmd, sub, [], .Bytes)[0]) { return [] }
         let parts: Vec<Vec<u8>> = []
         let missing = 1u64
         // The parts can arrive in any order, and more than once.
@@ -147,7 +149,7 @@ fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Ve
             if r[1] != cmd { continue }
             if r[2] >= 128 { break }
             let total = r[2].to_u64()
-            let index = r[3].to_u64()
+            let index = (r[3] % 128).to_u64()
             if parts.is_empty() { for _ in 0..total { parts.push([]) }; missing = total }
             if index >= total || total != parts.len() { continue }
             if parts[index].is_empty() { missing -= 1 }
@@ -175,7 +177,7 @@ fn sino_air_write(mut l: SinoLink, cmd: u8, sub: u8, data: [u8], style: SinoLen)
             for _ in 0..40u64 {
                 let r = sino_next(mut l, 1500)
                 if r.is_empty() { break }
-                if r[1] != cmd || r[3].to_u64() != index { continue }
+                if r[1] != cmd || (r[3] % 128).to_u64() != index { continue }
                 taken = r[2] < 128
                 break
             }
@@ -224,6 +226,14 @@ fn sino_read_keys(mut l: SinoLink, spec: SinoModel, layer: u8) -> Vec<u8> needs 
 fn sino_put_keys(mut l: SinoLink, spec: SinoModel, layer: u8, table: [u8]) -> bool needs { KbPort } {
     let data = sino_keys(spec, table, l.dongle)
     if l.dongle { sino_air_write(mut l, 1, layer, data, if l.mchose { .Trim } else { .Bytes }) } else { sino_cable_write(l, 3, layer, 504, data) }
+}
+
+/// The table of the Fn layer on macOS, which AULA keyboards keep apart from the one on Windows. `[]` when the
+/// keyboard has only one: it then leaves out the question or answers with the table of Windows.
+fn sino_read_mac_fn(mut l: SinoLink, spec: SinoModel, windows: [u8]) -> Vec<u8> needs { KbPort } {
+    if l.mchose { return [] }
+    let table = sino_read_keys(mut l, spec, SINO_MAC_FN)
+    if table.len() != windows.len() || table == windows { [] } else { move table }
 }
 
 fn sino_put_colors(mut l: SinoLink, spec: SinoModel, d: Device) -> bool needs { KbPort } {
@@ -483,6 +493,10 @@ fn sino_load(h: u64, mut d: Device) -> bool needs { KbPort } {
     for layer in 0..2u8 {
         let table = sino_read_keys(mut l, spec, layer)
         if table.is_empty() { continue }
+        if layer == 1 && flag(d, "mac_mode") {
+            let mac = sino_read_mac_fn(mut l, spec, table)
+            if !mac.is_empty() { table = move mac }
+        }
         for slot in 0..(if l.mchose { spec.slots } else { 126 }) {
             let e = sino_decode_key(spec, slot, table[(slot * 4)..(slot * 4 + 4)])
             let entry = "[${e[0]},${e[1]},${e[2]},${e[3]}]"
@@ -551,6 +565,8 @@ fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64, args: str)
         "SetPollingRate" if next.rates.len() < 2 => return true
         _ => sino_option(mut l, d, next, spec, op)
     }
+    // The other system has an Fn layer of its own.
+    if sent && op == "KbSetOptions" && !l.mchose && flag(d, "mac_mode") != flag(next, "mac_mode") { d.n.insert("unread", 1) }
     // The next command may start with a read.
     if l.wrote { KbPort.wait(500) }
     sent
@@ -564,8 +580,13 @@ fn sino_bind(mut l: SinoLink, next: Device, spec: SinoModel, layer: bool, slot: 
     let table = sino_read_keys(mut l, spec, sub)
     if table.is_empty() { return false }
     let wire = sino_encode_key(spec, slot, entry)
+    // Both tables take the key, since the keyboard can change its system without the app.
+    let mac = if layer { sino_read_mac_fn(mut l, spec, table) } else { [] }
     for i in 0..4u64 { table[slot * 4 + i] = wire[i] }
-    sino_put_keys(mut l, spec, sub, table)
+    if !sino_put_keys(mut l, spec, sub, table) { return false }
+    if mac.is_empty() { return true }
+    for i in 0..4u64 { mac[slot * 4 + i] = wire[i] }
+    sino_put_keys(mut l, spec, SINO_MAC_FN, mac)
 }
 
 fn sino_light(mut l: SinoLink, next: Device, spec: SinoModel) -> bool needs { KbPort } {
