@@ -25,8 +25,8 @@ test "pretty text is what serde_json writes" {
     s.mouse_colors.insert("a:1", "đỏ")
     let t = s.to_pretty()?
     assert t.contains("{\n  \"language\": \"vi\",\n  \"launch_at_login\": false,")
-    assert t.ends_with("\"mouse_colors\": {\n    \"a:1\": \"đỏ\"\n  }\n}")
-    assert (AppSettings {}).to_pretty()?.ends_with("\"mouse_colors\": {}\n}")
+    assert t.contains("\"mouse_colors\": {\n    \"a:1\": \"đỏ\"\n  },\n")
+    assert (AppSettings {}).to_pretty()?.ends_with("\"mouse_colors\": {},\n  \"send_reports\": true,\n  \"sent_reports\": []\n}")
 }
 
 test "save then load in a fake home" {

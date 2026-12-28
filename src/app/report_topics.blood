@@ -1,0 +1,127 @@
+/// What goes along with a report somebody writes: each topic brings what helps to find that kind of error, and nothing else.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum ReportTopic { Missing, Device, Macro, Update, Look, Other }
+
+const REPORT_TOPICS: [ReportTopic; 6] = [.Missing, .Device, .Macro, .Update, .Look, .Other]
+
+fn topic_name(t: ReportTopic) -> str { match t { .Missing => "missing", .Device => "device", .Macro => "macro", .Update => "update", .Look => "look", .Other => "other" } }
+
+fn topic_label(s: State, t: ReportTopic) -> str {
+    match t {
+        .Missing => tr(s, "Không nhận thiết bị", "Device not found")
+        .Device => tr(s, "Thiết bị chạy sai", "Device misbehaves")
+        .Macro => "Macro"
+        .Update => tr(s, "Cập nhật", "Updates")
+        .Look => tr(s, "Hình ảnh, giao diện", "Pictures, interface")
+        .Other => tr(s, "Khác", "Other")
+    }
+}
+
+/// Said under the field, so that nobody sends what they do not know of.
+fn topic_note(s: State, t: ReportTopic) -> str {
+    match t {
+        .Missing => tr(s, "Gửi kèm tên và mã của mọi chuột, bàn phím và thiết bị USB, Bluetooth tương tự đang nối với máy, và GearApp có mở được không.", "Sends the names and IDs of all mice, keyboards and similar USB or Bluetooth devices on this computer, and whether GearApp can open them.")
+        .Device => tr(s, "Gửi kèm mã USB, firmware, kiểu kết nối và các thiết lập của thiết bị đang kết nối, như DPI và đèn.", "Sends the USB IDs, firmware, connection and settings of the connected devices, such as DPI and lights.")
+        .Macro => tr(s, "Gửi kèm số bước của từng macro và thiết bị nào đã nhận. Không gửi tên hay nội dung macro.", "Sends how many steps each macro has and which devices hold it. Never the names or what is in them.")
+        .Update => tr(s, "Gửi kèm trạng thái cập nhật và nơi đặt GearApp.", "Sends the state of the update and where GearApp is.")
+        .Look => tr(s, "Gửi kèm ngôn ngữ, chủ đề và tình trạng tải mô hình 3D, ảnh.", "Sends the language, theme and whether the 3D model and photo were loaded.")
+        .Other => tr(s, "Chỉ gửi kèm các thông tin chung bên dưới.", "Sends only the general information below.")
+    }
+}
+
+/// Colours and positions of single keys are left out, being long and never the reason; what a key does is nobody's business.
+fn tells_little(name: str) -> bool {
+    for part in ["keys.", "per_key_rgb.", "keymap", "macro", "rgb.", "hidpp_id", "_at"] { if name.contains(part) { return true } }
+    false
+}
+
+fn device_facts(d: Device) -> str {
+    let out = "${d.name} (${d.kind}): ${d.connection}, ${if d.online { "awake" } else { "asleep" }}, ${d.status}, ${driver_facts(d)}\n"
+    let names: Vec<str> = []
+    for (name, value) in d.n.entries() { if !tells_little(name) { names.push("$name=$value") } }
+    names.sort()
+    out.push("  ${std.text.join(names, " ")}\n")
+    move out
+}
+
+/// Driver, USB ids and firmware.
+fn driver_facts(d: Device) -> str {
+    let driver = if d.kind == "keyboard" { txt(d, "proto") } else { txt(d, "usb_kind") }
+    let pid = if num(d, "usb_pid") != 0 { num(d, "usb_pid") } else { num(d, "product_id") }
+    let firmware = if txt(d, "firmware").is_empty() { "${num(d, "fw_version")}" } else { txt(d, "firmware") }
+    "driver $driver, USB ${hex_text(num(d, "vendor_id"), 4)}:${hex_text(pid, 4)}, firmware $firmware"
+}
+
+fn macro_facts(lib: MacroLibrary) -> str {
+    let out = "${lib.macros.len()} macros\n"
+    for m in lib.macros { out.push("  #${m.id}: ${m.steps.len()} steps, mode ${m.mode}, times ${m.times}, fixed wait ${m.fixed}\n") }
+    for l in lib.links { out.push("  #${l.id} in slot ${l.slot} of ${l.name}${if l.data == "?" { ", not written" } else { "" }}\n") }
+    move out
+}
+
+fn update_facts(s: State) -> str {
+    let state = match s.update {
+        .Idle => "idle"
+        .Checking => "checking"
+        .UpToDate { .. } => "up to date"
+        .Available { release } => "${release.version} available"
+        .Downloading { version } => "downloading $version"
+        .InstalledRestarting { version } => "$version installed, restarts"
+        .Error { message } => message.clone()
+    }
+    "Update: $state\nchecks ${s.prefs.auto_check_updates} every ${s.prefs.check_minutes()} min, installs ${s.prefs.auto_install_updates}\n"
+}
+
+fn look_facts(s: State) -> str {
+    let name = ""
+    for d in s.snapshot.devices { if d.id == s.selected { name = d.name.clone() } }
+    "language ${s.prefs.language}, dark ${s.prefs.dark_mode}, 3D ${s.prefs.show_3d_models}, maximized ${s.maximized}\nselected: $name\nmodel: '${s.model.slug}', ${s.model.mesh.vertices.len()} vertices, listed ${s.library.index.models.len()}, trouble '${s.library.why}'\nphoto: wanted '${s.photo.wanted}', shown '${s.photo.shown}', failed ${s.photo.failed}\n"
+}
+
+/// `place`: what `place_report` says.
+fn topic_facts(s: State, t: ReportTopic, place: str) -> str {
+    let out = if s.demo { "demo mode\n" } else { "" }
+    match t {
+        .Device => { for d in s.snapshot.devices { out.push(device_facts(d)) } }
+        .Macro => {
+            out.push(macro_facts(s.macros))
+            for d in s.snapshot.devices { out.push("${d.name}: ${driver_facts(d)}\n") }
+        }
+        .Update => out.push("${update_facts(s)}$place")
+        .Look => out.push(look_facts(s))
+        .Missing | .Other => {}
+    }
+    move out
+}
+
+/// A report that waits for the list of devices, which only the HID task can make.
+struct WaitingReport { text: str, until: u64 }
+
+const DESCRIBE_USB: str = "DescribeUsb"
+/// It may be busy with a device; then the report goes without the list.
+const USB_WAIT: u64 = 10_000 * MS
+
+/// Sends what somebody wrote, at once or when the list of devices has come.
+fn Core.send_report(mut core: Core, mut s: State, place: str, now: u64) needs { std.sys.Random, std.sys.Clock } {
+    if s.reporting || s.report_text.trim().is_empty() { return }
+    if !core.reports_on { show_toast(mut s, tr(s, "Bản thử này không gửi báo cáo.", "This trial does not send reports.")); return }
+    let text = std.mem.take(mut s.report_text)
+    s.reporting = true
+    if s.report_topic == .Missing {
+        core.waiting = .Some(WaitingReport { text, until: now + USB_WAIT })
+        core.outbox.push(Request { id: "", op: DESCRIBE_USB, args: "{}" })
+        return
+    }
+    s.reporting = !core.report(mut s, .User, text, topic_facts(s, s.report_topic, place)).is_empty()
+}
+
+fn Core.finish_report(mut core: Core, mut s: State, now: u64) needs { std.sys.Random, std.sys.Clock } {
+    let .Some(w) = core.waiting else { return }
+    if core.usb_list.is_empty() && now < w.until { return }
+    let list = std.mem.take(mut core.usb_list)
+    let text = w.text.clone()
+    core.waiting = .None
+    s.reporting = !core.report(mut s, .User, text, if list.is_empty() { "no list of devices in time\n" } else { list }).is_empty()
+}

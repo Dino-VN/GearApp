@@ -4,7 +4,7 @@ namespace gearapp.updater
 
 pub const GITHUB_REPO: str = "Dino-VN/GearApp"
 /// Keep equal to `version` in package.blood (Blood has no `env!("CARGO_PKG_VERSION")`).
-pub const CURRENT_VERSION: str = "2.3.0"
+pub const CURRENT_VERSION: str = "2.3.1"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// Shown as it is, and translated like a label.
 pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
@@ -32,9 +32,9 @@ pub enum UpdateStatus {
     Error { message: str }
 }
 
-/// The text shown to the user, as the Rust `Result<_, String>`.
+/// `message` is shown; `detail` is what the system said, for the error report.
 @derive(Show)
-pub struct UpdateError { pub message: str }
+pub struct UpdateError { pub message: str, pub detail: str = "" }
 
 @derive(std.Json)
 struct GithubRelease { tag_name: str, body: Option<str> = .None, assets: Vec<GithubAsset> = [] }
@@ -282,8 +282,18 @@ fn find_app_bundle(dir: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
+/// Why a program did not end well, or nothing.
+fn run_why(argv: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv.to_vec())
+    cmd.stderr = .Capture
+    let out = std.sys.Process.run_status(cmd) ?? return "${argv[0]} did not start"
+    if out.status is .Code(0) { return "" }
+    let said = out.stderr.trim().clone()
+    if said.is_empty() { "${argv[0]} failed" } else { said }
+}
+
 /// What the program wrote, when it ended well.
-fn run_ok(argv: [str]) -> Option<str> needs { std.sys.Process } {
+pub fn run_ok(argv: [str]) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.argv_command(argv.to_vec())
     // `argv_command` drops the output.
     cmd.stdout = .Capture
@@ -340,20 +350,23 @@ pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
 
 /// Puts the bundle into the first place that takes it and returns that place.
 fn install_bundle(places: [str], fresh: str, probe: str) -> str needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    let why = ""
     for place in places {
-        if replace_app_bundle(place, fresh, probe)? { return place.clone() }
+        if replace_app_bundle(place, fresh, probe, mut why)? { return place.clone() }
     }
-    fail UpdateError { message: NO_PLACE }
+    fail UpdateError { message: NO_PLACE, detail: why }
 }
 
-/// False when nothing can be written there.
-fn replace_app_bundle(app: str, fresh: str, probe: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+/// False when nothing can be written there; the reason goes to `why`.
+fn replace_app_bundle(app: str, fresh: str, probe: str, mut why: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
     let folder = std.path.parent(app) ?? "/"
     let staged = std.path.join(folder, "GearApp.app.new")
     let backup = "$app.old"
     std.sys.Fs.make_dir_all(folder) ?? ()
     std.sys.Fs.remove_tree(staged) ?? ()
-    if run_ok(["/usr/bin/ditto", fresh.clone(), staged.clone()]) is .None {
+    let said = run_why(["/usr/bin/ditto", fresh.clone(), staged.clone()])
+    if !said.is_empty() {
+        why = "$why$app: $said\n"
         std.sys.Fs.remove_tree(staged) ?? ()
         return false
     }
@@ -365,10 +378,12 @@ fn replace_app_bundle(app: str, fresh: str, probe: str) -> bool needs { std.sys.
     std.sys.Fs.remove_tree(backup) ?? ()
     let had = std.sys.Fs.exists(app) ?? false
     if had && (try std.sys.Fs.rename(app, backup)) is .Err(_) {
+        why = "$why$app: cannot be renamed\n"
         std.sys.Fs.remove_tree(staged) ?? ()
         return false
     }
     if (try std.sys.Fs.rename(staged, app)) is .Err(_) {
+        why = "$why$app: the new one cannot take its name\n"
         if had { std.sys.Fs.rename(backup, app) ?? () }
         std.sys.Fs.remove_tree(staged) ?? ()
         return false

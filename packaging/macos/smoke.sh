@@ -6,6 +6,7 @@ set -uo pipefail
 DMG="${1:?dmg}"
 OUT="${2:?out dir}"
 mkdir -p "$OUT"
+export GEARAPP_TRY_REPORTS=off
 WORK="$(mktemp -d)"
 hdiutil attach -nobrowse -readonly -mountpoint "$WORK/dmg" "$DMG" >/dev/null || exit 1
 cp -R "$WORK/dmg/GearApp.app" "$WORK/"
@@ -84,6 +85,8 @@ try() { # name, seconds, demo or empty, clicks
 
 # What an update asks of the new version before it replaces the old one.
 "$WORK/GearApp.app/Contents/MacOS/gearapp" --probe || { echo "probe: ended with $?"; FAILED=1; }
+
+bash "$(dirname "$0")/../../scripts/test-crash.sh" "$WORK/GearApp.app/Contents/MacOS/gearapp" || FAILED=1
 
 # What a tester is asked to run: it has to end by itself and leave its answer.
 rm -f /tmp/gearapp-check.txt

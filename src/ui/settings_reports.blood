@@ -1,0 +1,66 @@
+// The settings tab for error reports: what goes out on its own, one written by hand, and the codes of the last ones.
+namespace gearapp
+
+fn settings_reports(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
+    pref_group(mut v, "write", tr(s, "Báo lỗi cho GearApp", "Report a problem"), true, p) { mut v =>
+        para(mut v, "how", tr(s, "Viết ngắn gọn bạn đang làm gì và điều gì không đúng.", "Say briefly what you were doing and what went wrong."), 12.5, F_REG, p.sub, w, 18.0)
+        v.row("topics", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+            for t in REPORT_TOPICS { choice(mut v, topic_name(t), topic_label(s, t), s.report_topic == t, .Hug, 30.0, p, .ReportAbout { topic: t }) }
+        }
+        v.row("text", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(13.0, F_REG) })
+            v.field("field", tr(s, "Mô tả lỗi", "What went wrong"), s.report_text, ui.FieldSpec { h: px(36.0), style: st }) { move next => .ReportText { text: move next } }
+            if !s.report_text.trim().is_empty() && !s.reporting { v.key(.Enter, ui.Mods {}, .Run { effect: .SendReport }) }
+            if s.reporting { say(mut v, "busy", tr(s, "Đang gửi…", "Sending…"), 12.5, F_REG, p.sub) }
+            else if s.report_text.trim().is_empty() { btn(mut v, "wait", tr(s, "Gửi", "Send"), p, .Hug, 36.0, .Run { effect: .SendReport }) }
+            else { btn_primary(mut v, "send", tr(s, "Gửi", "Send"), p, .Run { effect: .SendReport }) }
+        }
+        para(mut v, "topic-with", topic_note(s, s.report_topic), 12.0, F_REG, p.sub, w, 17.0)
+        para(mut v, "with", tr(s, "Báo cáo nào cũng có phiên bản GearApp, hệ điều hành và tên các thiết bị đang kết nối.", "Every report has the versions of GearApp and your system and the names of the connected devices."), 12.0, F_REG, p.mut_text, w, 17.0)
+    }
+    pref_group(mut v, "own", tr(s, "Tự động", "Automatic"), false, p) { mut v =>
+        pref_row(mut v, "send", PrefRow { label: tr(s, "Tự gửi báo cáo lỗi", "Send error reports"), hint: tr(s, "Khi app bị đóng do lỗi, cập nhật hỏng, thiết bị từ chối lệnh, lỗi lưu cài đặt hoặc tải mô hình 3D.", "When the app closes by itself, an update or a 3D model fails, a device refuses a command, or settings are not saved.") }, p) { mut v =>
+            pref_switch(s, mut v, .SendReports, true, p)
+        }
+        para(mut v, "never", tr(s, "Không gửi nội dung macro, phím bạn gõ hay số sê-ri thiết bị.", "Never sends what is in your macros, what you type or serial numbers."), 12.0, F_REG, p.mut_text, w, 17.0)
+    }
+    if s.prefs.sent_reports.is_empty() { return }
+    pref_group(mut v, "sent", tr(s, "Báo cáo gần đây", "Recent reports"), false, p) { mut v =>
+        para(mut v, "why", tr(s, "Khi hỏi về một lỗi, hãy gửi kèm mã của nó.", "Mention the code when you ask about an error."), 12.0, F_REG, p.mut_text, w, 17.0)
+        for i in 0..s.prefs.sent_reports.len() { report_row(s, i, p, mut v) }
+    }
+}
+
+fn report_row(s: State, i: u64, p: Palette, mut v: ui.View<Msg>) {
+    let r = s.prefs.sent_reports[i]
+    let what = match r.kind {
+        "user" => tr(s, "Bạn gửi", "Sent by you")
+        "crash" => tr(s, "GearApp bị đóng do lỗi", "GearApp closed because of an error")
+        "device" => tr(s, "Thiết bị từ chối lệnh", "A device refused a command")
+        "file" => tr(s, "Không lưu được cài đặt", "Settings could not be saved")
+        "model" => tr(s, "Không tải được mô hình 3D", "A 3D model could not be loaded")
+        _ => tr(s, "Cập nhật không được", "Update failed")
+    }
+    v.row_ix(i, ui.Box { h: px(36.0), gap: 14.0, align: .Center }) { mut v =>
+        v.row("code", ui.Box { w: px(86.0) }) { mut v => say(mut v, "t", r.code, 13.0, F_SEMI, p.ink) }
+        say_fill(mut v, "what", what, 12.5, F_REG, p.sub)
+        say(mut v, "day", report_day(r.at), 12.0, F_REG, p.mut_text)
+        btn_icon(mut v, "copy", .Copy, tr(s, "Sao chép mã", "Copy the code"), 28.0, 15.0, p.sub, p.paper, p, .CopyText { text: r.code.clone() })
+    }
+}
+
+/// "28/12/2026", by the days since 1970 (civil calendar, UTC).
+fn report_day(at: u64) -> str {
+    let z = at / DAY_S + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    "${two(day)}/${two(month)}/$year"
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

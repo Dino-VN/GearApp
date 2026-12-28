@@ -37,3 +37,5 @@ jobs:
         run: bash scripts/test-all.sh
       - name: Build the app
         run: sh scripts/build-linux.sh
+      - name: Crash report
+        run: bash scripts/test-crash.sh ./gearapp

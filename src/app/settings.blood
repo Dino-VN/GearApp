@@ -3,6 +3,10 @@ namespace gearapp.settings
 
 pub const DEFAULT_LANG: str = "vi"
 
+/// An error report that went out: its code, the name of its `ReportKind`, what it was about and when (seconds since 1970).
+@derive(std.Json, Eq, Show)
+pub struct SentReport { pub code: str = "", pub kind: str = "", pub about: str = "", pub at: u64 = 0 }
+
 /// Field order is the on-disk order (serde writes struct order); every field has a
 /// default, so a file with missing fields still loads (`#[serde(default)]`).
 @derive(std.Json, Eq, Show)
@@ -39,6 +43,10 @@ pub struct AppSettings {
     /// The three lamps of a mouse which cannot remember them, as the command that sets them.
     pub mouse_lamps: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
+    /// Crashes and the other faults of `ReportKind` are reported without asking.
+    pub send_reports: bool = true
+    /// The last ones, the newest first.
+    pub sent_reports: Vec<SentReport> = []
 }
 
 pub const CHECK_MINUTES: [u32; 3] = [30, 60, 360]

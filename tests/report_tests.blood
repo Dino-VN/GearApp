@@ -1,0 +1,147 @@
+namespace gearapp
+
+fn sent(kind: str, about: str, at: u64) -> gearapp.settings.SentReport { gearapp.settings.SentReport { code: "A", kind: kind.clone(), about: about.clone(), at } }
+
+test "a report has a code, no name of the person and is one issue for one fault" {
+    let r = Report { id: "1a2b3c4d5e6f708192a3b4c5d6e7f809", kind: .Update, text: "no: /Users/mai/Downloads/x", log: "C /Users/mai \"q\"\nline", devices: ["ATK A9"], place: "/Users/mai/GearApp.app" }
+    let lines = report_envelope(r, "9.0.0", "15.1", "/Users/mai", 1_800_000_000).split("\n")
+    assert lines.len() == 4 && !lines[2].contains("mai")
+    assert lines[1] == "{\"type\":\"event\",\"length\":${lines[2].len()}}"
+    let event = std.json.Value.parse(lines[2])?
+    assert lines[2].contains("\"code\":\"1A2B3C4D\"") && lines[2].contains("gearapp@9.0.0") && lines[2].contains("ATK A9")
+    assert !lines[2].contains("serial")
+    let _ = event
+    assert report_group("blood trap: at 0x7ff12 line 330") == report_group("blood trap: at 0x7ff98 line 7")
+    assert without_home("C:\\Users\\Mai\\a C:/Users/Mai/b", "C:\\Users\\Mai") == "~\\a ~/b"
+    assert shortened("ấấấ", 4) == "ấ…" && shortened("abc", 4) == "abc"
+}
+
+fn mac_crash(at: str) -> str { "gearapp crash: signal 11\n0   gearapp    0x000000010${at} on_crash + 64\n1   gearapp    0x000000010${at}4 draw_page + 120\n" }
+
+test "only a crash counts, not a computer that was switched off" {
+    assert crash_log("some noise of the system\n").is_empty() && crash_log("").is_empty()
+    assert crash_log("private noise\nblood trap: index_out_of_bounds at a.blood:3\n  frame\n") == "blood trap: index_out_of_bounds at a.blood:3\n  frame\n"
+    assert crash_group(mac_crash("2ab")) == "gearapp crash: signal 11 gearapp on_crash gearapp draw_page" && crash_group(mac_crash("2ab")) == crash_group(mac_crash("9ff"))
+    assert crash_group("gearapp crash: 0xc0000005 at a.exe+0x12\n  b") != crash_group("gearapp crash: 0xc0000005 at a.exe+0x99\n  b")
+    assert crash_reason("x\ngearapp crash: 0xc0000005 at gearapp.exe+0x12\n") == "gearapp crash: 0xc0000005 at gearapp.exe+0x12"
+}
+
+test "the app does not report the same thing twice a day and never too much" {
+    let now: u64 = 1_800_000_000
+    assert report_allowed([], .Crash, "a", now)
+    assert !report_allowed([sent("crash", "a", now - 60)], .Crash, "a", now)
+    assert report_allowed([sent("crash", "a", now - 60)], .Update, "a", now) && report_allowed([sent("crash", "a", now - DAY_S)], .Crash, "a", now)
+    let many: Vec<gearapp.settings.SentReport> = []
+    for i in 0..REPORTS_A_DAY { many.push(sent("device", "r$i", now - 60)) }
+    assert !report_allowed(many, .Update, "new", now) && report_allowed(many, .Crash, "new", now)
+    for i in 0..CRASHES_A_DAY { many.push(sent("crash", "r$i", now - 60)) }
+    assert !report_allowed(many, .Crash, "new", now)
+}
+
+fn failed_update(message: str) -> Vec<Fault> { match update_fault(message, "") { .Some(f) => [f], .None => [] } }
+
+test "switched off nothing goes out on its own, and what somebody writes still does" {
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        s.prefs.send_reports = false
+        s.faults = failed_update("The new version does not start")
+        core.report_faults(mut s, 0)
+        assert core.jobs.is_empty() && s.prefs.sent_reports.is_empty() && s.faults.is_empty()
+        let code = core.report(mut s, .User, "nút không chạy", "")
+        assert code.len() == 8 && core.jobs.len() == 1 && s.prefs.sent_reports[0].code == code
+        s.prefs.send_reports = true
+        core.on_update(mut s, .InstallFailed { message: gearapp.updater.NO_PLACE, detail: "x" })
+        core.report_faults(mut s, 0)
+        assert core.jobs.len() == 2 && s.message.contains(s.prefs.sent_reports[0].code) && s.message_error
+        // The demo for tests and pictures sends nothing.
+        core.reports_on = false
+        s.faults = failed_update("Something else")
+        core.report_faults(mut s, 0)
+        assert core.jobs.len() == 2
+    }
+}
+
+test "a bad connection is no fault of the app" {
+    for why in [gearapp.updater.UNTRUSTED, "Download failed: curl: (6)", "Update check failed: http status: 403", "GearApp v9 needs macOS 14.4 or newer"] { assert failed_update(why).is_empty() }
+    assert failed_update("Invalid GitHub release JSON").len() == 1
+    assert model_fault("atk-a9", "curl 28, curl 6") is .None && model_fault("atk-a9", "HTTP 503") is .None
+    assert model_fault("atk-a9", "HTTP 404, hash") is .Some(_)
+    let s = State {}
+    for i in 1..6u64 {
+        take_model(mut s, .Failed { slug: "atk-a9", why: "hash, hash" })
+        assert s.faults.len() == if i < 3 { 0 } else { 1 }
+    }
+}
+
+test "a refused command is reported once the device proved to be awake, without what was in it" {
+    provide { std.sys.Host } {
+        for awake in [true, false] {
+            let core = Core { reports_on: true }
+            let s = State {}
+            let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true }
+            core.real.devices = [d.clone()]
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate" }, 5 * MS)
+            core.report_faults(mut s, 6 * MS)
+            assert core.jobs.is_empty() && s.faults.len() == 1
+            core.real.devices[0].online = awake
+            core.report_faults(mut s, 5 * MS + FAULT_WAIT)
+            assert s.faults.is_empty() && core.jobs.len() == if awake { 1 } else { 0 }
+            if !awake { continue }
+            assert s.prefs.sent_reports[0].about == "ATK A9 refused SetPollingRate" && s.message.contains(s.prefs.sent_reports[0].code)
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate" }, FAULT_WAIT * 2)
+            core.report_faults(mut s, FAULT_WAIT * 4)
+            assert core.jobs.len() == 1
+        }
+    }
+}
+
+test "reports wait in a folder, and those of the app are thrown away when it may not send" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-reports")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path().clone()
+        write_report(Report { id: "00112233445566778899aabbccddeeff", kind: .Crash, text: "blood trap" }, dir, "")
+        assert std.sys.Fs.exists("$dir/crash-00112233$REPORT_END")?
+        assert send_reports(dir, false)
+        assert std.sys.Fs.list(dir)?.is_empty()
+    }
+}
+
+test "days are written as people read them" {
+    assert report_day(0) == "01/01/1970" && report_day(1_798_416_000) == "28/12/2026" && report_day(1_709_164_800) == "29/02/2024"
+}
+
+test "a report about a missing device waits for the list, but not for ever" {
+    provide { std.sys.Host } {
+        for comes in [true, false] {
+            let core = Core { reports_on: true }
+            let s = State { report_text: "không thấy chuột", report_topic: .Missing }
+            core.send_report(mut s, "", 0)
+            assert s.reporting && s.report_text.is_empty() && core.jobs.is_empty() && core.outbox.len() == 1 && core.outbox[0].op == DESCRIBE_USB
+            core.finish_report(mut s, MS)
+            assert core.jobs.is_empty()
+            if comes { core.on_hid(mut s, .Plugged { list: "1234:5678 X 'Y': 0001/2\n" }, MS) }
+            core.finish_report(mut s, if comes { MS } else { USB_WAIT })
+            assert s.reporting && core.jobs.len() == 1 && core.waiting is .None
+            let .Report { report, .. } = core.jobs[0] else { assert false; return }
+            assert report.topic == "missing" && report.log.contains(if comes { "1234:5678" } else { "no list" })
+        }
+    }
+}
+
+test "each topic brings its own facts and nothing private" {
+    let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true }
+    d.n.insert("dpi_count", 4)
+    d.n.insert("keys.4.mode", 7)
+    d.t.insert("serial", "S3CRET")
+    d.t.insert("usb_kind", "COMPX")
+    let s = State { snapshot: Snapshot { devices: [move d] } }
+    s.macros.macros = [Macro { id: 3, name: "mật khẩu" }]
+    let device = topic_facts(s, .Device, "")
+    assert device.contains("dpi_count=4") && device.contains("driver COMPX") && !device.contains("keys.4") && !device.contains("S3CRET")
+    let macros = topic_facts(s, .Macro, "")
+    assert macros.contains("#3: 0 steps") && !macros.contains("mật khẩu")
+    assert topic_facts(s, .Update, "Runs from x\n").contains("Runs from x") && topic_facts(s, .Look, "").contains("language vi")
+    assert topic_facts(s, .Other, "").is_empty()
+}

@@ -42,6 +42,13 @@ struct Core {
     /// The installed update; empty while there is none.
     program: str = ""
     temp_dir: str = ""
+    /// False in the demo for screenshots and tests, which reports nothing.
+    reports_on: bool = false
+    /// Written, but not complete yet, and the list of devices it waits for.
+    waiting: Option<WaitingReport> = .None
+    usb_list: str = ""
+    /// Where the program is, for reports.
+    place: str = ""
     outbox: Vec<Request> = []
     /// Edits of the real devices that wait while the demo is on.
     parked: Vec<Draft> = []
@@ -257,11 +264,13 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
             if !s.demo { s.snapshot.scanning = true }
         }
         .Travel { id, um10 } => for i in 0..s.snapshot.devices.len() { if s.snapshot.devices[i].id == id { s.snapshot.devices[i].n.insert("travel_um10", um10) } }
+        .Plugged { list } => core.usb_list = move list
         .Rejected { id, op } => {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
             if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
+            for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now)) } }
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
     }
@@ -332,6 +341,7 @@ fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
     if manual { core.attempted_version = "" }
     s.update = .Checking
     core.jobs.push(.Check { manual })
+    if core.reports_on { core.jobs.push(.SendReports { own: s.prefs.send_reports }) }
     if !core.news_known && news_wanted(s, gearapp.updater.CURRENT_VERSION) { core.jobs.push(.News) }
     ask_models(mut s)
 }
@@ -367,7 +377,10 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
                 core.install_update(mut s)
             }
         }
-        .CheckFailed { message, manual } => s.update = if manual { .Error { message } } else { .Idle }
+        .CheckFailed { message, manual } => {
+            if update_fault(message, "") is .Some(fault) { s.faults.push(fault) }
+            s.update = if manual { .Error { message } } else { .Idle }
+        }
         .Installed { version, program } => {
             // The settings say what it waits for while edits are not applied yet.
             if s.drafts.is_empty() { announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false) }
@@ -384,18 +397,26 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             s.news_asked = false
             show_toast(mut s, tr(s, "Không tải được. Kiểm tra mạng rồi thử lại.", "Could not load it. Check your connection and try again."))
         }
-        .InstallFailed { message } => {
+        .Reported { gone } => {
+            s.reporting = false
+            show_toast(mut s, if gone { tr(s, "Đã gửi báo cáo lỗi. Cảm ơn bạn!", "Report sent. Thank you!") } else { tr(s, "Chưa gửi được. GearApp sẽ gửi lại khi có mạng.", "Could not send it yet. GearApp tries again once you are online.") })
+        }
+        .InstallFailed { message, detail } => {
             announce(mut s, message, true)
+            if update_fault(message, detail) is .Some(fault) { s.faults.push(fault) }
             s.update = .Error { message }
         }
     }
 }
 
-fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys, TraySys } {
+fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys, TraySys, ReportSys, std.sys.Random, std.sys.Clock } {
     for effect in std.mem.take(mut s.effects) {
         match effect {
             .SavePrefs => save_prefs(mut s)
-            .SaveMacros => if !core.setup.force_demo && !save_macros(s.macros) { announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true) }
+            .SaveMacros => if !core.setup.force_demo && !save_macros(s.macros) {
+                announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true)
+                s.faults.push(Fault { kind: .File, text: "Cannot save the macro library", shown: s.message.clone() })
+            }
             .ExportMacro => export_macros(mut s, false)
             .ExportMacros => export_macros(mut s, true)
             .ImportMacros => import_macros(mut s)
@@ -403,6 +424,7 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(_) {
                     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
                     announce(mut s, tr(s, "Không thể đổi chế độ tự khởi động", "Cannot change launch at login"), true)
+                    s.faults.push(Fault { kind: .File, text: "Cannot change launch at login", shown: s.message.clone() })
                 }
                 save_prefs(mut s)
             }
@@ -419,6 +441,8 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 s.news_asked = true
                 core.jobs.push(.News)
             }
+            .SendReport => core.send_report(mut s, if s.report_topic == .Update { gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "") } else { "" }, now)
+            .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, tr(s, "Đã sao chép", "Copied")) } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
             .OpenLink => { let _ = gearapp.process.open(std.mem.take(mut s.link)) }
             .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
         }
@@ -441,4 +465,5 @@ fn save_prefs(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     // The reason and the place: without them nobody can tell what to do about it.
     let why = match e { .Io { path, why } => ": $why ($path)", _ => "" }
     announce(mut s, "${tr(s, "Không thể lưu cài đặt", "Cannot save the settings")}$why", true)
+    s.faults.push(Fault { kind: .File, text: "Cannot save the settings", detail: why, shown: s.message.clone() })
 }

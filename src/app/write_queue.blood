@@ -38,7 +38,7 @@ fn write_key(request: Request) -> str {
         "KbSetPerKeyRgb" => per_key_slots(a)
         "KbWriteMacro" => "${arg(a, "macro_slot")}"
         "KbFactoryReset" | "KbCalibrateStart" | "KbSetMagnetismReport" => return ""
-        "RefreshDevice" | "SyncDeviceOnOpen" | "RescanAll" => return ""
+        "RefreshDevice" | "SyncDeviceOnOpen" | "RescanAll" | "DescribeUsb" => return ""
         _ => ""
     }
     "${request.id}|${request.op}|$part"

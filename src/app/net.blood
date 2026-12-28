@@ -1,4 +1,4 @@
-/// HTTPS GET with the system `curl`, which has the certificates and proxy settings of the machine.
+/// HTTPS with the system `curl`, which has the certificates and proxy settings of the machine.
 namespace gearapp.net
 
 pub struct Reply { pub status: u16, pub body: Vec<u8> }
@@ -42,6 +42,9 @@ pub struct Get {
     pub timeout_ms: u64 = 15_000
     /// A folder to write into, for the roots below.
     pub dir: str
+    /// A file in that folder to send with POST, and what it is.
+    pub body_file: str = ""
+    pub content: str = ""
 }
 
 /// Follows redirects. A 4xx/5xx is a `Reply`, not an error, so callers can tell 404 apart.
@@ -68,7 +71,9 @@ fn fetch(req: Get, own_roots: bool) -> Reply needs { std.sys.Process } fails { N
     if std.os.target() is .Windows { std.sys.arg(mut cmd, "--ssl-no-revoke") }
     for a in ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "${(req.timeout_ms + 999) / 1000}", "-A", req.user_agent.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     if !req.accept.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Accept: ${req.accept}") }
-    if own_roots { std.sys.arg(mut cmd, "--cacert"); std.sys.arg(mut cmd, ROOTS_FILE); std.sys.in_dir(mut cmd, req.dir.clone()) }
+    if !req.body_file.is_empty() { for a in ["-H", "Content-Type: ${req.content}", "--data-binary", "@${req.body_file}"] { std.sys.arg(mut cmd, a) } }
+    if own_roots { std.sys.arg(mut cmd, "--cacert"); std.sys.arg(mut cmd, ROOTS_FILE) }
+    if own_roots || !req.body_file.is_empty() { std.sys.in_dir(mut cmd, req.dir.clone()) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, req.url)
     std.sys.timeout(mut cmd, (req.timeout_ms + 2_000) * 1_000_000)

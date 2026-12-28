@@ -405,6 +405,29 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     move result
 }
 
+/// Every HID device of the computer, also those the app does not know, one line for each. Opens nothing.
+fn usb_names() -> str needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return "" }
+    defer Usb.free(head)
+    let names: Vec<str> = []
+    let uses: Vec<str> = []
+    let cursor = head
+    while cursor != 0 {
+        let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
+        cursor = info.next
+        let name = "${hex_text(info.vid.to_u64(), 4)}:${hex_text(info.pid.to_u64(), 4)} ${usb_text(info.manufacturer)} '${usb_text(info.product)}'"
+        let part = "${hex_text(info.page.to_u64(), 4)}/${info.usage}"
+        let at = names.len()
+        for i in 0..names.len() { if names[i] == name { at = i } }
+        if at == names.len() { names.push(move name); uses.push("") }
+        uses[at] = "${uses[at]} $part"
+    }
+    let out = ""
+    for i in 0..names.len() { out.push("${names[i]}:${uses[i]}\n") }
+    move out
+}
+
 /// For `--check`: what is plugged in, whether it opens, and what a keyboard receiver answers. Has no serial
 /// numbers, and no reports but those of the settings protocol, as the same interface also carries the keys.
 fn usb_check() -> str needs { Usb, std.Unsafe, std.sys.Clock } {

@@ -34,6 +34,8 @@ struct ModelLibrary {
     /// Whether the list was asked for and did not come yet.
     listing: bool = false
     retry_at: u64 = 0
+    /// Failures in a row.
+    misses: u64 = 0
     jobs: Vec<ModelJob> = []
 }
 
@@ -178,7 +180,12 @@ fn ask_models(mut s: State) {
     s.library.jobs.push(.Check)
 }
 
-fn model_failed(mut s: State, why: str) {
+/// How many failures in a row are worth a report: for some time after a change the server hands out the old file.
+const MODEL_MISSES: u64 = 3
+
+fn model_failed(mut s: State, what: str, why: str) {
+    s.library.misses += 1
+    if s.library.misses == MODEL_MISSES { if model_fault(what, why) is .Some(fault) { s.faults.push(fault) } }
     s.library.failed = true
     s.library.why = why.clone()
     s.library.retry_at = s.now_ms + MODEL_RETRY
@@ -224,12 +231,13 @@ fn take_model(mut s: State, move news: ModelNews) {
         .NoIndex { why } => {
             s.library.listing = false
             // With the list of before the models can still be had.
-            if s.library.index.models.is_empty() { model_failed(mut s, why) }
+            if s.library.index.models.is_empty() { model_failed(mut s, "list", why) }
         }
-        .Failed { why, .. } => model_failed(mut s, why)
+        .Failed { slug, why } => model_failed(mut s, slug, why)
         .Ready { slug, sha256, path } => {
             let before = s.library.kept.get(slug) ?? KeptModel {}
             s.library.why = ""
+            s.library.misses = 0
             // Loaded again at the next turn.
             if before.path != path && s.model.slug == slug { s.model.slug = "" }
             s.library.kept.insert(slug, KeptModel { sha256, path })

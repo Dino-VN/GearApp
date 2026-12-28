@@ -41,6 +41,8 @@ struct State {
     hidden: bool = false
     /// Title bar requests for `run_window_ops`; `window_manager` is set where they work.
     window_ops: Vec<u64> = []
+    /// What went wrong, for `Core.report_faults`.
+    faults: Vec<Fault> = []
     window_manager: bool = false
     maximized: bool = false
     /// Whether a tray icon exists, see `run_tray`. Without one, closing the window quits.
@@ -115,6 +117,12 @@ struct State {
     desk: MacroDesk = MacroDesk {}
     message: str = ""
     message_error: bool = false
+    /// What somebody writes about an error in the settings; the report goes out until `reporting` ends.
+    report_text: str = ""
+    report_topic: ReportTopic = .Other
+    reporting: bool = false
+    /// Text for the clipboard.
+    copy: str = ""
 }
 
 // A question with its title, text and the commands sent on "OK".
@@ -146,6 +154,9 @@ enum Msg {
     Dismiss
     News { open: bool }
     Link { url: str }
+    ReportText { text: str }
+    ReportAbout { topic: ReportTopic }
+    CopyText { text: str }
     MouseTest { action: u64, time_ns: u64 }
     Pick { key: str, value: u64 }
     Write { id: str, op: str, args: str }

@@ -2,11 +2,11 @@
 namespace gearapp
 
 @derive(Copy, Eq)
-enum Pref { LaunchAtLogin, StartMinimized, RunInBackground, AutoCheck, AutoInstall, LowBattery, Charging, DpiChange, Show3d, DarkMode, TourSeen, TaskbarBattery, TaskbarLeft, SetupDone }
+enum Pref { LaunchAtLogin, StartMinimized, RunInBackground, AutoCheck, AutoInstall, LowBattery, Charging, DpiChange, Show3d, DarkMode, TourSeen, TaskbarBattery, TaskbarLeft, SetupDone, SendReports }
 
 /// Work `update` cannot do itself; the main loop runs it on its next turn.
 @derive(Copy, Eq)
-enum Effect { SavePrefs, SaveMacros, ExportMacro, ExportMacros, ImportMacros, Autostart, CheckUpdate, InstallUpdate, OpenLocales, ReloadLocales, TestNotification, GrantAccess, OpenRelease, OpenLink, FetchNews }
+enum Effect { SavePrefs, SaveMacros, ExportMacro, ExportMacros, ImportMacros, Autostart, CheckUpdate, InstallUpdate, OpenLocales, ReloadLocales, TestNotification, GrantAccess, OpenRelease, OpenLink, FetchNews, SendReport, CopyText }
 
 fn is_on(p: gearapp.settings.AppSettings, pref: Pref) -> bool {
     match pref {
@@ -24,6 +24,7 @@ fn is_on(p: gearapp.settings.AppSettings, pref: Pref) -> bool {
         .TaskbarBattery => p.taskbar_battery
         .TaskbarLeft => p.taskbar_left
         .SetupDone => p.setup_done
+        .SendReports => p.send_reports
     }
 }
 
@@ -49,6 +50,7 @@ fn set_pref(mut s: State, pref: Pref, value: bool) {
         .TaskbarBattery => s.prefs.taskbar_battery = value
         .TaskbarLeft => s.prefs.taskbar_left = value
         .SetupDone => s.prefs.setup_done = value
+        .SendReports => s.prefs.send_reports = value
     }
     s.effects.push(if pref is .LaunchAtLogin | .StartMinimized { .Autostart } else { .SavePrefs })
 }

@@ -21,6 +21,8 @@ enum HidEvent {
     Travel { id: str, um10: u64 }
     /// A command the driver refused or the device did not accept.
     Rejected { id: str, op: str }
+    /// What is plugged in, for a report about a device that is not found.
+    Plugged { list: str }
 }
 
 /// Keeps only the last of several edits of one setting between two barriers.
@@ -207,6 +209,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                 everything = true
                 continue
             }
+            if request.op == DESCRIBE_USB { let _ = events.send(.Plugged { list: "${usb_names()}${usb_check()}" }); continue }
             let known = false
             for i in 0..snapshot.devices.len() {
                 if snapshot.devices[i].id != request.id { continue }
@@ -320,14 +323,16 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     }
 }
 
-enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str } }
+enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str }, Report { report: Report, own: bool }, SendReports { own: bool } }
 
 enum UpdateEvent {
     Checked { release: Option<gearapp.updater.ReleaseInfo>, manual: bool }
     CheckFailed { message: str, manual: bool }
     /// `program`: what to start now, which on macOS may be in another folder.
     Installed { version: str, program: str }
-    InstallFailed { message: str }
+    InstallFailed { message: str, detail: str }
+    /// Somebody waits for what became of the report.
+    Reported { gone: bool }
     News { news: Option<News> }
     NewsFailed
 }
@@ -339,19 +344,26 @@ fn fetch_news(version: str, temp: str) -> UpdateEvent needs { std.sys.Process, s
     .News { news: read_news(reply.status, std.text.from_utf8_lossy(reply.body)) }
 }
 
-fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<UpdateEvent>, temp: str, home: str) needs { std.sys.Process, std.sys.Fs } {
+fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<UpdateEvent>, temp: str, home: str, reports: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     loop {
         let job = jobs.recv() ?? return
         let event = match job {
             .Check { manual } => try {
                 let release = gearapp.updater.check_latest_release(temp)?
                 UpdateEvent.Checked { release, manual }
-            } catch { gearapp.updater.UpdateError { message } => UpdateEvent.CheckFailed { message, manual } }
+            } catch { gearapp.updater.UpdateError { message, .. } => UpdateEvent.CheckFailed { message, manual } }
             .News => fetch_news(gearapp.updater.CURRENT_VERSION, temp)
             .Install { release, temp_dir } => try {
                 let program = gearapp.updater.download_and_install(release, temp_dir, home)?
                 UpdateEvent.Installed { version: release.version.clone(), program }
-            } catch { gearapp.updater.UpdateError { message } => UpdateEvent.InstallFailed { message } }
+            } catch { gearapp.updater.UpdateError { message, detail } => UpdateEvent.InstallFailed { message, detail } }
+            .Report { report, own } => {
+                write_report(report, reports, home)
+                let gone = send_reports(reports, own)
+                if report.kind != .User { continue }
+                UpdateEvent.Reported { gone }
+            }
+            .SendReports { own } => { let _ = send_reports(reports, own); continue }
         }
         let _ = events.send(move event)
     }

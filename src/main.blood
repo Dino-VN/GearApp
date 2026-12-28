@@ -4,6 +4,7 @@ struct Options {
     demo: bool = false
     background: bool = false
     relaunch: bool = false
+    reports: bool = true
     size: ui.app.Size = ui.app.Size.new(1000.0, 701.0)
     setup: TestSetup = TestSetup {}
 }
@@ -13,6 +14,9 @@ fn read_options() -> Options needs { std.sys.Env } {
     let o = Options { demo: args.contains("--demo"), background: args.contains("--background"), relaunch: args.contains("--relaunch") }
     o.setup.force_demo = std.sys.Env.var("GEARAPP_FORCE_DEMO") is .Some(_)
     o.setup.initial_device = std.sys.Env.var("GEARAPP_INITIAL_DEVICE") ?? ""
+    // A trial run reports only to try the reports themselves; "off" is for the CI.
+    let trial = std.sys.Env.var("GEARAPP_TRY_REPORTS") ?? ""
+    o.reports = trial != "off" && (!o.setup.force_demo || !trial.is_empty())
     if o.setup.force_demo {
         o.setup.initial_view = std.sys.Env.var("GEARAPP_INITIAL_VIEW") ?? ""
         o.setup.dark = (std.sys.Env.var("GEARAPP_DARK_MODE") ?? "0") == "1"
@@ -42,7 +46,7 @@ fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
     }
 }
 
-fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>) -> (u8, str) needs { ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
+fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, crashed: str) -> (u8, str) needs { ReportSys, std.sys.Random, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
     let r = ui.app.Runner.open<u8, Msg>()
     defer r.close()
     defer close_tray()
@@ -54,7 +58,15 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     // Set by a version that only kept it in the settings.
     if s.prefs.setup_done && !gearapp.settings.setup_marked() { s.effects.push(.SavePrefs) }
     if !o.setup.force_demo { news_start(mut s, gearapp.updater.CURRENT_VERSION) }
+    core.reports_on = o.reports
+    core.place = std.sys.Process.self_path() ?? ""
     core.start(mut s)
+    if core.reports_on {
+        let code = if crashed.is_empty() { "" } else { core.report(mut s, .Crash, crash_reason(crashed), crashed) }
+        if code.is_empty() { core.jobs.push(.SendReports { own: s.prefs.send_reports }) } else {
+            show_toast(mut s, tr(s, "Lần trước GearApp bị đóng do lỗi. Đã gửi báo cáo, mã $code.", "GearApp closed because of an error last time. Reported as $code."))
+        }
+    }
     let shown = false
     let rest = Rest {}
     let started = std.sys.Clock.now()
@@ -76,6 +88,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
         while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }
         while move photos.try_recv() is .Ok(photo) { take_photo(mut s, move photo); changed = true }
+        core.report_faults(mut s, now)
+        core.finish_report(mut s, now)
         core.check_updates_when_due(mut s, now)
         if !s.effects.is_empty() || !core.notices.is_empty() { core.run_effects(mut s, now); changed = true }
         for request in std.mem.take(mut core.outbox) { let _ = requests.send(request.clone()) }
@@ -125,11 +139,11 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, std.Unsafe } {
+    provide { ReportSys, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, std.Unsafe } {
         if std.os.args().contains(gearapp.updater.PROBE) { return 0 }
         if std.os.args().contains("--check") {
             // Started by the system and not by a terminal it has no output, so the answer is a file as well.
-            let report = "${usb_check()}${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}${models_check(cache_folder("models") ?? "")}"
+            let report = "${usb_check()}All HID devices:\n${usb_names()}${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}${models_check(cache_folder("models") ?? "")}"
             std.sys.Stdio.write_out(report) ?? ()
             let place = if std.os.target() is .MacOs { "/tmp" } else { std.sys.temp_dir() }
             std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()
@@ -146,6 +160,9 @@ pub fn main() -> u8 {
                 return 0
             }
         }
+        let reports = if o.reports { reports_dir() } else { "" }
+        let crashed = turn_log(reports)
+        if o.reports && (std.sys.Env.var("GEARAPP_TRY_REPORTS") ?? "") == "crash" { ReportSys.crash() }
         let requests = std.sync.Channel.unbounded<Request>()
         let hid = std.sync.Channel.unbounded<HidEvent>()
         let jobs = std.sync.Channel.unbounded<UpdateJob>()
@@ -163,10 +180,10 @@ pub fn main() -> u8 {
         scope {
             let scripted = o.setup.force_demo
             let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
-            let update_task = fork { run_updater(jobs, updates, temp, home) }
+            let update_task = fork { run_updater(jobs, updates, temp, home, reports) }
             let photo_task = fork { run_photos(names, photos, kept_photos) }
             let model_task = fork { run_models(models, news, kept_models) }
-            let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news)
+            let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news, crashed)
             code = result.0
             relaunch = result.1.clone()
             requests.close()
@@ -186,6 +203,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move photos)
         std.sync.Channel.release(move models)
         std.sync.Channel.release(move news)
+        end_log(reports)
         guard.release()
         if !relaunch.is_empty() { let _ = gearapp.process.relaunch(relaunch, o.background) }
         code

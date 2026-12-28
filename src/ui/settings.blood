@@ -3,7 +3,7 @@ namespace gearapp
 
 fn settings_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
     let wide = is_wide(mut v)
-    let tab = std.num.min(pick(s, "settings"), 2)
+    let tab = std.num.min(pick(s, "settings"), 3)
     let nav_w = if wide { 310.0f32 } else { 226.0f32 }
     let room = v.width() - nav_w
     let side = if wide { 70.0f32 } else { 42.0f32 }
@@ -23,7 +23,8 @@ fn settings_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
                     match tab {
                         0 => settings_general(s, w, wide, p, mut v)
                         1 => settings_alerts(s, w, p, mut v)
-                        _ => settings_updates(s, w, p, mut v)
+                        2 => settings_updates(s, w, p, mut v)
+                        _ => settings_reports(s, w, p, mut v)
                     }
                 }
             }
@@ -36,7 +37,8 @@ fn settings_tab_name(s: State, tab: u64) -> str {
     match tab {
         0 => tr(s, "Chung", "General")
         1 => tr(s, "Thông báo", "Notifications")
-        _ => tr(s, "Cập nhật", "Updates")
+        2 => tr(s, "Cập nhật", "Updates")
+        _ => tr(s, "Báo lỗi", "Error reports")
     }
 }
 
@@ -50,8 +52,8 @@ fn settings_nav(s: State, tab: u64, wide: bool, w: f32, p: Palette, mut v: ui.Vi
             v.row("title", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
                 say(mut v, "t", tr(s, "Cài đặt", "Settings"), if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
             }
-            let icons = [Icon.Sliders, Icon.Bell, Icon.Download]
-            for i in 0u64..3u64 {
+            let icons = [Icon.Sliders, Icon.Bell, Icon.Download, Icon.Alert]
+            for i in 0u64..4u64 {
                 let active = i == tab
                 let t = lit(mut v, "on$i", active)
                 let color = mix(p.sub, p.deep, t)
