@@ -46,6 +46,9 @@ enum MacroEdit {
     Select { id: u64 }
     Copy
     Delete
+    /// The open macro, or every one, as a file.
+    Export { all: bool }
+    Import
     Rename { name: str }
     Row { index: u64 }
     Move { up: bool }
@@ -221,6 +224,8 @@ fn macro_edit(mut s: State, move edit: MacroEdit) {
                 commands: [command("", DROP_MACRO, "{\"macro_id\":$id}")]
             })
         }
+        .Export { all } => s.effects.push(if all { .ExportMacros } else { .ExportMacro })
+        .Import => s.effects.push(.ImportMacros)
         .Rename { name } => {
             // Typing a name is not worth a step of "Undo" for every letter.
             for i in 0..s.macros.macros.len() { if s.macros.macros[i].id == s.desk.sel { s.macros.macros[i].name = name.clone() } }

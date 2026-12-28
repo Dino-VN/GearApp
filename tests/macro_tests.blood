@@ -175,3 +175,49 @@ test "deleting a macro asks, and its keys keep working" {
     let _ = core.turn(mut s, MS)
     assert s.macros.macros.len() == 2 && s.desk.sel == 2
 }
+
+test "a macro file brings the same macros back" {
+    let lib = sample_macros(false)
+    let .Some((back, bad)) = shared_macros(share_text(lib.macros)) else { assert false; return }
+    assert bad == 0 && back.len() == lib.macros.len()
+    for i in 0..back.len() {
+        assert back[i].name == lib.macros[i].name && back[i].mode == lib.macros[i].mode && back[i].steps == lib.macros[i].steps
+    }
+    // Notepad puts a mark in front.
+    assert shared_macros("\u{feff}${share_text(lib.macros)}") is .Some(_)
+}
+
+test "a macro file from elsewhere cannot bring anything the page could not make" {
+    assert shared_macros("") is .None
+    assert shared_macros("[1,2]") is .None
+    assert shared_macros("{\"macros\":[]}") is .None
+    // A key held for ever, a release without its press, a key that does not exist, a mode that does not exist, no numbers.
+    let raw = "{\"gearapp_macros\":1,\"macros\":[{\"steps\":[[4,1,10]]},{\"steps\":[[4,0,10]]},{\"steps\":[[900,1,1],[900,0,1]]},{\"mode\":7,\"steps\":[[4,1,1],[4,0,1]]},{\"steps\":[[\"a\",1,1],[4,0,1]]},{\"steps\":[]},7,{\"name\":\"  ok\\n \",\"times\":999999,\"steps\":[[4,1,99999999],[4,0,1]]}]}"
+    let .Some((got, bad)) = shared_macros(raw) else { assert false; return }
+    assert bad == 7 && got.len() == 1
+    assert got[0].name == "ok" && got[0].times == MACRO_TIMES_MAX && got[0].steps[0].ms == MACRO_WAIT_MAX
+}
+
+test "importing twice adds nothing, and names stay apart" {
+    let s = desk_state()
+    let before = s.macros.macros.len()
+    take_shared(mut s, share_text(s.macros.macros))
+    assert s.macros.macros.len() == before
+    let other = copy_paste()
+    other.name = s.macros.macros[0].name.clone()
+    other.times = 5
+    take_shared(mut s, share_text([other.clone()]))
+    assert s.macros.macros.len() == before + 1
+    assert s.macros.macros[before].name == "${other.name} (2)" && s.desk.sel == s.macros.macros[before].id
+    assert s.desk.save_at > 0
+    take_shared(mut s, "junk")
+    assert s.message_error && s.macros.macros.len() == before + 1
+}
+
+test "file names every system takes" {
+    assert share_file("GG WP") == "GG WP"
+    assert share_file("a/b:c?") == "a-b-c-"
+    assert share_file("..") == "macro"
+    assert last_part("C:\\a b\\Chép.json") == "Chép.json" && last_part("/home/x/y.json") == "y.json"
+    assert share_file("Chép và dán.") == "Chép và dán"
+}

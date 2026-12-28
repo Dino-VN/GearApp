@@ -1142,3 +1142,21 @@ uint64_t gearapp_side_take(void) {
     [waiting removeObjectAtIndex:0];
     return first;
 }
+
+// The dialogs to open and to save one file. The length of the chosen path in `out`, 0 when the dialog was closed, -1 when
+// the path does not fit.
+int64_t gearapp_file_dialog(int32_t save, const uint8_t *title, uint64_t title_len, const uint8_t *name, uint64_t name_len, uint8_t *out, uint64_t room) {
+    @autoreleasepool {
+        NSString *head = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
+        NSString *file = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+        NSSavePanel *panel = save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
+        // The title bar of these panels is gone since macOS 11; the message is what shows.
+        panel.message = head ?: @"";
+        if (save) panel.nameFieldStringValue = file ?: @"";
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+        NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+        if (!path.length || path.length > room) return -1;
+        memcpy(out, path.bytes, path.length);
+        return (int64_t)path.length;
+    }
+}

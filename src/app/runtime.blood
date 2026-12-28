@@ -380,11 +380,14 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
     }
 }
 
-fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys, TraySys } {
+fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys, TraySys } {
     for effect in std.mem.take(mut s.effects) {
         match effect {
             .SavePrefs => save_prefs(mut s)
             .SaveMacros => if !core.setup.force_demo && !save_macros(s.macros) { announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true) }
+            .ExportMacro => export_macros(mut s, false)
+            .ExportMacros => export_macros(mut s, true)
+            .ImportMacros => import_macros(mut s)
             .Autostart => {
                 if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(_) {
                     s.prefs.launch_at_login = gearapp.autostart.is_enabled()

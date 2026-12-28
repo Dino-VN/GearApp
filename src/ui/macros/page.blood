@@ -49,12 +49,16 @@ fn macro_nav(s: State, wide: bool, w: f32, p: Palette, mut v: ui.View<Msg>) {
         let come = v.style(ui.Style { opacity: view_fade(s) })
         v.col("in", ui.Box { style: come, w: px(w), h: .Fill, gap: 10.0, pad: ui.Insets { left: side, top: if wide { 28.0 } else { 18.0 }, right: side + 1.0, bottom: 16.0 } }) { mut v =>
             v.row("title", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
-                say(mut v, "t", "Macro", if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
+                say_fill(mut v, "t", "Macro", if wide { 22.0 } else { 19.0 }, F_SEMI, p.ink)
+                if s.macros.macros.len() > 1 { btn_icon(mut v, "all", .Upload, tr(s, "Xuất tất cả ra tệp", "Export all to a file"), 30.0, 16.0, p.sub, p.rail_bg, p, macro_send(.Export { all: true })) }
             }
             v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
                 for m in s.macros.macros { macro_item(s, m, p, mut v) }
             }
-            if !s.macros.macros.is_empty() { macro_button(mut v, "new", .Plus, tr(s, "Macro mới", "New macro"), .Fill, p, macro_send(.New)) }
+            if !s.macros.macros.is_empty() {
+                macro_button(mut v, "import", .Download, tr(s, "Nhập từ tệp", "Import a file"), .Fill, p, macro_send(.Import))
+                macro_button(mut v, "new", .Plus, tr(s, "Macro mới", "New macro"), .Fill, p, macro_send(.New))
+            }
         }
     }
 }
@@ -82,6 +86,7 @@ fn macro_none(s: State, room: f32, p: Palette, mut v: ui.View<Msg>) {
         para(mut v, "d", text, 13.0, F_REG, p.sub, w, line_h(13.0))
         v.spacer("s", px(1.0), px(4.0))
         btn_primary(mut v, "new", tr(s, "Tạo macro đầu tiên", "Create the first macro"), p, macro_send(.New))
+        btn_ghost(mut v, "import", .Some(Icon.Download), tr(s, "Nhập từ tệp", "Import a file"), p.sub, p.paper, p, macro_send(.Import))
     }
 }
 
@@ -99,6 +104,7 @@ fn macro_name(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
     v.row("name", ui.Box { w: px(w), align: .Center, gap: 6.0 }) { mut v =>
         let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(16.0, F_SEMI) })
         v.field("field", tr(s, "Tên macro", "Macro name"), m.name, ui.FieldSpec { h: px(38.0), style: st }) { move next => macro_send(.Rename { name: move next }) }
+        if !m.steps.is_empty() { btn_icon(mut v, "share", .Upload, tr(s, "Xuất ra tệp để chia sẻ", "Export to a file to share"), 36.0, 17.0, p.sub, p.paper, p, macro_send(.Export { all: false })) }
         btn_icon(mut v, "copy", .Copy, tr(s, "Nhân bản", "Duplicate"), 36.0, 17.0, p.sub, p.paper, p, macro_send(.Copy))
         btn_icon(mut v, "drop", .Trash, tr(s, "Xóa macro", "Delete macro"), 36.0, 17.0, p.sub, p.paper, p, macro_send(.Delete))
     }
