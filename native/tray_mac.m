@@ -496,7 +496,21 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
         [blur addSubview:_holder];
         _glass = blur;
     }
-    _panel.contentView = _glass;
+    if (liquid) {
+        // The glass casts a shadow of its own, which fills the corners of the window. Cut off here. The system also draws
+        // a dark line around the square it takes the window for, so a thin edge stands in for its shadow.
+        NSView *frame = [[NSView alloc] initWithFrame:_glass.frame];
+        frame.wantsLayer = YES;
+        frame.layer.masksToBounds = YES;
+        frame.layer.borderWidth = 0.5;
+        frame.layer.borderColor = [NSColor colorWithWhite:0 alpha:0.2].CGColor;
+        _glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [frame addSubview:_glass];
+        _panel.hasShadow = NO;
+        _panel.contentView = frame;
+    } else {
+        _panel.contentView = _glass;
+    }
     _rings = [NSMutableArray array];
     _pills = [NSMutableArray array];
     _fold = [self pill:@selector(folded:)];
@@ -521,6 +535,7 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
 - (void)roundTo:(CGFloat)radius {
     if (![_glass isKindOfClass:NSVisualEffectView.class]) {
         [_glass setValue:@(radius) forKey:@"cornerRadius"];
+        _panel.contentView.layer.cornerRadius = radius;
         return;
     }
     _glass.layer.cornerRadius = radius;
