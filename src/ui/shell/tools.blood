@@ -8,7 +8,8 @@ fn tools_for(d: Device) -> Vec<Tool> {
     if d.kind == "mouse" {
         // Not every mouse tells what its buttons do, and some tell nothing.
         if flag(d, "unread") || (num(d, "dpi_count") == 0 && d.rates.is_empty()) { return [Tool.Test] }
-        let tools: Vec<Tool> = [Tool.Dpi, Tool.MousePerf]
+        let tools: Vec<Tool> = [Tool.Dpi]
+        if !flag(d, "forgetful") { tools.push(.MousePerf) }
         if mouse_shines(d) { tools.push(.MouseLight) }
         if !mouse_slot_list(d).is_empty() { tools.push(.Buttons) }
         tools.push(.Test)

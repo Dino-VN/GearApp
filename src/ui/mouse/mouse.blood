@@ -34,6 +34,10 @@ fn dpi_at(ratio: f32, lo: u64, hi: u64) -> u64 {
     std.num.clamp(std.f32.round(dpi / 50.0).to_u64() * 50, lo, hi)
 }
 
+fn forgetful_note(s: State, mut v: ui.View<Msg>) {
+    note(s, mut v, "forgetful", tr(s, "Chuột này không có bộ nhớ. GearApp giữ các thiết lập và gửi lại khi chuột kết nối, nên hãy để GearApp chạy.", "This mouse has no memory. GearApp keeps the settings and sends them again when it connects, so leave GearApp running."))
+}
+
 fn dpi_msg(d: Device, stage: u64, value: u64) -> Msg {
     write(d, "SetStageDpi", "{\"stage_index\":$stage,\"dpi\":$value}")
 }
@@ -64,13 +68,16 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
         return
     }
     let current = num(d, "dpi_$stage")
+    let step = sensor_dpi_step(txt(d, "sensor_kind"))
+    // One DPI that can only be set, without a list.
+    let single = flag(d, "forgetful")
     let big = if wide { 51.0f32 } else { 36.0f32 }
     group(mut v, "active", true, p) { mut v =>
-        section_head(mut v, "head", "${tr(s, "Mức", "Stage")} ${stage + 1}", .Some(help_msg(HELP_DPI)), "$lo – ${local_digits(s, hi)} DPI", p)
+        section_head(mut v, "head", if single { tr(s, "Độ nhạy", "Sensitivity") } else { "${tr(s, "Mức", "Stage")} ${stage + 1}" }, .Some(help_msg(HELP_DPI)), "$lo – ${local_digits(s, hi)} DPI", p)
         v.row("adjust", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-            btn(mut v, "minus", "−", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.max(lo, std.num.max(current, 50) - 50)))
+            btn(mut v, "minus", "−", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.max(lo, std.num.max(current, step) - step)))
             dpi_number(s, d, stage, current, lo, hi, big, if wide { 62.0 } else { 43.0 }, p, mut v)
-            btn(mut v, "plus", "+", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.min(hi, current + 50)))
+            btn(mut v, "plus", "+", p, px(36.0), 36.0, dpi_msg(d, stage, std.num.min(hi, current + step)))
         }
         v.col("scale", ui.Box { gap: 2.0 }) { mut v =>
             slider(mut v, "dpi", w, dpi_ratio(current, lo, hi), pick(s, "dpi-drag") == 1, p) { pos, held => .DpiSlide { id: d.id.clone(), stage, dpi: dpi_at(pos, lo, hi), held } }
@@ -85,6 +92,7 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
             slider_ticks(mut v, "ticks", w, labels, at, p)
         }
     }
+    if single { forgetful_note(s, mut v); return }
     let count = num(d, "dpi_count")
     group(mut v, "stages", false, p) { mut v =>
         let most = stage_max(d)

@@ -41,7 +41,7 @@ fn sensor_max_dpi(sensor: str) -> u64 {
         "Paw3320" => 10000
         "Mercury" | "MercuryLs" => 8000
         "Bc3332" => 6200
-        "A3050" => 4000
+        "A3050" | "SignatureM650" => 4000
         _ => 26000
     }
 }
@@ -51,6 +51,7 @@ fn sensor_min_dpi(sensor: str) -> u64 {
         "Hero25K" => 100
         "Pmw3366" | "Mercury" => 200
         "Bc3332" | "A3050" => 100
+        "SignatureM650" => 400
         _ => 50
     }
 }
@@ -72,13 +73,16 @@ fn sensor_lod_steps(sensor: str) -> Vec<u64> {
 }
 
 fn sensor_supports_max_fps(sensor: str) -> bool {
-    !(sensor is "Paw3315" | "Paw3311" | "Paw3395Se" | "Paw3320" | "Bc3332" | "A3050" | "Mercury" | "MercuryLs")
+    !(sensor is "Paw3315" | "Paw3311" | "Paw3395Se" | "Paw3320" | "Bc3332" | "A3050" | "Mercury" | "MercuryLs" | "SignatureM650")
 }
 
-// Every driver rounds a requested DPI to the nearest multiple of 50 before encoding it.
+fn sensor_dpi_step(sensor: str) -> u64 { if sensor == "SignatureM650" { 100 } else { 50 } }
+
+// Every driver rounds a requested DPI to the nearest step before encoding it.
 fn sensor_snap_dpi(sensor: str, dpi: u64) -> u64 {
     let low = sensor_min_dpi(sensor)
     let high = sensor_max_dpi(sensor)
-    let snapped = (std.num.clamp(dpi, low, high) + 25) / 50 * 50
+    let step = sensor_dpi_step(sensor)
+    let snapped = (std.num.clamp(dpi, low, high) + step / 2) / step * step
     std.num.clamp(snapped, low, high)
 }

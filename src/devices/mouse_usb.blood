@@ -246,7 +246,8 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
         let slot = request.slot
         let logitech = flag(d, "is_logitech")
         let kind = txt(d, "usb_kind")
-        let known = if logitech { !logi_key_entry(request.bind).is_empty() }
+        let known = if flag(d, "swap_only") { swap_options(slot).contains(request.bind.name) }
+            else if logitech { !logi_key_entry(request.bind).is_empty() }
             else if kind == "BitMouse" { !bit_key_entry(request.bind).is_empty() }
             else if kind == "Bloody" { !bloody_key_entry(request.bind).is_empty() }
             else if kind == "Shark" { !shark_key_entry(request.bind).is_empty() }

@@ -48,7 +48,8 @@ fn live_summary(s: State, d: Device) -> str {
     if d.kind == "mouse" {
         if flag(d, "unread") { return if d.online { "" } else { tr(s, "Di chuyển chuột để đọc cài đặt", "Move the mouse to read its settings") } }
         if num(d, "dpi_count") == 0 { return if d.rates.is_empty() { "" } else { "$rate Hz" } }
-        return "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI  /  $rate Hz"
+        let dpi = "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI"
+        return if d.rates.is_empty() { dpi } else { "$dpi  /  $rate Hz" }
     }
     if flag(d, "has_hall_effect") {
         let rapid = false

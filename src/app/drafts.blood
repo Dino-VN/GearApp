@@ -95,7 +95,9 @@ fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
         if s.demo { let _ = apply_to(mut core.demo.devices, request); continue }
         let _ = apply_to(mut core.real.devices, request)
     }
-    if !s.demo { for request in core.writes.send(ready, now) { core.outbox.push(request.clone()) } }
+    if !s.demo {
+        for request in core.writes.send(ready, now) { core.keep(mut s, request); core.outbox.push(request.clone()) }
+    }
     if !asleep.is_empty() {
         announce(mut s, tr(s, "$asleep đang ngủ. Nhấn một phím để đánh thức rồi áp dụng lại.", "$asleep is asleep. Press a key to wake it, then apply again."), true)
     } else if !ready.is_empty() {

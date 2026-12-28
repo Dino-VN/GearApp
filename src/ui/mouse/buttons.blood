@@ -2,7 +2,8 @@ namespace gearapp
 
 // Keep a reachable primary click even if the device is unplugged after this write.
 fn mouse_last_left(d: Device, index: u64) -> bool {
-    if txt(d, "binding_$index") != "LeftClick" { return false }
+    // One that cannot be assigned always clicks.
+    if txt(d, "binding_$index") != "LeftClick" || !mouse_slot_list(d).contains(0) { return false }
     for i in mouse_slot_list(d) {
         if i != index && txt(d, "binding_$i") == "LeftClick" { return false }
     }
@@ -121,7 +122,7 @@ fn picked_button(s: State, d: Device) -> u64 {
 
 fn slot_label(s: State, d: Device, i: u64) -> str {
     if txt(d, "usb_kind") == "Bloody" && i is 6 | 7 | 8 { return tr(s, ["Nút N", "Nút 1", "Nút 3"][i - 6], ["Button N", "Button 1", "Button 3"][i - 6]) }
-    if !flag(d, "is_logitech") {
+    if !flag(d, "is_logitech") || flag(d, "swap_only") {
         let keys = ["left", "right", "middle", "back", "forward", "dpi"]
         if i < 6 { return t(s, "buttons.slot_${keys[i]}") }
         if i < 8 { return if i == 6 { tr(s, "Nút DPI sau", "Rear DPI button") } else { tr(s, "Nút DPI trước", "Front DPI button") } }
@@ -167,7 +168,8 @@ fn reset_buttons_msg(s: State, d: Device) -> Msg {
     } }
 }
 
-fn mouse_options(d: Device, cat: u64) -> Vec<str> {
+fn mouse_options(d: Device, index: u64, cat: u64) -> Vec<str> {
+    if flag(d, "swap_only") { return swap_options(index) }
     let logitech = flag(d, "is_logitech")
     if cat == 0 {
         let all: Vec<str> = ["LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "DoubleClick", "ScrollUp", "ScrollDown"]
@@ -235,13 +237,14 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
     }
     let names: Vec<str> = [tr(s, "Chuột", "Mouse"), tr(s, "DPI & Hồ sơ", "DPI & Profile"), "Media", tr(s, "Phím", "Keys")]
     if macro_room(d) > 0 { names.push("Macro") }
-    let cat = std.num.min(pick(s, "bind-category"), names.len() - 1)
+    let swap = flag(d, "swap_only")
+    let cat = if swap { 0 } else { std.num.min(pick(s, "bind-category"), names.len() - 1) }
     group(mut v, "assign", false, p) { mut v =>
         section_head(mut v, "head", "${tr(s, "Gán cho", "Assign to")} ${slot_label(s, d, index)}", .None, "", p)
-        seg_track(mut v, "categories", w, names, cat, p) { i => .Pick { key: "bind-category", value: i } }
+        if !swap { seg_track(mut v, "categories", w, names, cat, p) { i => .Pick { key: "bind-category", value: i } } }
         if cat == CAT_MACRO { macro_choices(s, d, if current == "Macro" { .Some(index) } else { .None }, w, p, mut v); return }
         if cat == 3 { mouse_keys(s, d, index, slot, current, w, p, mut v); return }
-        let options = mouse_options(d, cat)
+        let options = mouse_options(d, index, cat)
         let half = (w - 6.0) / 2.0
         v.col("options", ui.Box { gap: 6.0 }) { mut v =>
             for r in 0..(options.len() + 1) / 2 {
@@ -263,6 +266,7 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
             }
         }
     }
+    if flag(d, "forgetful") { forgetful_note(s, mut v) }
     group(mut v, "reset", false, p) { mut v =>
         let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), transition: .Snap })
         v.row("all", ui.Box { style: st, h: px(32.0), align: .Center, justify: .Center }) { mut v =>

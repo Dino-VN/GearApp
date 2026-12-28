@@ -42,6 +42,8 @@ pub struct AppSettings {
     pub news_version: str = ""
     /// The three lamps of a mouse which cannot remember them, as the command that sets them.
     pub mouse_lamps: Map<str, str> = Map.new()
+    /// Settings of mice without a memory: `write_key` and the arguments that set them.
+    pub mouse_kept: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
     /// Crashes and the other faults of `ReportKind` are reported without asking.
     pub send_reports: bool = true

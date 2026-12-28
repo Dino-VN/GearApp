@@ -1,0 +1,92 @@
+/// The Signature M650: a DPI and three buttons that can trade places, over Bluetooth or a Logi Bolt receiver.
+/// It has no memory for settings, so the program keeps them and sends them again; see `Core.restore`.
+namespace gearapp
+
+/// 0xb032 is the one sold to companies.
+fn logi_m650(id: u64) -> bool { id is 0xb02a | 0xb032 }
+
+/// What a button is called in the mouse, by its place in `mouse_slots` or by what it does. 0 for any other.
+priv fn office_control(slot: u64) -> u64 { match slot { 0 => 0x50, 1 => 0x51, 2 => 0x52, 3 => 0x53, 4 => 0x56, _ => 0 } }
+
+priv fn office_task(control: u64) -> str {
+    match control { 0x50 => "LeftClick", 0x51 => "RightClick", 0x52 => "MiddleClick", 0x53 => "SideBack", 0x56 => "SideForward", _ => "Other" }
+}
+
+/// All a button can do. The mouse lets only the wheel click be a middle click.
+fn swap_options(slot: u64) -> Vec<str> {
+    if slot == 2 { ["LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward"] } else { ["LeftClick", "RightClick", "SideBack", "SideForward"] }
+}
+
+fn office_probe(link: LogiLink, mut d: Device) -> bool needs { MousePort } {
+    let id = num(d, "hidpp_id")
+    mouse_defaults(mut d)
+    mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: "SignatureM650" })
+    mouse_set_link(mut d, 0)
+    d.connection = if link.slot == 255 { "Bluetooth" } else { "Logi Bolt" }
+    // It does not tell its rate.
+    d.rates = []
+    for (key, value) in [("supports_mouse_sleep", 0u64), ("no_angle_snapping", 1), ("profile_count", 1), ("onboard", 0), ("forgetful", 1), ("swap_only", 1),
+        ("dpi_count", 1), ("active_dpi_index", 0), ("dpi_0", 1000), ("dpi_default", 1000)] { d.n.insert(key.clone(), value) }
+    d.t.insert("mouse_slots", "2 3 4")
+    if !logi_ping(link, 350) {
+        mouse_set_sleeping(mut d)
+        return true
+    }
+    d.online = true
+    if std.text.ascii_lower_str(logi_name(link)).contains("m650 l") { d.name = d.name.replace("M650", "M650 L") }
+    logi_read_firmware(link, mut d)
+    logi_read_battery(link, mut d)
+    d.n.insert("hidpp_dpi", logi_feature(link, 0x2201).to_u64())
+    d.n.insert("hidpp_keys", logi_feature(link, 0x1b04).to_u64())
+    // With this the mouse says that it was switched on again, and forgot everything.
+    d.n.insert("hidpp_onboard", logi_feature(link, 0x1d4b).to_u64())
+    office_read(link, mut d)
+}
+
+/// The DPI and the buttons as they are now. `false` when the mouse did not say.
+fn office_read(link: LogiLink, mut d: Device) -> bool needs { MousePort } {
+    let dpi = mbyte(num(d, "hidpp_dpi"))
+    let keys = mbyte(num(d, "hidpp_keys"))
+    if dpi == 0 || keys == 0 { return false }
+    let r = hidpp(link, dpi, 2, [0], 350)
+    if r.is_empty() { return false }
+    let live = mbe(r, 1)
+    if live >= num(d, "min_dpi") && live <= num(d, "max_dpi") { d.n.insert("dpi_0", live) }
+    if mbe(r, 3) > 0 { d.n.insert("dpi_default", mbe(r, 3)) }
+    for slot in mouse_slot_list(d) {
+        let does = office_reads(link, keys, slot)
+        if does.is_empty() { return false }
+        d.t.insert("binding_$slot", does)
+    }
+    true
+}
+
+/// What a button does. "Other" while another program takes its clicks for itself, as Logi Options+ does.
+priv fn office_reads(link: LogiLink, keys: u8, slot: u64) -> str needs { MousePort } {
+    let control = office_control(slot)
+    let r = hidpp(link, keys, 2, [mbyte(control / 256), mbyte(control)], 350)
+    if r.is_empty() || mbe(r, 0) != control { return "" }
+    if (r[2] & 1) != 0 { return "Other" }
+    office_task(if mbe(r, 3) == 0 { control } else { mbe(r, 3) })
+}
+
+fn office_bind(link: LogiLink, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+    let keys = mbyte(num(d, "hidpp_keys"))
+    let control = office_control(a.slot)
+    let task = 0u64
+    for slot in 0..5u64 { if office_task(office_control(slot)) == a.bind.name { task = office_control(slot) } }
+    if keys == 0 || control == 0 || task == 0 { return false }
+    // 0x22: no other program gets the clicks or the movement any more.
+    let _set = hidpp(link, keys, 3, [mbyte(control / 256), mbyte(control), 0x22, mbyte(task / 256), mbyte(task)], 400)
+    office_reads(link, keys, a.slot) == a.bind.name
+}
+
+/// Whether `request` leaves this forgetful mouse as it is when switched on.
+fn is_factory(d: Device, op: str, a: MouseArgs) -> bool {
+    if op == "SetStageDpi" { a.dpi == num(d, "dpi_default") } else { a.bind.name == mouse_factory_bind(d, a.slot).name }
+}
+
+/// Whether the mouse now has the factory value for the setting that `op` changes.
+fn has_factory(d: Device, op: str, a: MouseArgs) -> bool {
+    if op == "SetStageDpi" { num(d, "dpi_0") == num(d, "dpi_default") } else { txt(d, "binding_${a.slot}") == mouse_factory_bind(d, a.slot).name }
+}

@@ -6,6 +6,8 @@ const BANNER_TIME: u64 = 4000 * MS
 const ERROR_TIME: u64 = 7000 * MS
 const TOAST_TIME: u64 = 3500 * MS
 const DPI_QUIET: u64 = 2000 * MS
+/// How long a mouse that refused something is not told its kept settings again.
+const BALK_TIME: u64 = 60_000 * MS
 const MINUTE: u64 = 60_000 * MS
 
 /// Test switches of the Rust debug build: a device id or `keyboard`, and a demo that uses neither
@@ -25,6 +27,7 @@ struct Core {
     dpi_quiet: Map<str, u64> = Map.new()
     /// Mice which refused their three colors; not asked again before they are plugged in anew.
     dark: Vec<str> = []
+    balked: Map<str, u64> = Map.new()
     scanned: bool = false
     /// What was sent on its own to bring macros up to date. Not sent again before the device was away.
     synced: Vec<Request> = []
@@ -157,6 +160,7 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
     for request in core.writes.flush_due(now) {
         if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
         if request.op == "SetMouseLed" { keep_lamps(mut s, request) }
+        core.keep(mut s, request)
         core.outbox.push(request.clone())
     }
     changed
@@ -218,7 +222,7 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
         core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET)
         for d in s.snapshot.devices { if d.id == request.id { core.dpi.insert(d.id.clone(), dpi_state(d)) } }
     }
-    for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
+    for ready in core.writes.enqueue(move request, now) { core.keep(mut s, ready); core.outbox.push(ready.clone()) }
 }
 
 /// Three colors are gone with the cable, so the program remembers them; any other light is saved in the mouse.
@@ -229,6 +233,46 @@ fn keep_lamps(mut s: State, request: Request) {
     if old == new { return }
     if new.is_empty() { let _gone = s.prefs.mouse_lamps.remove(request.id) } else { s.prefs.mouse_lamps.insert(request.id.clone(), move new) }
     s.effects.push(.SavePrefs)
+}
+
+/// Remembers what a mouse without a memory was told. Its factory settings need no remembering.
+fn Core.keep(mut core: Core, mut s: State, request: Request) {
+    if !(request.op is "SetStageDpi" | "SetButtonBinding") { return }
+    for d in core.real.devices {
+        if d.id != request.id || !flag(d, "forgetful") { continue }
+        let .Some(a) = mouse_request(d, request.op, request.args) else { return }
+        let key = write_key(request)
+        let old = s.prefs.mouse_kept.get(key) ?? ""
+        if is_factory(d, request.op, a) {
+            if old.is_empty() { return }
+            let _gone = s.prefs.mouse_kept.remove(key)
+        } else {
+            if old == request.args { return }
+            s.prefs.mouse_kept.insert(key, request.args.clone())
+        }
+        s.effects.push(.SavePrefs)
+        return
+    }
+}
+
+/// Tells mice without a memory their settings again after they were switched off. What another program
+/// changed in the meantime stays.
+fn Core.restore(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
+    for i in 0..devices.len() {
+        let id = devices[i].id.clone()
+        if !flag(devices[i], "forgetful") || !devices[i].online || flag(devices[i], "unread") || (core.balked.lookup(id) ?? 0) > now { continue }
+        for (key, args) in s.prefs.mouse_kept.entries() {
+            if !key.starts_with("$id|") { continue }
+            let request = Request { id: id.clone(), op: if key.contains("|SetStageDpi|") { "SetStageDpi" } else { "SetButtonBinding" }, args: args.clone() }
+            let .Some(a) = mouse_request(devices[i], request.op, args) else { continue }
+            // The user may be setting it back right now.
+            let busy = false
+            for w in core.writes.pending { if w.key == key { busy = true } }
+            if busy || !has_factory(devices[i], request.op, a) { continue }
+            let _ = apply_to(mut devices, request)
+            for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
+        }
+    }
 }
 
 /// Lights the lamps again of a mouse that was just plugged in. One that got another light elsewhere keeps that.
@@ -268,6 +312,7 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         .Rejected { id, op } => {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
+            core.balked.insert(id.clone(), now + BALK_TIME)
             if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
             for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now)) } }
@@ -305,6 +350,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
 
     core.writes.protect(mut snapshot.devices, now)
     core.relight(s, mut snapshot.devices, now)
+    core.restore(s, mut snapshot.devices, now)
     core.note_dpi(s, snapshot.devices, now)
     if !snapshot.notice.is_empty() && snapshot.notice != core.real.notice && !s.demo { announce(mut s, snapshot.notice, true) }
     if snapshot.notice.is_empty() && s.message == NEEDS_ACCESS { s.message = ""; s.message_error = false }

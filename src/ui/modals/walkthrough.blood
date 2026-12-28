@@ -167,7 +167,7 @@ fn help_topics(s: State, d: Device) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
     if d.kind == "mouse" {
         out.push((HELP_DPI, tr(s, "Độ nhạy DPI", "DPI sensitivity")))
-        out.push((HELP_HZ, tr(s, "Tần số gửi tín hiệu", "Polling rate")))
+        if !d.rates.is_empty() { out.push((HELP_HZ, tr(s, "Tần số gửi tín hiệu", "Polling rate"))) }
         if !flag(d, "no_debounce") { out.push((HELP_DEBOUNCE, tr(s, "Độ trễ chống dội phím", "Debounce"))) }
         if num(d, "lod_count") > 0 { out.push((HELP_LOD, tr(s, "Độ cao nhấc chuột", "Lift-off distance"))) }
         if !flag(d, "no_motion_sync") { out.push((HELP_MOTION, "Motion Sync")) }

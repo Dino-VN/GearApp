@@ -94,6 +94,8 @@ struct UsbRole {
 fn usb_roles(vid: u64, pid: u64, page: u64, usage: u64) -> Vec<UsbRole> {
     if kb_usb_match(vid, pid, page, usage) { return [UsbRole { kind: "keyboard", rank: kb_rank(vid, pid, page, usage) }] }
     if vid == 0x046d {
+        // The M650 over Bluetooth has a page of its own.
+        if logi_m650(pid) { return if page == 0xff43 && usage == 0x202 { [UsbRole { kind: "HID++", rank: 20 }] } else { [] } }
         if page != 0xff00 || !logi_known(pid) { return [] }
         return [UsbRole { kind: "HID++", rank: match usage { 2 => 20, 1 => 21, _ => 22 } }]
     }
@@ -232,7 +234,7 @@ fn usb_device(target: UsbTarget) -> Device needs { std.Unsafe } {
 
 fn scan_receiver(h: u64, target: UsbTarget, mut out: Vec<Device>) needs { MousePort, std.Unsafe } {
     let pid = target.info.pid.to_u64()
-    for found in logi_slots(h, pid, target.info.usage == 2) {
+    for found in logi_slots(h, pid, logi_long(target.info.usage.to_u64())) {
         let d = usb_device(target)
         let id = found / 256
         let slot = found % 256

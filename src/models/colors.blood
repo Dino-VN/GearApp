@@ -5,6 +5,7 @@ fn g502_x_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9
 fn g502_hero_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
 fn g403_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f)] }
 fn g102_paints() -> Vec<(str, u32)> { [("black", 0x1b1d1f), ("white", 0xe5e7e9), ("lilac", 0x9fa8d6), ("blue", 0x0a72cb)] }
+fn m650_paints() -> Vec<(str, u32)> { [("black", 0x48494b), ("white", 0xe9e8e5), ("rose", 0xeed9d9), ("blue", 0x3a55ee), ("red", 0xef3e3c)] }
 fn a60_paints() -> Vec<(str, u32)> { [("black", 0x1b1c1f)] }
 fn a9_paints() -> Vec<(str, u32)> { [("black", 0x141414), ("white", 0xe8e8e8), ("rose-red", 0xe62063), ("scarlet", 0xd51a31), ("pink", 0xf6c3d9), ("green", 0xc5f0d7), ("orange", 0xff872d)] }
 fn a9_white_first_paints() -> Vec<(str, u32)> { [("white", 0xe8e8e8), ("black", 0x141414), ("rose-red", 0xe62063)] }
@@ -79,6 +80,7 @@ fn mouse_series(name: str) -> Series {
         let hero = m.contains("hero") || (!m.contains("g502 x") && !m.contains("g502x"))
         return if hero { Series { id: "g502-hero", paints: g502_hero_paints() } } else { Series { id: "g502-x", paints: g502_x_paints() } }
     }
+    if m.contains("m650") { return Series { id: "m650", paints: m650_paints() } }
     if m.contains("g403") { return Series { id: "g403", paints: g403_paints() } }
     if m.contains("g102") || m.contains("g203") { return Series { id: "g102", paints: g102_paints() } }
     if m.contains("a9") {

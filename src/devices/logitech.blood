@@ -18,6 +18,8 @@ fn logi_model(pid: u64) -> str {
         // Sold as the G203 in some countries.
         0xc084 => "Logitech G102 Prodigy"
         0xc092 | 0xc09d => "Logitech G102 Lightsync"
+        0xb02a => "Logitech Signature M650"
+        0xb032 => "Logitech Signature M650 for Business"
         _ => ""
     }
 }
@@ -46,12 +48,19 @@ fn logi_paint(id: u64, variant: u64) -> str {
 }
 
 fn logi_receiver(pid: u64) -> bool {
-    pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d
+    // The last one is Logi Bolt.
+    pid is 0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d | 0xc548
 }
 
 fn logi_wired(pid: u64) -> bool { pid >= 0xc000 && !logi_model(pid).is_empty() }
 
-fn logi_known(pid: u64) -> bool { logi_wired(pid) || logi_receiver(pid) }
+/// Whether it is the mouse itself and not a receiver: on its cable, or over Bluetooth.
+fn logi_direct(pid: u64) -> bool { logi_wired(pid) || logi_m650(pid) }
+
+fn logi_known(pid: u64) -> bool { logi_direct(pid) || logi_receiver(pid) }
+
+/// Bluetooth adds the 2 in front.
+fn logi_long(usage: u64) -> bool { usage is 2 | 0x202 }
 
 // Wired PID for a name reported by the mouse itself, 0 when it is another one.
 fn logi_pid_by_name(raw: str) -> u64 {
@@ -62,6 +71,7 @@ fn logi_pid_by_name(raw: str) -> u64 {
         // Only the wireless one is ever behind a receiver.
         return if name.contains("hero") { 0xc08f } else if name.contains("prodigy") && !name.contains("wireless") { 0xc083 } else { 0xc082 }
     }
+    if name.contains("signature m650") { return if name.contains("business") { 0xb032 } else { 0xb02a } }
     if !name.contains("g502") { return 0 }
     if name.contains("g502 x plus") || name.contains("g502x plus") || name.contains("g502 x+") { return 0xc095 }
     if name.contains("g502 x lightspeed") || name.contains("g502x lightspeed") { return 0xc098 }
@@ -162,7 +172,7 @@ fn logi_id_from(params: [u8]) -> u64 {
         if (params[6] & bit) == 0 || at + 2 > 13 { continue }
         let id = mbe(params, at)
         at += 2
-        if found == 0 && bit == 4 && id < 0xc000 && !logi_model(id).is_empty() { found = id }
+        if found == 0 && (bit is 2 | 4) && id < 0xc000 && !logi_model(id).is_empty() { found = id }
         if found == 0 && bit == 8 && logi_wired(id) { found = id }
     }
     found
@@ -199,7 +209,7 @@ fn logi_identify(link: LogiLink) -> u64 needs { MousePort } {
 
 // Receiver slots with a supported mouse, packed as model * 256 + slot.
 fn logi_slots(h: u64, pid: u64, long: bool) -> Vec<u64> needs { MousePort } {
-    if logi_wired(pid) { return [pid * 256 + 255] }
+    if logi_direct(pid) { return [pid * 256 + 255] }
     let found: Vec<u64> = []
     for slot in 1..=6u64 {
         let id = logi_identify(LogiLink { h, slot: mbyte(slot), long })
@@ -209,7 +219,7 @@ fn logi_slots(h: u64, pid: u64, long: bool) -> Vec<u64> needs { MousePort } {
 }
 
 fn logi_link(h: u64, d: Device) -> LogiLink {
-    LogiLink { h, slot: mbyte(num(d, "hidpp_slot", 255)), long: num(d, "usage") == 2 }
+    LogiLink { h, slot: mbyte(num(d, "hidpp_slot", 255)), long: logi_long(num(d, "usage")) }
 }
 
 fn logi_rate_hz(ms: u64) -> u64 { if ms == 0 { 1000 } else { std.num.clamp(1000 / ms, 125, 1000) } }
@@ -223,6 +233,7 @@ fn logi_rate_ms(hz: u64) -> u64 {
 fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     let link = logi_link(h, d)
     let id = num(d, "hidpp_id")
+    if logi_m650(id) { return office_probe(link, mut d) }
     let sensor = logi_sensor(id)
     mouse_defaults(mut d)
     mouse_set_model(mut d, UsbModel { name: logi_model(id), sensor: sensor.clone() })
@@ -388,6 +399,7 @@ fn logi_send_direct(link: LogiLink, d: Device, op: str, a: MouseArgs) -> bool ne
     match op {
         "SetActiveDpiStage" => logi_set_direct_dpi(link, num(d, "dpi_${a.stage_index}"))
         "SetStageDpi" => logi_set_direct_dpi(link, a.dpi)
+        "SetButtonBinding" => flag(d, "swap_only") && office_bind(link, d, a)
         "SetPollingRate" => {
             let f = logi_feature(link, 0x8060)
             f != 0 && !hidpp(link, f, 2, [mbyte(logi_rate_ms(a.hz))], 350).is_empty()
@@ -399,11 +411,12 @@ fn logi_send_direct(link: LogiLink, d: Device, op: str, a: MouseArgs) -> bool ne
 fn logi_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
     let link = logi_link(h, d)
     if !logi_ping(link, 180) && !(d.online && logi_ping(link, 350)) {
-        if link.slot != 255 { mouse_set_sleeping(mut d) }
+        if link.slot != 255 || !flag(d, "is_wired") { mouse_set_sleeping(mut d) }
         return true
     }
     if !d.online { return logi_probe(h, mut d) }
     logi_read_battery(link, mut d)
+    if flag(d, "forgetful") { let _read = office_read(link, mut d) }
     if !flag(d, "onboard") { return true }
     let f = logi_feature(link, 0x8100)
     if f == 0 { return true }

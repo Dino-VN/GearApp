@@ -134,7 +134,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     if s.effects.contains(.SaveMacros) && !o.setup.force_demo { let _ = save_macros(s.macros) }
     stop_live(mut s)
     for raw in s.queue { let _ = requests.send(parse_request(raw)) }
-    for request in core.writes.flush_all() { let _ = requests.send(request.clone()) }
+    for request in core.writes.flush_all() { core.keep(mut s, request); let _ = requests.send(request.clone()) }
+    if s.effects.contains(.SavePrefs) && !o.setup.force_demo { save_prefs(mut s) }
     (0, if core.relaunch { core.program.clone() } else { "" })
 }
 

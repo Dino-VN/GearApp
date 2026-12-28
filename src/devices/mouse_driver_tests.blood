@@ -3,7 +3,7 @@ namespace gearapp
 // Whole-driver tests against simulated mice: no HID library and no hardware involved.
 
 @derive(Copy, Eq)
-enum FakeKind { Compx, BitMouse, Logitech }
+enum FakeKind { Compx, BitMouse, Logitech, Office }
 
 struct FakeMouse {
     kind: FakeKind
@@ -144,6 +144,42 @@ priv fn fake_logitech(mut m: FakeMouse, q: [u8]) {
     m.replies.push(move r)
 }
 
+// The Signature M650, with the feature indices and answers of a real one on a Bolt receiver. What it holds
+// is lost with the power: `memory` 0 and 1 are the DPI, 2 and 3 the task and diversion of 0x52, and so on.
+priv fn fake_office(mut m: FakeMouse, q: [u8]) {
+    if !m.awake { return }
+    let r = Vec.filled<u8>(20, 0)
+    for i in 0..4u64 { r[i] = q[i] }
+    r[0] = 17
+    let at = match mbe(q, 4) { 0x52 => 2u64, 0x53 => 4, 0x56 => 6, _ => 0 }
+    let payload: Vec<u8> = match mval(q, 2) * 256 + mval(q, 3) / 16 {
+        0x000 => match mbe(q, 4) { 3 => [2], 5 => [3], 0x1d4b => [4], 0x1004 => [7], 0x1b04 => [8], 0x2201 => [12], _ => [0] }
+        0x001 => [4, 5, 0xaa]
+        0x200 => [3, 0xf8, 0x93, 0xad, 0xd7, 0, 2, 0xb0, 0x2a, 0, 0, 0, 0, 1]
+        0x201 => if q[4] == 0 { [1, 0x42, 0x4c, 0x31, 0x38, 0x10, 0, 0x14] } else { [0, 0x52, 0x42, 0x4d, 0x16, 0x10, 0, 0x14] }
+        0x300 => [22]
+        0x301 => { let name = std.bytes.of_str("Signature M650 L Mouse"); [name[i] for i in mval(q, 4)..std.num.min(mval(q, 4) + 16, 22)] }
+        0x701 => [95, 8, 0]
+        0x802 => [q[4], q[5], m.memory[at + 1], 0, m.memory[at], 5]
+        0x803 => {
+            // The groups that a real one allows: only the wheel can be a middle click.
+            let allowed = at > 0 && (q[8] is 0x50 | 0x51 | 0x53 | 0x56 || (q[8] == 0x52 && q[5] == 0x52))
+            if !allowed { m.replies.push([17u8, q[1], 0xff, q[2], q[3], 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); return }
+            m.memory[at] = q[8]
+            if (q[6] & 2) != 0 { m.memory[at + 1] = q[6] & 1 }
+            m.writes.push([b for b in q[2..9]])
+            [q[4], q[5], q[6], q[7], q[8]]
+        }
+        0xc02 => [0, m.memory[0], m.memory[1], 3, 0xe8]
+        0xc03 => { m.memory[0] = q[5]; m.memory[1] = q[6]; m.writes.push([b for b in q[2..7]]); [q[4], q[5], q[6]] }
+        _ => { m.replies.push([17u8, q[1], 0xff, q[2], q[3], 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); return }
+    }
+    for i in 0..payload.len() { r[4 + i] = payload[i] }
+    m.replies.push(move r)
+}
+
+priv fn office_power(mut m: FakeMouse) { put_bytes(mut m, 0, [3, 0xe8, 0x52, 0, 0x53, 0, 0x56, 0]) }
+
 priv layer FakePort(state: u64): MousePort {
     fn write(h: u64, b: [u8]) -> i32 {
         let m = std.hot.box_take<FakeMouse>(state)
@@ -151,6 +187,7 @@ priv layer FakePort(state: u64): MousePort {
             .Compx => fake_compx(mut m, b)
             .BitMouse => fake_bitmouse(mut m, b)
             .Logitech => fake_logitech(mut m, b)
+            .Office => fake_office(mut m, b)
         }
         std.hot.box_put<FakeMouse>(state, move m)
         b.len().to_i32()
@@ -922,6 +959,121 @@ test "Logitech has five stages in its memory and none to add without one" {
         assert logi_crc_valid(raw) && raw[1] == 0 && mle(raw, 9) == 0 && mle(raw, 11) == 0 && raw[200] == 0x77
         d.n.insert("onboard", 0)
         assert stage_max(d) == 0 && !mouse_supports(d, "SetStages")
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "the Signature M650 is found behind a Bolt receiver and over Bluetooth" {
+    assert logi_known(0xc548) && logi_known(0xb02a) && !logi_wired(0xb02a) && logi_pid_by_name("Signature M650 L Mouse") == 0xb02a
+    let roles = usb_roles(0x046d, 0xb02a, 0xff43, 0x202)
+    assert roles.len() == 1 && roles[0].kind == "HID++" && usb_roles(0x046d, 0xb02a, 1, 2).is_empty() && usb_roles(0x046d, 0xb034, 0xff43, 0x202).is_empty()
+    let mouse = FakeMouse { kind: .Office }
+    office_power(mut mouse)
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        assert logi_identify(LogiLink { h: 1, slot: 2, long: true }) == 0xb02a
+        assert logi_slots(1, 0xb02a, true) == [0xb02a * 256 + 255]
+        for (slot, link) in [(2u64, "Logi Bolt"), (255, "Bluetooth")] {
+            let d = fake_device("HID++", 0x046d, 0xc548)
+            d.n.insert("usage", if slot == 255 { 0x202 } else { 2 })
+            d.n.insert("hidpp_id", 0xb02a)
+            d.n.insert("hidpp_slot", slot)
+            assert mouse_usb_probe(1, mut d) && d.online && d.name == "Logitech Signature M650 L" && d.connection == link
+            assert num(d, "battery") == 95 && txt(d, "firmware") == "16.10.B0014" && d.rates.is_empty() && num(d, "dpi_0") == 1000 && num(d, "dpi_count") == 1
+            assert txt(d, "binding_2") == "MiddleClick" && txt(d, "binding_3") == "SideBack" && txt(d, "binding_4") == "SideForward"
+            assert tools_for(d) == [Tool.Dpi, Tool.Buttons, Tool.Test] && stage_max(d) == 0 && mouse_macro_room(d) == 0
+            for (op, args) in [("SetPollingRate", r#"{"hz":1000}"#), ("SetSleep", r#"{"enabled":true,"secs":60}"#), ("SetAngleSnapping", r#"{"enabled":true}"#)] { assert !mouse_usb_send(1, mut d, op, args) }
+            assert take_writes(state).is_empty()
+        }
+        // Asleep it keeps what was read, also over Bluetooth.
+        let d = fake_device("HID++", 0x046d, 0xb02a)
+        d.n.insert("hidpp_id", 0xb02a)
+        d.n.insert("hidpp_slot", 255)
+        assert mouse_usb_probe(1, mut d)
+        let m = std.hot.box_take<FakeMouse>(state)
+        m.awake = false
+        std.hot.box_put<FakeMouse>(state, move m)
+        assert mouse_usb_poll(1, mut d) && !d.online && num(d, "dpi_0") == 1000 && !flag(d, "unread")
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "the M650 takes a DPI in hundreds, and its three buttons trade places" {
+    let mouse = FakeMouse { kind: .Office }
+    office_power(mut mouse)
+    // Logi Options+ took the clicks of the back button.
+    mouse.memory[5] = 1
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc548)
+        d.n.insert("hidpp_id", 0xb02a)
+        d.n.insert("hidpp_slot", 2)
+        assert mouse_usb_probe(1, mut d) && txt(d, "binding_3") == "Other"
+        assert mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":1640}"#) && num(d, "dpi_0") == 1600
+        assert !mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":4100}"#) && !mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":0,"dpi":300}"#)
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Back", "\"SideForward\""))
+        assert mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Middle", "\"SideBack\""))
+        for (slot, bind) in [("Left", "\"RightClick\""), ("Back", "\"MiddleClick\""), ("Back", "\"Mute\""), ("Back", "\"Disabled\""), ("Back", mouse_combo(1, 6))] {
+            assert !mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args(slot, bind))
+        }
+        assert take_writes(state) == [[12u8, 0x38, 0, 6, 0x40], [8u8, 0x38, 0, 0x53, 0x22, 0, 0x56], [8u8, 0x38, 0, 0x52, 0x22, 0, 0x53]]
+        assert mouse_usb_poll(1, mut d) && txt(d, "binding_3") == "SideForward" && txt(d, "binding_2") == "SideBack" && num(d, "dpi_0") == 1600
+        // The left button cannot be assigned, so nothing asks to keep it.
+        d.t.insert("binding_3", "LeftClick")
+        assert !mouse_last_left(d, 3)
+    }
+    std.hot.box_drop<FakeMouse>(state)
+}
+
+test "the M650 gets its settings again after it was switched off" {
+    let mouse = FakeMouse { kind: .Office }
+    office_power(mut mouse)
+    let state = std.hot.box_new<FakeMouse>(move mouse)
+    provide { FakePort(state) } {
+        let d = fake_device("HID++", 0x046d, 0xc548)
+        d.n.insert("hidpp_id", 0xb02a)
+        d.n.insert("hidpp_slot", 2)
+        assert mouse_usb_probe(1, mut d)
+        let core = Core {}
+        let s = State {}
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, MS)
+        core.request(mut s, Request { id: "test", op: "SetStageDpi", args: r#"{"stage_index":0,"dpi":1600}"# }, MS)
+        core.request(mut s, Request { id: "test", op: "SetButtonBinding", args: mouse_binding_args("Back", "\"SideForward\"") }, MS)
+        core.apply_edits(mut s, "test", 2 * MS)
+        let _ = core.turn(mut s, 1000 * MS)
+        assert s.prefs.mouse_kept.len() == 2
+        for r in std.mem.take(mut core.outbox) { assert mouse_usb_send(1, mut d, r.op, r.args) }
+        // Everything is as wanted: nothing more is sent.
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 5000 * MS)
+        let _ = core.turn(mut s, 9000 * MS)
+        assert core.outbox.is_empty() && take_writes(state).len() == 2
+
+        let m = std.hot.box_take<FakeMouse>(state)
+        office_power(mut m)
+        std.hot.box_put<FakeMouse>(state, move m)
+        assert mouse_usb_poll(1, mut d) && num(d, "dpi_0") == 1000 && txt(d, "binding_3") == "SideBack"
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 10000 * MS)
+        assert num(s.snapshot.devices[0], "dpi_0") == 1600
+        let _ = core.turn(mut s, 11000 * MS)
+        for r in std.mem.take(mut core.outbox) { assert mouse_usb_send(1, mut d, r.op, r.args) }
+        assert mouse_usb_poll(1, mut d) && num(d, "dpi_0") == 1600 && txt(d, "binding_3") == "SideForward"
+
+        // One that refuses is left alone for a while.
+        let fresh = d.clone()
+        fresh.n.insert("dpi_0", 1000)
+        core.on_hid(mut s, .Rejected { id: "test", op: "SetStageDpi" }, 20000 * MS)
+        core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 21000 * MS)
+        assert core.writes.pending.is_empty()
+        core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 90000 * MS)
+        assert core.writes.pending.len() == 1
+        // Set back by hand it stays there, and another DPI from another program too.
+        core.request(mut s, Request { id: "test", op: "SetStageDpi", args: r#"{"stage_index":0,"dpi":1000}"# }, 90001 * MS)
+        core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 90002 * MS)
+        assert num(s.snapshot.devices[0], "dpi_0") == 1000
+        let _ = core.turn(mut s, 91000 * MS)
+        assert s.prefs.mouse_kept.len() == 1
+        core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 99000 * MS)
+        assert core.writes.pending.is_empty()
     }
     std.hot.box_drop<FakeMouse>(state)
 }
