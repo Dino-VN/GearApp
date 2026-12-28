@@ -373,7 +373,8 @@ fn hears_keys() -> bool { std.os.target() is .Windows || std.os.target() is .Mac
 fn desk_turn(mut s: State) -> bool needs { TraySys } {
     if s.hidden || s.settings || !s.desk.open { stop_recording(mut s) }
     let changed = false
-    if hears_keys() {
+    // Written out here: only then does a Linux build leave the calls out, which it cannot link.
+    if std.os.target() is .Windows || std.os.target() is .MacOs {
         if s.desk.recording != s.desk.hears {
             s.desk.hears = s.desk.recording
             TraySys.keys(if s.desk.hears { 1 } else { 0 })
