@@ -196,7 +196,7 @@ fn logi_apply_profile(mut d: Device, raw: [u8], live_stage: u64) {
         if bind.name.is_empty() { bind = mouse_factory_bind(d, k) }
         d.t.insert("binding_$k", mouse_bind_text(bind))
     }
-    if d.t.contains("led_effects") { logi_apply_led(mut d, raw[LOGI_LED_AT..LOGI_LED_AT + LOGI_LED_SIZE]) }
+    if d.t.contains("led_effects") { logi_apply_led(mut d, logi_led_in(d, raw)) }
 }
 
 // Power-save timeout, else power-off timeout, snapped to a choice of the UI. 0 = never.
@@ -248,7 +248,11 @@ fn logi_edit_sector(mut raw: Vec<u8>, op: str, a: MouseArgs) -> bool {
         "SetMouseLed" => {
             // Both lights, and both again for when the mouse is left alone.
             let entry = logi_led_entry(a)
-            for i in 0..LOGI_LED_SIZE * 4 { raw[LOGI_LED_AT + i] = entry[i % LOGI_LED_SIZE] }
+            for i in 0..LOGI_LED_SIZE * 4 {
+                // A cable never leaves the G502 HERO alone, and it has nothing there.
+                if raw[LOGI_LED_AT + i / LOGI_LED_SIZE * LOGI_LED_SIZE] == 0xff && i >= LOGI_LED_SIZE * 2 && i % LOGI_LED_SIZE == 0 { break }
+                raw[LOGI_LED_AT + i] = entry[i % LOGI_LED_SIZE]
+            }
         }
         _ => return false
     }
@@ -267,18 +271,25 @@ fn logi_commit(link: LogiLink, f: u8, mut memory: LogiMemory, index: u64) -> boo
     !directory || logi_write_sector(link, f, 0, logi_directory(memory.profiles, memory.profiles[index].raw.len()))
 }
 
+fn logi_edit_for(mut raw: Vec<u8>, d: Device, op: str, a: MouseArgs) -> bool {
+    if !logi_edit_sector(mut raw, op, a) { return false }
+    // Else its own animation would go on over the new light.
+    if op == "SetMouseLed" && flag(d, "led_animation") { raw[LOGI_ANIMATION_AT] = 0 }
+    true
+}
+
 fn logi_edit_profile(link: LogiLink, f: u8, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     let shape = logi_shape(link, f)
     let index = num(d, "profile_index")
     let raw = logi_load_ready(link, f, shape, index)
     if !raw.is_empty() {
-        if !logi_edit_sector(mut raw, op, a) { return false }
+        if !logi_edit_for(mut raw, d, op, a) { return false }
         logi_seal(mut raw)
         return logi_write_sector(link, f, index + 1, raw)
     }
     let memory = logi_load_memory(link, f, shape, index)
     if index >= memory.profiles.len() { return false }
-    if !logi_edit_sector(mut memory.profiles[index].raw, op, a) { return false }
+    if !logi_edit_for(mut memory.profiles[index].raw, d, op, a) { return false }
     logi_commit(link, f, mut memory, index)
 }
 

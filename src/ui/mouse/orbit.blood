@@ -129,7 +129,7 @@ fn model_glows(s: State) -> bool {
     let d = s.snapshot.devices[i]
     let glow = shown_glow(d, 0)
     if !glow_moves(glow.mode) { return false }
-    shows_solid(s, d) || (glow.kind == .Dot && s.photo.shown == s.photo.wanted && !s.photo.rgba.is_empty())
+    shows_solid(s, d) || ((glow.kind == .Dot || glow.kind == .Prints) && s.photo.shown == s.photo.wanted && !s.photo.rgba.is_empty())
 }
 
 // Whether the camera is at `view` or on its way there.

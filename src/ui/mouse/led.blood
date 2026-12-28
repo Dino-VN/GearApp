@@ -109,7 +109,7 @@ fn mouse_rgb(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             }
         }
     }
-    if led_has_color(now.mode) {
+    if led_has_color(now.mode) && !flag(d, "led_mono") {
         group(mut v, "one", false, p) { mut v =>
             section_head(mut v, "head", tr(s, "Màu", "Color"), .None, hex_color(now.color), p)
             v.col("color", ui.Box { gap: 10.0 }) { mut v => own_color(mut v, LED_SWATCHES, now.color, true, 0.0, w, p) { rgb => mouse_led_msg(d, MouseLed { color: rgb, ..now }) } }

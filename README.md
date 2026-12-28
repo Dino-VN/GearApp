@@ -63,9 +63,11 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 - G102 và G203, bản Prodigy và Lightsync: chỉnh được hiệu ứng, màu và tốc độ đèn LED, bản Lightsync chọn được màu riêng cho từng đèn trong 3 đèn **(mới, chưa thử trên chuột thật)**
 - Signature M650 và M650 L, qua đầu thu Logi Bolt hoặc Bluetooth: DPI, pin và chức năng của nút giữa, lùi, tiến. Mỗi nút chỉ nhận được chức năng của một nút chuột khác. Chuột không có bộ nhớ, nên GearApp phải đang chạy để gửi lại thiết lập khi chuột kết nối. Hãy tắt Logi Options+ để hai phần mềm không ghi đè nhau **(mới, chưa thử trên chuột thật)**
-- G403 Prodigy, G403 Wireless và G403 HERO **(mới, chưa thử trên chuột thật)**
+- G403 Prodigy, G403 Wireless và G403 HERO, chỉnh được đèn LED **(mới, chưa thử trên chuột thật)**
 - G502 HERO, G502 Lightspeed, G502 Proteus Core và G502 Proteus Spectrum
 - G502 X, G502 X Lightspeed và G502 X Plus
+
+Đèn LED của G502 HERO, Lightspeed, Proteus Spectrum và G502 X Plus: tắt, sáng tĩnh, đổi màu, nhịp thở, kèm độ sáng và tốc độ. Mọi đèn trên chuột sáng giống nhau. Proteus Core chỉ có một màu. G502 X và G502 X Lightspeed không có đèn RGB **(mới, chưa thử trên chuột thật)**
 
 #### Attack Shark
 

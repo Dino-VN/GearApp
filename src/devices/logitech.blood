@@ -262,6 +262,7 @@ fn logi_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     d.online = true
     logi_read_firmware(link, mut d)
     logi_read_battery(link, mut d)
+    logi_find_led(link, mut d)
     match logi_sync_memory(link, mut d) {
         .Synced => {
             d.n.insert("onboard", 1)

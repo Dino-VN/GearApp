@@ -60,6 +60,9 @@ struct Looks {
     lamps: bool = false
     /// The light around the G102.
     band: bool = false
+    /// Logo, wheel and stripes of a G502 or G403, and the ribbon of the G502 X Plus.
+    prints: bool = false
+    ribbon: bool = false
     /// The lamp for the DPI stage, and how it looks when it is off.
     spot: Option<LedSpot> = .None
     spot_off: Finish = Finish {}
@@ -136,6 +139,7 @@ fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
         let shown = if looks.glow.kind == .Band && looks.glow.mode != LED_NONE { g102_lamp(looks.glow, unlit, p) } else { unlit }
         return Finish { live: true, ..shown }
     }
+    if looks.prints && part == G403_LIGHT && looks.parts[G403_LIGHT.to_u64()].glow > 0.0 { return prints_lamp(looks.parts[G403_LIGHT.to_u64()], looks.glow) }
     let f = looks.parts[part.to_u64()]
     let main = part == PART_SHELL || part < PART_WHEEL
     let u = 0.5 - p.x / 64.245
@@ -143,7 +147,9 @@ fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
         let t = std.f32.sqrt(std.f32.clamp(u, 0.0, 1.0))
         f.diffuse = M3 { x: looks.left.x + (looks.right.x - looks.left.x) * t, y: looks.left.y + (looks.right.y - looks.left.y) * t, z: looks.left.z + (looks.right.z - looks.left.z) * t }
     }
-    if looks.grip is .Some(rubber) && part == PART_SHELL && on_grip(p) { return rubber }
+    if looks.grip is .Some(rubber) && part == PART_SHELL && on_grip(p) { f = rubber }
+    if looks.ribbon && main && p.x > 14.0 { f = ribbon_finish(f, looks.glow, p) }
+    if looks.grip is .Some(_) && part == PART_SHELL && on_grip(p) { return f }
     if n.y < 0.05 { return f }
     let v = 0.5 - p.z / 127.671
     for d in looks.decals {
@@ -153,21 +159,24 @@ fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
             let w = (d.u1 - d.u0) * 32.12
             let h = (d.v1 - d.v0) * 63.84
             let edge = rounded_box((u - (d.u0 + d.u1) * 0.5) * 64.245, (y - (d.v0 + d.v1) * 0.5) * 127.671, w, h, std.f32.min(w, h) * d.round * 2.0)
-            f = over(f, d.ink, std.f32.clamp(0.5 - edge * 6.0, 0.0, 1.0))
+            let ink = if looks.prints && d.ink.glow > 0.0 && edge < 0.1 { prints_lamp(d.ink, looks.glow) } else { d.ink }
+            f = over(f, ink, std.f32.clamp(0.5 - edge * 6.0, 0.0, 1.0))
         } else {
             let (cover, color) = art_at(art, d.art, (u - d.u0) / (d.u1 - d.u0), (y - d.v0) / (d.v1 - d.v0))
             let ink = d.ink
             if own_colors(d.art) { ink.diffuse = color }
             if looks.lamps && cover > 0.0 { ink = a60_print(ink, looks.glow) }
+            if looks.prints && ink.glow > 0.0 && cover > 0.0 { ink = prints_lamp(ink, looks.glow) }
             f = over(f, ink, std.f32.min(cover * 1.25, 1.0))
         }
     }
-    f
+    if looks.ribbon && main && p.x <= 14.0 { ribbon_finish(f, looks.glow, p) } else { f }
 }
 
-/// `Band` is the light around the G102, `Whole` that of the A60, `Dot` the lamp for the DPI stage.
+/// `Band` is the light around the G102, `Whole` that of the A60, `Dot` the lamp for the DPI stage,
+/// `Prints` the lamps in models/prints.blood.
 @derive(Copy, Eq)
-enum LightKind { Unknown, Band, Whole, Dot }
+enum LightKind { Unknown, Band, Whole, Dot, Prints }
 
 /// The light of a mouse as it is set, at one moment. `turn` is how far its round has come, in thousandths.
 @derive(Copy, Eq)
@@ -180,12 +189,14 @@ fn glow_moves(mode: u64) -> bool { mode is LED_CYCLE | LED_WAVE | LED_BREATH | L
 
 fn glow_of_mouse(d: Device, now_ms: u64) -> MouseGlow {
     if !d.t.contains("led_effects") { return if flag(d, "has_light") { whole_glow(d, now_ms) } else if flag(d, "has_dpi_led") { dot_glow(d, now_ms) } else { MouseGlow {} } }
-    let mode = num(d, "led_mode")
+    let prints = prints_shine(mouse_series(d.name).id)
+    // Asleep or gone, these are dark.
+    let mode = if prints && !d.online { LED_NONE } else { num(d, "led_mode") }
     let one = num(d, "led_color").to_u32()
     let zones = mode == LED_ZONES
     let ms = std.num.max(num(d, "led_ms", 5000), GLOW_STEP)
     MouseGlow {
-        kind: .Band, mode, bright: num(d, "led_brightness", 100)
+        kind: if prints { .Prints } else { .Band }, mode, bright: num(d, "led_brightness", 100)
         left: if zones { led_zone(d, 0) } else { one }
         mid: if zones { led_zone(d, 1) } else { one }
         right: if zones { led_zone(d, 2) } else { one }
@@ -303,6 +314,8 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
     let shell = looks.parts[PART_SHELL.to_u64()]
     let silver = finish(0xb9bcc0, 0.32, 0.16, 0.35)
     let gold = finish(0xc5ac69, 0.40, 0.10, 0.64)
+    looks.prints = prints_shine(mouse_series(name).id)
+    looks.ribbon = has_ribbon(name)
     match mouse_series(name).id {
         "a9" | "a9-mag" => dress_a9(mut looks, mouse_series(name).id, color, shell, silver, gold)
         "x1" => {

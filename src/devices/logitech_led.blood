@@ -1,6 +1,6 @@
 namespace gearapp
 
-// The light of the G102. Each entry of the onboard profile is the number of an effect and ten bytes that
+// The light of the G102, G403 and G502. Each entry of the onboard profile is the number of an effect and ten bytes that
 // mean something else for every effect; the live commands take the same ten bytes.
 
 const LOGI_LED_AT: u64 = 208
@@ -16,6 +16,11 @@ const LED_BLEND: u64 = 14
 const LED_ZONES: u64 = 15
 /// Left, middle and right, until others are chosen.
 const LED_ZONE_COLORS: [u64; 3] = [0x00c8ff, 0x6a3cff, 0xff2d78]
+
+/// The color of the lamps of the G502 Proteus Core.
+const LED_MONO: u64 = 0x35b4ec
+/// In the profile of a G502 X Plus: an animation of its own that hides the light that is set, 0 for none.
+const LOGI_ANIMATION_AT: u64 = 252
 
 /// How long one round of an effect may take, in milliseconds.
 const LED_FASTEST: u64 = 1000
@@ -73,6 +78,8 @@ fn logi_apply_led(mut d: Device, e: [u8]) {
         if most > 0 { d.n.insert("led_color", color) }
         if mode == LED_STATIC { d.n.insert("led_brightness", std.num.clamp((most * 100 + 127) / 255, 1, 100)) }
     }
+    // This one is always the same blue.
+    if flag(d, "led_mono") { d.n.insert("led_color", LED_MONO) }
     if mode == LED_NONE || mode == LED_STATIC { return }
     let (ms, bright) = match mode {
         3 => (mbe(e, 6), mval(e, 8))
@@ -84,6 +91,43 @@ fn logi_apply_led(mut d: Device, e: [u8]) {
     // Zero stands for what the mouse does by itself.
     d.n.insert("led_ms", if ms == 0 { 5000 } else { std.num.clamp(ms, LED_FASTEST, LED_SLOWEST) })
     d.n.insert("led_brightness", if bright == 0 { 100 } else { std.num.min(bright, 100) })
+}
+
+/// The G403 and those G502 that shine; the G502 X and X Lightspeed have no light.
+fn logi_shines(id: u64) -> bool { logi_g403(id) || id is 0xc08b | 0xc08d | 0x407f | 0xc332 | 0xc07d | 0xc095 | 0x4099 }
+
+/// Asks the mouse which effects it has. `led_effects` stays away when it has none that the app knows.
+fn logi_find_led(link: LogiLink, mut d: Device) needs { MousePort } {
+    let id = num(d, "hidpp_id")
+    if !logi_shines(id) { return }
+    let new = logi_feature(link, 0x8071)
+    let f = if new != 0 { new } else { logi_feature(link, 0x8070) }
+    if f == 0 { return }
+    let zone = if new != 0 { hidpp(link, f, 0, [0, 0xff, 0], 350) } else { hidpp(link, f, 1, [0], 350) }
+    if zone.is_empty() { return }
+    let has: Vec<u64> = []
+    for i in 0..std.num.min(mval(zone, if new != 0 { 4 } else { 3 }), 16) {
+        let r = hidpp(link, f, if new != 0 { 0 } else { 2 }, [0, mbyte(i), 0], 350)
+        if !r.is_empty() { has.push(mbe(r, 2)) }
+    }
+    let known = ["$e" for e in [LED_NONE, LED_STATIC, LED_CYCLE, LED_BREATH] if has.contains(e)]
+    if known.len() < 2 { return }
+    d.t.insert("led_effects", std.text.join(known, " "))
+    if new == 0 {
+        let all = hidpp(link, f, 0, [], 350)
+        if !all.is_empty() && (all[4] & 8) != 0 { d.n.insert("led_mono", 1) }
+    }
+    if id is 0xc095 | 0x4099 { d.n.insert("led_animation", 1) }
+}
+
+/// The light in a profile. All lamps get the same, but another program may have set them apart: then it is that of
+/// the logo, which is the second. The one light of the G502 X Plus is in the second place as well.
+fn logi_led_in(d: Device, raw: [u8]) -> Vec<u8> {
+    if !logi_shines(num(d, "hidpp_id")) { return raw[LOGI_LED_AT..LOGI_LED_AT + LOGI_LED_SIZE].to_vec() }
+    let e = raw[LOGI_LED_AT + LOGI_LED_SIZE..LOGI_LED_AT + LOGI_LED_SIZE * 2].to_vec()
+    // The colors it comes with run by themselves, which a change of color is closest to.
+    if flag(d, "led_animation") && (raw[LOGI_ANIMATION_AT] != 0 || e[0] is 15 | 16) { return [3u8, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0] }
+    move e
 }
 
 fn logi_led_valid(d: Device, a: MouseArgs) -> bool {
@@ -123,8 +167,12 @@ fn logi_set_zones(link: LogiLink, f: u8, d: Device, a: MouseArgs) -> bool needs 
     !hidpp(link, lamps, 7, [], 400).is_empty()
 }
 
+/// One color only: how bright it is, is all it can be told.
+fn led_for(d: Device, a: MouseArgs) -> MouseArgs { if flag(d, "led_mono") { MouseArgs { color: [255, 255, 255], ..a.clone() } } else { a.clone() } }
+
 /// Saves the light in the mouse, so that it stays after a restart and on other computers, and shows it at once.
-fn logi_set_led(link: LogiLink, f: u8, d: Device, a: MouseArgs) -> bool needs { MousePort } {
+fn logi_set_led(link: LogiLink, f: u8, d: Device, wanted: MouseArgs) -> bool needs { MousePort } {
+    let a = led_for(d, wanted)
     if a.mode == LED_ZONES { return logi_set_zones(link, f, d, a) }
     if num(d, "led_mode") == LED_ZONES {
         // The lamps go back to the effects of the mouse.
@@ -144,17 +192,24 @@ fn logi_show_led(link: LogiLink, entry: [u8]) needs { MousePort } {
     let new = logi_feature(link, 0x8071)
     let f = if new != 0 { new } else { logi_feature(link, 0x8070) }
     if f == 0 { return }
-    let info = if new != 0 { hidpp(link, f, 0, [0, 0xff, 0], 350) } else { hidpp(link, f, 1, [0], 350) }
+    // The older ones have a zone for the logo and one for the stripes or the wheel.
+    let all = if new != 0 { Vec.new<u8>() } else { hidpp(link, f, 0, [], 350) }
+    let zones = if all.is_empty() { 1u64 } else { std.num.clamp(mval(all, 0), 1, 4) }
+    for zone in 0..zones { logi_show_zone(link, f, new != 0, mbyte(zone), entry) }
+}
+
+fn logi_show_zone(link: LogiLink, f: u8, new: bool, zone: u8, entry: [u8]) needs { MousePort } {
+    let info = if new { hidpp(link, f, 0, [zone, 0xff, 0], 350) } else { hidpp(link, f, 1, [zone], 350) }
     if info.is_empty() { return }
-    let count = mval(info, if new != 0 { 4 } else { 3 })
+    let count = mval(info, if new { 4 } else { 3 })
     for i in 0..std.num.min(count, 16) {
-        let r = hidpp(link, f, if new != 0 { 0 } else { 2 }, [0, mbyte(i), 0], 350)
+        let r = hidpp(link, f, if new { 0 } else { 2 }, [zone, mbyte(i), 0], 350)
         if r.is_empty() || mbe(r, 2) != mval(entry, 0) { continue }
-        let data: Vec<u8> = [0, mbyte(i)]
+        let data: Vec<u8> = [zone, mbyte(i)]
         for b in entry[1..] { data.push(b) }
         // Not to be remembered: the profile does that.
-        if new != 0 { data.push(1) }
-        let _shown = hidpp(link, f, if new != 0 { 1 } else { 3 }, data, 350)
+        if new { data.push(1) }
+        let _shown = hidpp(link, f, if new { 1 } else { 3 }, data, 350)
         return
     }
 }

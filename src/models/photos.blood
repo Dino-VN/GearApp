@@ -135,7 +135,7 @@ fn upload_photo(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHo
     if !s.photo.stale && glow == s.photo.glow { return }
     let (w, h) = (s.photo.w.to_u64(), s.photo.h.to_u64())
     let at = led_spot(mouse_series(d.name).id)
-    let lit = if glow.kind == .Dot && at is .Some(spot) { photo_lit(s.photo.rgba, w, h, spot, glow) } else { s.photo.rgba.clone() }
+    let lit = if glow.kind == .Prints { photo_prints(s.photo.rgba, w, h, has_ribbon(d.name), glow) } else if glow.kind == .Dot && at is .Some(spot) { photo_lit(s.photo.rgba, w, h, spot, glow) } else { s.photo.rgba.clone() }
     let .Some(ix) = r.find_slot(0) else { return }
     if r.take_slot(ix) is .Some(window) {
         defer r.restore_slot(ix, move window)
