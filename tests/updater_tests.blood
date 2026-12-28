@@ -47,7 +47,7 @@ test "install verifies the checksum and starts the new program before touching t
         assert run_ok([tar, "-czf", "$dir/b.tar.gz", "-C", "$dir/pkg", "GearApp"]) is .Some(_)
         archive = std.sys.Fs.read("$dir/b.tar.gz")?
         release.asset_sha256 = .Some(sha256_hex(archive))
-        install_archive(archive, release, "$dir/$program", dir, "--version")?
+        assert install_archive(archive, release, "$dir/$program", dir, "--version")? == "$dir/$program"
         assert std.sys.Fs.read("$dir/$program")? == good
         for e in std.sys.Fs.list(dir)? { assert !e.name.contains("new") }
     }
@@ -90,9 +90,34 @@ test "an update replaces the whole bundle" {
         }
         let archive = pack_bundle(dir, "9.0.0", "12.0")?
         release.asset_sha256 = .Some(sha256_hex(archive))
-        install_archive(archive, release, exe, dir)?
+        assert install_archive(archive, release, exe, dir)? == exe
         assert std.sys.Fs.read_text(exe)?.contains("# 9.0.0")
         assert starts(exe, PROBE)
         for e in std.sys.Fs.list(dir)? { assert !e.name.ends_with(".new") && !e.name.ends_with(".old") }
+    }
+}
+
+test "the app behind a read-only place of macOS is found" {
+    let mounts = "/dev/disk3s1 on / (apfs, sealed, local, read-only)\n/Users/a b/Downloads/GearApp.app on /private/var/folders/x/T/AppTranslocation/1-2 (nullfs, local, read-only)\n"
+    assert untranslocated("/private/var/folders/x/T/AppTranslocation/1-2/d/GearApp.app", mounts) == .Some("/Users/a b/Downloads/GearApp.app")
+    // The same folder by its short name.
+    assert untranslocated("/var/folders/x/T/AppTranslocation/1-2/d/GearApp.app", mounts) == .Some("/Users/a b/Downloads/GearApp.app")
+    assert untranslocated("/private/var/folders/x/T/AppTranslocation/3-4/d/GearApp.app", mounts) is .None
+}
+
+@target(os: "macos")
+test "an update goes to the next place when the app cannot be written to" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-places")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path().clone()
+        let _ = pack_bundle(dir, "9.0.0", "12.0")?
+        std.sys.Fs.make_dir_all("$dir/locked/GearApp.app")?
+        assert run_ok(["/bin/chmod", "555", "$dir/locked"]) is .Some(_)
+        let fresh = "$dir/pkg/GearApp.app"
+        assert (try install_bundle(["$dir/locked/GearApp.app"], fresh, PROBE)) is .Err(_)
+        let place = install_bundle(["$dir/locked/GearApp.app", "$dir/own/Applications/GearApp.app"], fresh, PROBE)?
+        assert place == "$dir/own/Applications/GearApp.app" && starts("$place/Contents/MacOS/gearapp", PROBE)
+        assert run_ok(["/bin/chmod", "755", "$dir/locked"]) is .Some(_)
     }
 }

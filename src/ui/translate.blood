@@ -3,6 +3,7 @@ namespace gearapp
 // Unknown values, including hardware names and firmware messages, pass through.
 fn english_label(label: str) -> str {
     match label {
+        "Không ghi được bản mới. Hãy tải bản mới rồi kéo GearApp vào thư mục Applications." => "The new version could not be written. Download it and drag GearApp into the Applications folder."
         "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng." => "No secure connection to GitHub. Check your antivirus or network."
         "Bài tiếp" => "Next track"
         "Bài trước" => "Previous track"

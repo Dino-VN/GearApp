@@ -28,7 +28,6 @@ pub fn open(target: str) -> bool needs { std.sys.Process } {
 }
 
 /// `updater::relaunch_installed`. Release the single-instance guard first.
-pub fn relaunch(background: bool) -> bool needs { std.sys.Process } {
-    let exe = std.sys.Process.self_path() ?? return false
+pub fn relaunch(exe: str, background: bool) -> bool needs { std.sys.Process } {
     if background { spawn_detached(exe, ["--relaunch", "--background"]) } else { spawn_detached(exe, ["--relaunch"]) }
 }

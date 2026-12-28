@@ -39,6 +39,8 @@ struct Core {
     /// A new version is in place; it starts once no edit waits to be applied.
     installed: bool = false
     relaunch: bool = false
+    /// The installed update; empty while there is none.
+    program: str = ""
     temp_dir: str = ""
     outbox: Vec<Request> = []
     /// Edits of the real devices that wait while the demo is on.
@@ -366,11 +368,12 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             }
         }
         .CheckFailed { message, manual } => s.update = if manual { .Error { message } } else { .Idle }
-        .Installed { version } => {
+        .Installed { version, program } => {
             // The settings say what it waits for while edits are not applied yet.
             if s.drafts.is_empty() { announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false) }
             s.update = .InstalledRestarting { version }
             core.installed = true
+            core.program = move program
         }
         .News { news } => {
             core.news_known = true

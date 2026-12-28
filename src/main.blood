@@ -42,7 +42,7 @@ fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
     }
 }
 
-fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>) -> (u8, bool) needs { ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
+fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>) -> (u8, str) needs { ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
     let r = ui.app.Runner.open<u8, Msg>()
     defer r.close()
     defer close_tray()
@@ -61,7 +61,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     // The window opens hidden, so nothing ends the wait of the first turn: without this it takes some 2 s.
     r.set_idle_wait_ms(1)
     while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
-        if r.open_error_count() > 0 { return (2, false) }
+        if r.open_error_count() > 0 { return (2, "") }
         // The window opens hidden, so the native caption never shows.
         if !shown && install_title_bar() {
             shown = true
@@ -121,7 +121,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     stop_live(mut s)
     for raw in s.queue { let _ = requests.send(parse_request(raw)) }
     for request in core.writes.flush_all() { let _ = requests.send(request.clone()) }
-    (0, core.relaunch)
+    (0, if core.relaunch { core.program.clone() } else { "" })
 }
 
 pub fn main() -> u8 {
@@ -129,7 +129,7 @@ pub fn main() -> u8 {
         if std.os.args().contains(gearapp.updater.PROBE) { return 0 }
         if std.os.args().contains("--check") {
             // Started by the system and not by a terminal it has no output, so the answer is a file as well.
-            let report = "${usb_check()}${models_check(cache_folder("models") ?? "")}"
+            let report = "${usb_check()}${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}${models_check(cache_folder("models") ?? "")}"
             std.sys.Stdio.write_out(report) ?? ()
             let place = if std.os.target() is .MacOs { "/tmp" } else { std.sys.temp_dir() }
             std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()
@@ -147,19 +147,20 @@ pub fn main() -> u8 {
         let models = std.sync.Channel.unbounded<ModelJob>()
         let news = std.sync.Channel.unbounded<ModelNews>()
         let temp = std.sys.temp_dir()
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
         let kept_photos = cache_folder("photos") ?? ""
         let kept_models = cache_folder("models") ?? ""
         let code = 0u8
-        let relaunch = false
+        let relaunch = ""
         scope {
             let scripted = o.setup.force_demo
             let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
-            let update_task = fork { run_updater(jobs, updates, temp) }
+            let update_task = fork { run_updater(jobs, updates, temp, home) }
             let photo_task = fork { run_photos(names, photos, kept_photos) }
             let model_task = fork { run_models(models, news, kept_models) }
             let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news)
             code = result.0
-            relaunch = result.1
+            relaunch = result.1.clone()
             requests.close()
             jobs.close()
             names.close()
@@ -178,7 +179,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move models)
         std.sync.Channel.release(move news)
         guard.release()
-        if relaunch { let _ = gearapp.process.relaunch(o.background) }
+        if !relaunch.is_empty() { let _ = gearapp.process.relaunch(relaunch, o.background) }
         code
     }
 }

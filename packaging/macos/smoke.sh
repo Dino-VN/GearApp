@@ -9,11 +9,26 @@ mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 hdiutil attach -nobrowse -readonly -mountpoint "$WORK/dmg" "$DMG" >/dev/null || exit 1
 cp -R "$WORK/dmg/GearApp.app" "$WORK/"
+# Started from the .dmg itself, where nothing can be written, an update has to find another folder.
+"$WORK/dmg/GearApp.app/Contents/MacOS/gearapp" --check >"$OUT/from-dmg.txt"
+grep -E "Runs from|Update to" "$OUT/from-dmg.txt"
 hdiutil detach "$WORK/dmg" >/dev/null
 codesign --verify --deep "$WORK/GearApp.app" || echo "smoke: the signature does not verify"
 file "$WORK/GearApp.app/Contents/MacOS/gearapp"
 clang -O1 -framework ApplicationServices "$(dirname "$0")/click.c" -o "$WORK/click" || exit 1
 FAILED=0
+grep -q "Update to .*: possible" "$OUT/from-dmg.txt" || { echo "update: no place for it"; FAILED=1; }
+
+# A downloaded app that was never moved: macOS may run it from a read-only place. Only shown, as not every
+# version of macOS lets a machine without a user open it.
+mkdir -p "$WORK/downloads"
+cp -R "$WORK/GearApp.app" "$WORK/downloads/"
+xattr -w com.apple.quarantine "00c1;$(printf %x "$(date +%s)");Safari;" "$WORK/downloads/GearApp.app"
+rm -f /tmp/gearapp-check.txt
+open -n -W "$WORK/downloads/GearApp.app" --args --check & sleep 12
+echo "downloaded:"; grep -E "Runs from|Update to" /tmp/gearapp-check.txt
+mount | grep -i translocation
+pkill -x CoreServicesUIAgent
 
 try() { # name, seconds, demo or empty, clicks
   local home="$WORK/home-$1" log="$OUT/$1.log" args=()

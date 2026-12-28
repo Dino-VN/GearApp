@@ -8,6 +8,7 @@ pub const CURRENT_VERSION: str = "2.3.0"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// Shown as it is, and translated like a label.
 pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
+pub const NO_PLACE: str = "Không ghi được bản mới. Hãy tải bản mới rồi kéo GearApp vào thư mục Applications."
 /// With this argument GearApp ends at once and well: an update has to start here before it replaces the running program.
 pub const PROBE: str = "--probe"
 const PROBE_TIME_NS: u64 = 30_000_000_000
@@ -124,8 +125,8 @@ pub fn read_release(json: [u8], wanted: str, current: str) -> Option<ReleaseInfo
     .Some(info)
 }
 
-/// Downloads, verifies, extracts and swaps the running program.
-pub fn download_and_install(release: ReleaseInfo, temp_dir: str) needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+/// Downloads, verifies, extracts and swaps the running program. Returns the program to start next.
+pub fn download_and_install(release: ReleaseInfo, temp_dir: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     let .Some(url) = release.asset_download_url else {
         fail UpdateError { message: "No release asset matching ${platform_asset_name()} found in v${release.version}" }
     }
@@ -138,11 +139,11 @@ pub fn download_and_install(release: ReleaseInfo, temp_dir: str) needs { std.sys
     }
     if reply.status != 200 { fail UpdateError { message: "Download failed: http status: ${reply.status}" } }
     let exe = std.sys.Process.self_path() ?? fail UpdateError { message: "Cannot resolve current executable path" }
-    install_archive(reply.body, release, exe, temp_dir)?
+    install_archive(reply.body, release, exe, temp_dir, PROBE, home)?
 }
 
 /// Everything after the download, so it can be tested with a local archive and another program.
-pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str, probe: str = PROBE) needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str, probe: str = PROBE, home: str = "") -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     // Stricter than the Rust app, which installs a release without a digest.
     let want = release.asset_sha256.clone() ?? fail UpdateError { message: "GitHub published no checksum for this update" }
     if !std.text.eq_ignore_ascii_case(sha256_hex(archive), want) { fail UpdateError { message: "Update archive checksum does not match GitHub" } }
@@ -157,12 +158,14 @@ pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: 
             // Only a whole bundle keeps Info.plist, resources and the signature consistent.
             let fresh = find_app_bundle(staging) ?? fail UpdateError { message: "The macOS update archive does not contain a complete GearApp.app bundle" }
             validate_app_bundle(fresh, release.version)?
-            return replace_app_bundle(app, fresh, probe)?
+            let place = install_bundle(bundle_places(app, home), fresh, probe)?
+            return "$place/Contents/MacOS/gearapp"
         }
     }
     let program = if std.os.target() is .Windows { "gearapp.exe" } else { "gearapp" }
     let fresh = find_file(staging, program) ?? fail UpdateError { message: "Updated `$program` binary not found inside the update archive" }
     replace_running_binary(exe, fresh, probe)?
+    exe.clone()
 }
 
 pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
@@ -299,13 +302,64 @@ fn validate_app_bundle(app: str, version: str) needs { std.sys.Fs, std.sys.Proce
     if is_newer_version(wanted.trim(), system.trim()) { fail UpdateError { message: "GearApp v$version needs macOS ${wanted.trim()} or newer" } }
 }
 
-fn replace_app_bundle(app: str, fresh: str, probe: str) needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
-    let staged = std.path.join(std.path.parent(app) ?? "/", "GearApp.app.new")
+/// Where macOS shows the app when it runs a downloaded one from a read-only place of its own: "<app> on <place> (nullfs, …)".
+pub fn untranslocated(app: str, mounts: str) -> Option<str> {
+    for line in mounts.split("\n") {
+        let parts = line.split(" on ")
+        if parts.len() < 2 { continue }
+        let place = parts[parts.len() - 1].split(" (")[0].clone()
+        if place.contains("/AppTranslocation/") && app.contains(place[place.find("/AppTranslocation/") ?? 0..]) && parts[0].ends_with(".app") { return .Some(parts[0].clone()) }
+    }
+    .None
+}
+
+/// Where the new bundle may go, the best place first. A .dmg and the place above cannot be written to.
+fn bundle_places(app: str, home: str) -> Vec<str> needs { std.sys.Process } {
+    let real = app.clone()
+    if app.contains("/AppTranslocation/") { real = untranslocated(app, run_ok(["/sbin/mount"]) ?? "") ?? app.clone() }
+    let places: Vec<str> = [real.clone()]
+    // A second copy elsewhere would leave the old one in the Dock.
+    if real.starts_with("/Applications/") { return places }
+    places.push("/Applications/GearApp.app")
+    if !home.is_empty() { places.push("$home/Applications/GearApp.app") }
+    places
+}
+
+/// What `--check` tells about updates.
+pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        let exe = std.sys.Process.self_path() ?? return ""
+        let app = app_bundle_root(exe) ?? return "Runs from $exe\n"
+        let out = "Runs from $app\n"
+        for place in bundle_places(app, home) {
+            let trial = "$place.test"
+            let ok = (try std.sys.Fs.make_dir_all(trial)) is .Ok(_)
+            std.sys.Fs.remove_tree(trial) ?? ()
+            out = "${out}Update to $place: ${if ok { "possible" } else { "not possible" }}\n"
+        }
+        return out
+    }
+    ""
+}
+
+/// Puts the bundle into the first place that takes it and returns that place.
+fn install_bundle(places: [str], fresh: str, probe: str) -> str needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    for place in places {
+        if replace_app_bundle(place, fresh, probe)? { return place.clone() }
+    }
+    fail UpdateError { message: NO_PLACE }
+}
+
+/// False when nothing can be written there.
+fn replace_app_bundle(app: str, fresh: str, probe: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    let folder = std.path.parent(app) ?? "/"
+    let staged = std.path.join(folder, "GearApp.app.new")
     let backup = "$app.old"
+    std.sys.Fs.make_dir_all(folder) ?? ()
     std.sys.Fs.remove_tree(staged) ?? ()
     if run_ok(["/usr/bin/ditto", fresh.clone(), staged.clone()]) is .None {
         std.sys.Fs.remove_tree(staged) ?? ()
-        fail UpdateError { message: "Failed staging updated GearApp.app bundle" }
+        return false
     }
     let _ = run_ok(["/usr/bin/xattr", "-dr", "com.apple.quarantine", staged.clone()])
     if !starts("$staged/Contents/MacOS/gearapp", probe) {
@@ -313,11 +367,16 @@ fn replace_app_bundle(app: str, fresh: str, probe: str) needs { std.sys.Fs, std.
         fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
     }
     std.sys.Fs.remove_tree(backup) ?? ()
-    std.sys.Fs.rename(app, backup) ?? fail UpdateError { message: "Failed backing up existing GearApp.app" }
-    if (try std.sys.Fs.rename(staged, app)) is .Err(_) {
-        std.sys.Fs.rename(backup, app) ?? ()
+    let had = std.sys.Fs.exists(app) ?? false
+    if had && (try std.sys.Fs.rename(app, backup)) is .Err(_) {
         std.sys.Fs.remove_tree(staged) ?? ()
-        fail UpdateError { message: "Failed installing updated GearApp.app" }
+        return false
+    }
+    if (try std.sys.Fs.rename(staged, app)) is .Err(_) {
+        if had { std.sys.Fs.rename(backup, app) ?? () }
+        std.sys.Fs.remove_tree(staged) ?? ()
+        return false
     }
     std.sys.Fs.remove_tree(backup) ?? ()
+    true
 }
