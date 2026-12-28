@@ -138,6 +138,14 @@ pub fn main() -> u8 {
         gearapp.updater.cleanup_old_binary()
         let o = read_options()
         let .Primary { guard } = gearapp.single_instance.acquire(!o.background, o.relaunch) else { return 0 }
+        if !o.setup.force_demo && !o.demo && !o.background && !o.relaunch {
+            let english = gearapp.settings.AppSettings.load().language == "en"
+            if gearapp.updater.offer_move(std.sys.Env.var_non_empty("HOME") ?? "", english) is .Some(program) {
+                guard.release()
+                let _ = gearapp.process.relaunch(program, false)
+                return 0
+            }
+        }
         let requests = std.sync.Channel.unbounded<Request>()
         let hid = std.sync.Channel.unbounded<HidEvent>()
         let jobs = std.sync.Channel.unbounded<UpdateJob>()

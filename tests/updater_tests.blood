@@ -121,3 +121,11 @@ test "an update goes to the next place when the app cannot be written to" {
         assert run_ok(["/bin/chmod", "755", "$dir/locked"]) is .Some(_)
     }
 }
+
+test "only an app that was never installed is offered a place in Applications" {
+    let home = "/Users/a"
+    for (app, writable, wanted) in [("/Applications/GearApp.app", false, false), ("/Users/a/Applications/GearApp.app", true, false), ("/Volumes/GearApp/GearApp.app", false, true),
+        ("/private/var/x/AppTranslocation/1/d/GearApp.app", false, true), ("/Users/a/Downloads/GearApp.app", true, true), ("/Users/a/tools/GearApp.app", true, false)] {
+        assert wants_move(app, home, writable) == wanted
+    }
+}

@@ -315,8 +315,7 @@ pub fn untranslocated(app: str, mounts: str) -> Option<str> {
 
 /// Where the new bundle may go, the best place first. A .dmg and the place above cannot be written to.
 fn bundle_places(app: str, home: str) -> Vec<str> needs { std.sys.Process } {
-    let real = app.clone()
-    if app.contains("/AppTranslocation/") { real = untranslocated(app, run_ok(["/sbin/mount"]) ?? "") ?? app.clone() }
+    let real = real_app(app)
     let places: Vec<str> = [real.clone()]
     // A second copy elsewhere would leave the old one in the Dock.
     if real.starts_with("/Applications/") { return places }
@@ -332,10 +331,7 @@ pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
         let app = app_bundle_root(exe) ?? return "Runs from $exe\n"
         let out = "Runs from $app\n"
         for place in bundle_places(app, home) {
-            let trial = "$place.test"
-            let ok = (try std.sys.Fs.make_dir_all(trial)) is .Ok(_)
-            std.sys.Fs.remove_tree(trial) ?? ()
-            out = "${out}Update to $place: ${if ok { "possible" } else { "not possible" }}\n"
+            out = "${out}Update to $place: ${if can_write(std.path.parent(place) ?? "/") { "possible" } else { "not possible" }}\n"
         }
         return out
     }

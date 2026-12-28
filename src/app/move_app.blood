@@ -1,0 +1,75 @@
+/// macOS: GearApp started from the .dmg or the downloads offers to put itself into Applications,
+/// where updates and "open at login" work.
+namespace gearapp.updater
+
+/// The app as the person sees it, without the read-only place macOS may run it from.
+fn real_app(app: str) -> str needs { std.sys.Process } {
+    if !app.contains("/AppTranslocation/") { return app.clone() }
+    untranslocated(app, run_ok(["/sbin/mount"]) ?? "") ?? app.clone()
+}
+
+fn can_write(folder: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let trial = std.path.join(folder, ".gearapp-${std.sys.Process.pid()}")
+    let ok = (try std.sys.Fs.make_dir_all(trial)) is .Ok(_)
+    std.sys.Fs.remove_tree(trial) ?? ()
+    ok
+}
+
+/// `writable`: whether the folder of the app takes files. An app somebody put into a folder of their own stays there.
+pub fn wants_move(app: str, home: str, writable: bool) -> bool {
+    if app.starts_with("/Applications/") || (!home.is_empty() && app.starts_with("$home/Applications/")) { return false }
+    if app.contains("/AppTranslocation/") || !writable { return true }
+    !home.is_empty() && (app.starts_with("$home/Downloads/") || app.starts_with("$home/Desktop/"))
+}
+
+/// The number of the button, 1 or 2; `.None` when there was no answer.
+fn dialog(text: str, buttons: [str], app: str) -> Option<u64> needs { std.sys.Process } {
+    let first = buttons[0].clone()
+    let last = buttons[buttons.len() - 1].clone()
+    let list = if buttons.len() == 1 { "{item 2 of argv}" } else { "{item 2 of argv, item 3 of argv}" }
+    // The texts are arguments and never part of the script.
+    let said = run_ok(["/usr/bin/osascript", "-e", "on run argv", "-e", "tell current application to activate",
+        "-e", "display dialog (item 1 of argv) with title \"GearApp\" buttons $list default button (item 3 of argv) with icon (POSIX file (item 4 of argv))",
+        "-e", "return button returned of result", "-e", "end run", text.clone(), first.clone(), last.clone(), "$app/Contents/Resources/GearApp.icns"])?
+    let said = said.trim().clone()
+    if said == last { return .Some(buttons.len()) }
+    if said == first { .Some(1) } else { .None }
+}
+
+/// Asks before the window opens. Returns the program to start instead of this one, or nothing to go on here.
+/// Who says no is asked again only by the next version.
+pub fn offer_move(home: str, english: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.os.target() is .MacOs {
+        let exe = std.sys.Process.self_path() ?? return .None
+        let app = app_bundle_root(exe)?
+        let real = real_app(app)
+        if !wants_move(real, home, can_write(std.path.parent(real) ?? "/")) { return .None }
+        let skipped = "${gearapp.settings.config_dir() ?? return .None}/move-skipped"
+        if (std.sys.Fs.read_text(skipped) ?? "").trim() == CURRENT_VERSION { return .None }
+        let ask = if english {
+            "Install GearApp in the Applications folder?\n\nFrom where it is now, GearApp may not be able to update itself. It restarts after the installation, and your settings stay."
+        } else {
+            "Cài GearApp vào thư mục Applications?\n\nỞ chỗ đang mở, GearApp có thể không tự cập nhật được. Cài xong app sẽ tự mở lại, các cài đặt vẫn giữ nguyên."
+        }
+        let buttons: [str; 2] = if english { ["Not now", "Install and reopen"] } else { ["Để sau", "Cài và mở lại"] }
+        match dialog(ask, buttons, app) {
+            .Some(2) => {}
+            .Some(_) => {
+                std.sys.Fs.make_dir_all(std.path.parent(skipped) ?? "/") ?? ()
+                std.sys.Fs.write_atomic(skipped, CURRENT_VERSION) ?? ()
+                return .None
+            }
+            .None => return .None
+        }
+        let places: Vec<str> = ["/Applications/GearApp.app"]
+        if !home.is_empty() { places.push("$home/Applications/GearApp.app") }
+        // A newer one that is there already is not replaced by this one.
+        for place in places {
+            let there = run_ok(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", "$place/Contents/Info.plist"]) ?? ""
+            if is_newer_version(there.trim(), CURRENT_VERSION) { return .Some("$place/Contents/MacOS/gearapp") }
+        }
+        if (try install_bundle(places, app, PROBE)) is .Ok(place) { return .Some("$place/Contents/MacOS/gearapp") }
+        let _ = dialog(if english { "GearApp could not be installed. Drag it into the Applications folder yourself." } else { "Không cài được. Hãy tự kéo GearApp vào thư mục Applications." }, ["OK"], app)
+    }
+    .None
+}

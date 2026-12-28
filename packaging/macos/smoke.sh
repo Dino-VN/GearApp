@@ -134,6 +134,26 @@ pkill -x gearapp
 sleep 5
 kept from-dock "$HOME"
 grep -E 'Application Support/GearApp' "$OUT/files.txt" | head -60
+
+# Started from the .dmg it offers to install itself, and after Return it runs from Applications.
+hdiutil attach -nobrowse -readonly -mountpoint "$WORK/dmg" "$DMG" >/dev/null
+rm -rf /Applications/GearApp.app
+(cd / && exec "$WORK/dmg/GearApp.app/Contents/MacOS/gearapp") >"$OUT/offer.log" 2>&1 &
+sleep 6
+screencapture -x "$OUT/offer.png"
+osascript -e 'tell application "System Events" to key code 36'
+sleep 12
+screencapture -x "$OUT/offer-done.png"
+if pgrep -f "^/Applications/GearApp.app/Contents/MacOS/gearapp" >/dev/null; then
+  echo "offer: installed and restarted"
+else
+  echo "offer: does not run from Applications"
+  ps ax | grep -i "gearapp\|osascript" | grep -v grep
+  FAILED=1
+fi
+codesign --verify --deep /Applications/GearApp.app || FAILED=1
+pkill -x gearapp; pkill -x osascript
+hdiutil detach -force "$WORK/dmg" >/dev/null
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
 rm -rf "$WORK"
 exit "$FAILED"
