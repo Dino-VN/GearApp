@@ -298,6 +298,8 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                     let before = snapshot.devices[i].clone()
                     if !device_send(mut snapshot.devices[i], "PollStatus", "{}") { rescan = true }
                     if before != snapshot.devices[i] { changed = true }
+                    // Perhaps it was only switched to a cable that was in all along: a silent one is asked again.
+                    if was && !snapshot.devices[i].online && snapshot.devices[i].kind == "keyboard" { retries = 0; next_retry = std.sys.Clock.now() }
                 }
                 if !snapshot.devices[i].online && !cheap { asleep = true; if was { fresh = true } }
             }

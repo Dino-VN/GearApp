@@ -1,0 +1,77 @@
+/// One device has a different id on its cable, on its receiver and at another USB port. What the user chose for it
+/// follows it from one to the other, also when the app was closed in between.
+namespace gearapp
+
+/// What the device itself says it is, the same on every link. Empty while it sleeps or cannot tell.
+fn unit_key(d: Device) -> str {
+    if !d.online { return "" }
+    if d.kind == "mouse" { return "mouse:${mouse_merge_key(d)}" }
+    let id = num(d, "firmware_device_id")
+    if id == 0 && txt(d, "proto") != "AulaS75Pro" { return "" }
+    "keyboard:${if kb_sino(d) { "sino" } else { "${num(d, "vendor_id")}" }}:$id"
+}
+
+/// Where `d`, which has just gone, is in `devices` now. `before` is the list it was in. Empty when it is really gone.
+fn moved_to(d: Device, devices: Vec<Device>, before: Vec<Device>) -> str {
+    for other in devices {
+        if if d.kind == "mouse" { has_same_mouse([other.clone()], d) } else { on_other_link(d, other) && !has_device(before, other.id) } { return other.id.clone() }
+    }
+    ""
+}
+
+/// Gives the place of `old` in a list to `id`. `true` when that changed something.
+fn hand_over(mut ids: Vec<str>, old: str, id: str) -> bool {
+    if !ids.contains(old) { return false }
+    ids = [if one == old { id.clone() } else { one.clone() } for one in ids if one != id]
+    true
+}
+
+/// Passes on what was chosen for a device: its place, its color, its macros and what the app keeps for it.
+fn hand_over_all(mut s: State, old: str, id: str) {
+    if old == id { return }
+    let changed = hand_over(mut s.prefs.device_order, old, id)
+    if hand_over(mut s.prefs.strip_hidden, old, id) { changed = true }
+    // The color stays with both: two of the same model may take turns.
+    if s.prefs.mouse_colors.lookup(old) is .Some(color) && s.prefs.mouse_colors.lookup(id) == .None { s.prefs.mouse_colors.insert(id.clone(), color.clone()); changed = true }
+    if s.prefs.mouse_lamps.lookup(old) is .Some(lamps) {
+        s.prefs.mouse_lamps.insert(id.clone(), lamps.clone())
+        let _ = s.prefs.mouse_lamps.remove(old)
+        changed = true
+    }
+    let kept: Vec<(str, str)> = []
+    for (key, args) in s.prefs.mouse_kept.entries() { if key.starts_with("$old|") { kept.push((key.clone(), args.clone())) } }
+    for (key, args) in kept {
+        let _ = s.prefs.mouse_kept.remove(key)
+        s.prefs.mouse_kept.insert("$id${key[old.len()..]}", args.clone())
+        changed = true
+    }
+    if changed { s.effects.push(.SavePrefs) }
+    let links = false
+    for l in s.macros.links { if l.device == old { links = true } }
+    if !links { return }
+    s.macros.links.retain { l => l.device != id }
+    for i in 0..s.macros.links.len() { if s.macros.links[i].device == old { s.macros.links[i].device = id.clone() } }
+    s.effects.push(.SaveMacros)
+}
+
+/// Notes what every device is, and gives those that are new here what was chosen for them on another link.
+fn follow_devices(mut s: State, devices: Vec<Device>, before: Vec<Device>) {
+    for d in devices {
+        let known = s.prefs.device_keys.get(d.id) ?? ""
+        let key = unit_key(d)
+        if key.is_empty() { key = known.clone() }
+        if key.is_empty() || (key == known && has_device(before, d.id)) { continue }
+        if key != known { s.prefs.device_keys.insert(d.id.clone(), key.clone()); s.effects.push(.SavePrefs) }
+        let past: Vec<str> = []
+        for (id, other) in s.prefs.device_keys.entries() { if other == key && !has_device(devices, id) { past.push(id.clone()) } }
+        for id in past { hand_over_all(mut s, id, d.id) }
+    }
+}
+
+/// The color of the shell, also for the links on which this device is not at the moment.
+fn choose_color(mut s: State, id: str, color: str) {
+    let key = s.prefs.device_keys.get(id) ?? ""
+    let ids: Vec<str> = [id.clone()]
+    for (other, k) in s.prefs.device_keys.entries() { if !key.is_empty() && k == key && !has_device(s.snapshot.devices, other) { ids.push(other.clone()) } }
+    for one in ids { s.prefs.mouse_colors.insert(one.clone(), color.clone()) }
+}

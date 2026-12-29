@@ -42,6 +42,8 @@ pub struct AppSettings {
     pub mouse_lamps: Map<str, str> = Map.new()
     /// Settings of mice without a memory: `write_key` and the arguments that set them.
     pub mouse_kept: Map<str, str> = Map.new()
+    /// What each device said it is, by its id: the same mouse has another id on its cable than on its receiver.
+    pub device_keys: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
     /// Crashes and the other faults of `ReportKind` are reported without asking.
     pub send_reports: bool = true

@@ -276,6 +276,7 @@ fn kb_add(mut out: Vec<Device>, move d: Device, charging: Vec<u64>, old: Vec<Dev
             if out[i].kind != "keyboard" || flag(out[i], "is_dongle") || flag(out[i], "wired_only") || !kb_same_brand(out[i], d) { continue }
             if (d.online || id != 0) && num(out[i], "firmware_device_id") != id { continue }
             out[i].n.insert("dual_link_merged", 1)
+            if d.n.contains("battery") && !out[i].n.contains("battery") { out[i].n.insert("battery", num(d, "battery")) }
             return
         }
         if charging.contains(num(d, "vendor_id")) {
@@ -357,6 +358,34 @@ fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
     for d in move kept { found.push(move d) }
 }
 
+/// Whether both are the same device, one on its cable and one on its receiver. A sleeping one may not tell its model.
+fn on_other_link(a: Device, b: Device) -> bool {
+    if a.kind != b.kind || a.id == b.id { return false }
+    if a.kind == "mouse" { return flag(a, "is_wired") != flag(b, "is_wired") && has_same_mouse([a.clone()], b) }
+    if flag(a, "is_dongle") == flag(b, "is_dongle") || !kb_same_brand(a, b) { return false }
+    let (x, y) = (num(a, "firmware_device_id"), num(b, "firmware_device_id"))
+    x == y || (x == 0 && !a.online) || (y == 0 && !b.online)
+}
+
+/// The last known level, for a device that did not tell one in this search: not every keyboard does so at once, some
+/// never on their cable, and one that was just switched to its receiver may sleep.
+fn scan_keep_levels(mut found: Vec<Device>, old: Vec<Device>) {
+    for i in 0..found.len() {
+        if found[i].n.contains("battery") || flag(found[i], "wired_only") { continue }
+        for past in old {
+            let same = past.id == found[i].id && past.kind == found[i].kind && num(past, "firmware_device_id") == num(found[i], "firmware_device_id") && num(past, "mouse_id") == num(found[i], "mouse_id")
+            if !past.n.contains("battery") || !(same || on_other_link(found[i], past)) { continue }
+            let level = num(past, "battery")
+            found[i].n.insert("battery", level)
+            if found[i].kind == "keyboard" && found[i].online && !flag(found[i], "is_dongle") {
+                // A keyboard on its cable charges until it says otherwise.
+                found[i].n.insert("charging", if same { num(past, "charging") } else if level < 100 { 1 } else { 0 })
+            }
+            break
+        }
+    }
+}
+
 /// A sleeping device tells neither its battery nor its settings, so a search that reads everything again shows what was
 /// known before. Without a level it would leave the taskbar. A keyboard is read again when it wakes, mice always are.
 fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
@@ -382,6 +411,7 @@ fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
             break
         }
     }
+    scan_keep_levels(mut found, old)
 }
 
 /// `old` devices keep the settings already read; `[]` reads everything again.
@@ -509,7 +539,8 @@ fn usb_check() -> str needs { Usb, std.Unsafe, std.sys.Clock } {
     for d in found.devices {
         let state = if d.online { "awake" } else { "asleep" }
         let stages = if num(d, "dpi_count") == 0 { "" } else { ", DPI stage ${num(d, "active_dpi_index") + 1} of ${num(d, "dpi_count")}, ${txt(d, "usb_kind")} ${hex_text(num(d, "mouse_id"), 4)}${if mouse_shines(d) { ", has a light" } else { "" }}" }
-        out.push("Found: ${d.name}, ${d.connection}, $state$stages\n")
+        let level = if d.n.contains("battery") { ", battery ${num(d, "battery")}%${if flag(d, "charging") { " charging" } else { "" }}" } else { "" }
+        out.push("Found: ${d.name}, ${d.connection}, $state$level$stages\n")
     }
     if found.devices.is_empty() { out.push("Found: nothing\n") }
     if !found.notice.is_empty() { out.push("Notice: ${found.notice}\n") }

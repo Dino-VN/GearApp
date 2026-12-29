@@ -105,7 +105,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.effects.push(.SavePrefs)
         }
         .MouseColor { id, color } => {
-            s.prefs.mouse_colors.insert(move id, move color)
+            choose_color(mut s, id, color)
             s.effects.push(.SavePrefs)
         }
         // Without a window manager to ask (Wayland), only full screen is available.

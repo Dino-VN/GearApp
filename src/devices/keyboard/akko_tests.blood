@@ -23,6 +23,8 @@ struct FakeRy {
     blank: bool = false
     /// Status answers that get lost.
     lost: u64 = 0
+    level: u8 = 77
+    charging: bool = false
     /// Commands that went over the air.
     air: u64 = 0
     /// Everything that changes the keyboard, without receiver commands.
@@ -63,6 +65,7 @@ priv fn fake_answer(mut k: FakeRy, q: Vec<u8>) -> Vec<u8> {
     match q[0] {
         0x8f => { r[1] = (k.model % 256).to_u8(); r[2] = (k.model / 256).to_u8() }
         0x82 => { r[1] = 100 }
+        0x83 => { r[1] = k.level; r[2] = if k.charging { 1 } else { 0 } }
         0x80 => { r[2] = 2 }
         0x85 => { r[1] = 4 }
         0x87 => { let light: Vec<u8> = [0x87, 3, 0, 1, 7, 180, 180, 180]; for i in 0..8u64 { r[i] = light[i] } }
@@ -224,9 +227,9 @@ test "keyboard pairs, double actions and clearing touch only the keys they chang
         let k = std.hot.box_take<FakeRy>(state)
         k.dongle = false
         std.hot.box_put<FakeRy>(state, move k)
-        assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d)
+        assert ry_probe(1, mut d, demo_devices()) && num(d, "battery") == 77 && ry_load(1, mut d)
         assert ry_writes(state).is_empty() && num(d, "polling_rate_hz") == 1000 && d.rates.len() == 6
-        assert d.connection == "USB-C Wired" && !d.n.contains("battery")
+        assert d.connection == "USB-C Wired" && num(d, "battery") == 77
         assert ry_run(mut d, "KbSetSocdPair", r#"{"key_a":9,"key_b":21,"enabled":true}"#)
         let w = ry_writes(state)
         assert w.len() == 4 && w[0][1] == 7 && w[0][3] == 9 && w[0][8] == 7 && w[1][3] == 21
@@ -308,6 +311,32 @@ test "a receiver is believed about sleep, and an idle keyboard is not kept awake
         // A receiver that heard nothing yet has no keyboard that is awake, and no level of 0%.
         assert ry_run(mut d, "PollStatus", "{}") && !d.online && num(d, "battery") == 100
         assert cheap_to_wake(d)
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "the level of a charging Yc3121 keyboard follows the keyboard, not the receiver" {
+    let state = std.hot.box_new<FakeRy>(fake_ry())
+    provide { FakeKb(state) } {
+        let d = ry_unit(true)
+        assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d) && num(d, "battery") == 77 && !flag(d, "charging")
+        // The search that follows the cable marks it. What the receiver says stays at 77.
+        d.n.insert("dual_link_merged", 1)
+        for level in [78u8, 85, 100] {
+            let k = std.hot.box_take<FakeRy>(state)
+            k.charging = level < 100
+            k.level = level
+            std.hot.box_put<FakeRy>(state, move k)
+            assert ry_run(mut d, "PollStatus", "{}") && num(d, "battery") == level.to_u64() && flag(d, "charging") == (level < 100)
+        }
+        let _ = d.n.remove("dual_link_merged")
+        let k = std.hot.box_take<FakeRy>(state)
+        k.air = 0
+        std.hot.box_put<FakeRy>(state, move k)
+        for _ in 0..3u64 { assert ry_run(mut d, "PollStatus", "{}") && num(d, "battery") == 100 }
+        let after = std.hot.box_take<FakeRy>(state)
+        assert after.air == 0 && after.rude == 0
+        std.hot.box_put<FakeRy>(state, move after)
     }
     std.hot.box_drop<FakeRy>(state)
 }

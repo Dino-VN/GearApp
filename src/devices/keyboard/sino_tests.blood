@@ -543,6 +543,28 @@ test "a keyboard on two links is listed once, and stays when it sleeps" {
     kb_add(mut again, listed("air", 0x3554, "MchoseG75Pro", 0, true, false), [], [old])
     assert again.len() == 1 && again[0].name == "Known" && !again[0].online && num(again[0], "battery") == 60 && num(again[0], "psd") == 5
     // The interface with the keyboard on it replaces the silent one.
+    // On its cable a keyboard may tell its level later, or never like the S75 Pro: the last one stays.
+    let cable = listed("usb", 0x258a, "AulaF75", 7, false, true)
+    let told = cable.clone()
+    told.n.insert("battery", 81)
+    told.n.insert("charging", 1)
+    let list: Vec<Device> = [cable.clone()]
+    scan_remember(mut list, [told.clone()])
+    assert num(list[0], "battery") == 81 && flag(list[0], "charging")
+    let air = listed("s75 air", 0x5ac, "AulaS75Pro", 0, true, true)
+    air.n.insert("battery", 66)
+    list = [listed("s75 usb", 0xc45, "AulaS75Pro", 0, false, true)]
+    scan_remember(mut list, [told.clone(), air.clone()])
+    assert num(list[0], "battery") == 66 && flag(list[0], "charging")
+    // And back, before it wakes.
+    let back: Vec<Device> = [listed("s75 air", 0x5ac, "AulaS75Pro", 0, true, false)]
+    scan_remember(mut back, list)
+    assert num(back[0], "battery") == 66 && !flag(back[0], "charging")
+    // Not that of another keyboard, and none for one without a battery.
+    list = [listed("usb", 0x258a, "AulaF75", 8, false, true), listed("plain", 0x258a, "AulaF75", 7, false, true)]
+    list[1].n.insert("wired_only", 1)
+    scan_remember(mut list, [told, air])
+    assert !list[0].n.contains("battery") && !list[1].n.contains("battery")
     kb_add(mut again, listed("air2", 0x3554, "MchoseG75Pro", 5, true, true), [], [])
     assert again.len() == 1 && again[0].online
 }

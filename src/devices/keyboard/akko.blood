@@ -194,6 +194,8 @@ fn ry_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
         d.n.insert("supports_sleep_time", 0)
     }
     ry_defaults(mut d)
+    // On its cable no receiver tells the level, and without one it leaves the taskbar.
+    if !l.dongle && !flag(d, "wired_only") { let _ = ry_power(mut l, mut d) }
     true
 }
 
@@ -238,6 +240,17 @@ fn ry_load(h: u64, mut d: Device) -> bool needs { KbPort } {
     true
 }
 
+/// Asks the keyboard itself for its level and whether it charges. `false` when it does not say.
+fn ry_power(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
+    let yc = txt(d, "proto") == "Yc3121"
+    // The Yc3121 has it one number further; seen on a MOD 007B V3 HE, on its cable and on the receiver.
+    let r = ry_read(mut l, [if yc { 0x83 } else { 0x82 }])
+    if r.is_empty() || r[1] > 100 || (yc && (r[1] == 0 || r[2] > 1)) { return false }
+    if r[1] > 0 || !d.n.contains("battery") { d.n.insert("battery", r[1].to_u64()) }
+    d.n.insert("charging", if r[2] == 1 { 1 } else { 0 })
+    true
+}
+
 /// Battery and whether the keyboard is awake. `false` when this interface stopped answering.
 fn ry_presence(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
     let ask = true
@@ -248,8 +261,8 @@ fn ry_presence(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
         d.status = if s.online { "Connected" } else { "Sleeping" }
         if s.online && s.battery > 0 {
             // The receiver tells the level by itself. Only charging needs a word over the air, and asking for it at
-            // every poll could keep a keyboard awake that is left alone.
-            ask = flag(d, "unread") || flag(d, "charging") || num(d, "dongle_level") != s.battery
+            // every poll could keep a keyboard awake that is left alone. One with a cable in may be asked.
+            ask = flag(d, "unread") || flag(d, "charging") || flag(d, "dual_link_merged") || num(d, "dongle_level") != s.battery
             d.n.insert("dongle_level", s.battery)
             if ask || !d.n.contains("battery") { d.n.insert("battery", s.battery) }
         }
@@ -257,14 +270,9 @@ fn ry_presence(mut l: RyLink, mut d: Device) -> bool needs { KbPort } {
         return false
     }
     if flag(d, "wired_only") { return true } // It would answer 100%.
-    if d.online && txt(d, "proto") == "Ry5088" {
-        if !ask { return true }
-        let r = ry_read(mut l, [0x82])
-        if !r.is_empty() && r[1] <= 100 {
-            if r[1] > 0 || !d.n.contains("battery") { d.n.insert("battery", r[1].to_u64()) }
-            d.n.insert("charging", if r[2] == 1 { 1 } else { 0 })
-        }
-    } else if flag(d, "dual_link_merged") && l.dongle {
+    if d.online && !ask { return true }
+    if d.online && ry_power(mut l, mut d) { return true }
+    if (txt(d, "proto") == "Yc3121" || !d.online) && flag(d, "dual_link_merged") && l.dongle {
         d.n.insert("charging", if num(d, "battery", 100) < 100 { 1 } else { 0 })
     }
     true
