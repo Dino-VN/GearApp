@@ -507,6 +507,23 @@ test "a scan without an answer does not lose a mouse that is plugged in" {
     found = [scanned("a", false, false)]
     scan_keep(mut found, [], old)
     assert found.len() == 1 && !found[0].online && num(found[0], "dpi_0") == 450 && !flag(found[0], "unread")
+    // Also when the receiver does not know which mouse sleeps, and when everything is read again.
+    let nameless = scanned("a", false, false)
+    nameless.n.insert("mouse_id", 0)
+    let charged = scanned("a", true, true)
+    charged.n.insert("battery", 64)
+    found = [nameless.clone()]
+    scan_keep(mut found, [], [charged.clone()])
+    assert num(found[0], "battery") == 64 && num(found[0], "mouse_id") == 0x21f
+    found = [nameless]
+    scan_remember(mut found, [charged])
+    assert found.len() == 1 && !found[0].online && num(found[0], "battery") == 64
+    // One of two mice on a Logitech receiver sleeps.
+    let two: Vec<Device> = [scanned("r:1", true, true), scanned("r:2", true, true)]
+    for i in 0..2u64 { two[i].t.insert("usb_kind", "HID++"); two[i].t.insert("usb_path", "r"); two[i].n.insert("hidpp_slot", i + 1) }
+    found = [two[0].clone()]
+    scan_keep(mut found, [], two)
+    assert found.len() == 2 && found[1].id == "r:2" && !found[1].online
     // The second interface of the receiver does not take its place.
     let both = mouse_merge_links([scanned("b", true, true), scanned("a", true, true)], old)
     assert both.len() == 1 && both[0].id == "a"

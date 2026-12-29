@@ -313,8 +313,9 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
         if rescan {
             live.stop(mut snapshot.devices)
             seen = usb_topology()
-            if everything { snapshot.devices = [] }
-            snapshot = scan_devices(templates, snapshot.devices)
+            let before = std.mem.take(mut snapshot.devices)
+            snapshot = scan_devices(templates, if everything { [] } else { before })
+            scan_remember(mut snapshot.devices, before)
             ears = tune(move ears, snapshot.devices)
             next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
             next_status = std.sys.Clock.now() + STATUS_POLL

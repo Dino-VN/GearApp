@@ -288,13 +288,13 @@ fn kb_add(mut out: Vec<Device>, move d: Device, charging: Vec<u64>, old: Vec<Dev
     for known in old {
         if known.id != settled.id { continue }
         // The keyboard of this receiver sleeps and cannot say that it is still the same.
-        let asleep = kb_sino(known) && kb_sino(settled) && !settled.online && id == 0
+        let asleep = kb_sino(known) == kb_sino(settled) && !settled.online && id == 0
         if !asleep && (flag(known, "unread") || num(known, "firmware_device_id") != id) { continue }
         let kept = known.clone()
         kept.online = settled.online
         kept.status = settled.status.clone()
         kept.t.insert("usb_path", txt(settled, "usb_path"))
-        for key in ["battery", "charging", "dual_link_merged"] { if settled.n.contains(key) { kept.n.insert(key.clone(), num(settled, key)) } else if !asleep { let _ = kept.n.remove(key) } }
+        for key in ["battery", "charging", "dual_link_merged"] { if settled.n.contains(key) { kept.n.insert(key.clone(), num(settled, key)) } else if !asleep || (key != "battery" && !kb_sino(kept)) { let _ = kept.n.remove(key) } }
         settled = move kept
         break
     }
@@ -316,7 +316,7 @@ fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
     for i in 0..found.len() {
         if found[i].kind != "mouse" || found[i].online || !flag(found[i], "unread") || txt(found[i], "usb_kind") == "Shark" { continue }
         for past in old {
-            if past.id != found[i].id || !mouse_was_read(past) || num(past, "mouse_id") != num(found[i], "mouse_id") { continue }
+            if past.id != found[i].id || !mouse_was_read(past) || (num(found[i], "mouse_id") != 0 && num(found[i], "mouse_id") != num(past, "mouse_id")) { continue }
             let kept = past.clone()
             for key in ["usb_path", "protocol"] { kept.t.insert(key.clone(), txt(found[i], key)) }
             for key in ["usage", "usage_page"] { kept.n.insert(key.clone(), num(found[i], key)) }
@@ -331,7 +331,22 @@ fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
         // The mice of one Logitech receiver share its key.
         let key = ""
         for s in silent { if past.id == s || (txt(past, "usb_kind") == "HID++" && past.id.starts_with("$s:")) { key = s.clone() } }
-        if key.is_empty() { continue }
+        if key.is_empty() {
+            // Another mouse of the same Logitech receiver answered, so this one only sleeps.
+            if txt(past, "usb_kind") != "HID++" || num(past, "hidpp_slot", 255) == 255 { continue }
+            let (alive, listed) = (false, false)
+            for d in found {
+                if d.id == past.id { listed = true }
+                if txt(d, "usb_kind") == "HID++" && txt(d, "usb_path") == txt(past, "usb_path") { alive = true }
+            }
+            if alive && !listed {
+                let sleeper = past.clone()
+                mouse_set_sleeping(mut sleeper)
+                mouse_describe(mut sleeper)
+                kept.push(move sleeper)
+            }
+            continue
+        }
         let there = false
         for d in found {
             if d.id == past.id || (past.kind == "keyboard" && d.kind == "keyboard" && kb_same_brand(d, past)) { there = true }
@@ -340,6 +355,33 @@ fn scan_keep(mut found: Vec<Device>, silent: Vec<str>, old: Vec<Device>) {
         if !there && (past.kind == "mouse" || flag(past, "is_dongle") || num(past, "usage_page") != 0xffff) { kept.push(past.clone()) }
     }
     for d in move kept { found.push(move d) }
+}
+
+/// A sleeping device tells neither its battery nor its settings, so a search that reads everything again shows what was
+/// known before. Without a level it would leave the taskbar. A keyboard is read again when it wakes, mice always are.
+fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
+    for i in 0..found.len() {
+        if found[i].online || found[i].n.contains("battery") { continue }
+        for past in old {
+            if past.id != found[i].id || past.kind != found[i].kind || !past.n.contains("battery") { continue }
+            let id = if past.kind == "mouse" { "mouse_id" } else if kb_sino(past) { "psd" } else { "firmware_device_id" }
+            if num(found[i], id) != 0 && num(found[i], id) != num(past, id) { continue }
+            if txt(past, "usb_kind") == "Shark" { found[i].n.insert("battery", num(past, "battery")); break }
+            let kept = past.clone()
+            for key in ["usb_path", "protocol"] { if past.kind == "mouse" || key == "usb_path" { kept.t.insert(key.clone(), txt(found[i], key)) } }
+            for key in ["charging", "dual_link_merged"] { let _ = kept.n.remove(key) }
+            kept.online = false
+            if past.kind == "mouse" {
+                mouse_set_sleeping(mut kept)
+                mouse_describe(mut kept)
+            } else {
+                kept.status = "Sleeping"
+                kept.n.insert("unread", 1)
+            }
+            found[i] = move kept
+            break
+        }
+    }
 }
 
 /// `old` devices keep the settings already read; `[]` reads everything again.

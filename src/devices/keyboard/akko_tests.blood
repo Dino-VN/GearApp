@@ -357,6 +357,22 @@ test "one keyboard on cable and receiver is listed once" {
     out = []
     kb_add(mut out, air, [], [known])
     assert num(out[0], "rgb.mode") == 9 && num(out[0], "battery") == 59 && !flag(out[0], "unread")
+    // Asleep its receiver knows neither model nor level; without a level it would leave the taskbar.
+    let awake = out[0].clone()
+    awake.n.insert("charging", 1)
+    let asleep = Device { id: "air", kind: "keyboard", name: "Akko MOD 007 HE", status: "Sleeping" }
+    for (key, value) in [("vendor_id", 0x3151u64), ("firmware_device_id", 0), ("is_dongle", 1), ("unread", 1)] { asleep.n.insert(key.clone(), value) }
+    out = []
+    kb_add(mut out, asleep.clone(), [], [awake.clone()])
+    assert out.len() == 1 && !out[0].online && num(out[0], "battery") == 59 && num(out[0], "rgb.mode") == 9 && !flag(out[0], "charging") && !flag(out[0], "unread")
+    // The same when everything is read again, but then it is read when it wakes.
+    out = [asleep.clone()]
+    scan_remember(mut out, [awake.clone()])
+    assert !out[0].online && num(out[0], "battery") == 59 && flag(out[0], "unread")
+    asleep.n.insert("firmware_device_id", 5)
+    out = [asleep]
+    scan_remember(mut out, [awake])
+    assert !out[0].n.contains("battery")
 }
 
 test "keyboard key entries survive the way to the wire and back" {
