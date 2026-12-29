@@ -96,6 +96,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }
         while move photos.try_recv() is .Ok(photo) { take_photo(mut s, move photo); changed = true }
         core.note_devices()
+        core.note_steps(s)
         core.report_faults(mut s, now)
         core.finish_report(mut s, now)
         core.check_updates_when_due(mut s, now)

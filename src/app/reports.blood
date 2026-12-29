@@ -42,7 +42,7 @@ enum ReportKind { User, Crash, Hang, Missing, Update, Device, File, Model }
 fn kind_name(k: ReportKind) -> str { match k { .User => "user", .Crash => "crash", .Hang => "hang", .Missing => "missing", .Update => "update", .Device => "device", .File => "file", .Model => "model" } }
 
 /// `id`: 32 hex digits. `version`: of the app it is about, which an update may have replaced since; empty for this one.
-struct Report { id: str, kind: ReportKind, text: str, version: str = "", log: str = "", devices: str = "", place: str = "", topic: str = "" }
+struct Report { id: str, kind: ReportKind, text: str, version: str = "", log: str = "", devices: str = "", place: str = "", topic: str = "", tags: Vec<(str, str)> = [], state: Vec<(str, str)> = [], steps: Vec<Step> = [] }
 
 fn report_code(id: str) -> str { std.text.upper(id[..std.num.min(id.len(), 8)]) }
 
@@ -158,7 +158,23 @@ fn report_envelope(r: Report, version: str, system: str, home: str, seconds: i64
     let about = if r.version.is_empty() { version.clone() } else { r.version.clone() }
     let os = match std.os.target() { .Windows => "Windows", .MacOs => "macOS", _ => "Linux" }
     let cpu = if std.os.host_cpu() is .Aarch64 { "arm64" } else { "x64" }
-    let event = "{\"event_id\":${json_text(r.id)},\"timestamp\":$seconds,\"platform\":\"other\",\"level\":\"${if r.kind == .User { "info" } else if r.kind == .Crash { "fatal" } else { "error" }}\",\"logger\":\"gearapp\",\"release\":${json_text("gearapp@$about")},\"environment\":\"production\",\"sdk\":{\"name\":\"gearapp\",\"version\":${json_text(version)},\"settings\":{\"infer_ip\":\"never\"}},\"user\":{\"ip_address\":\"0.0.0.0\"},\"message\":{\"formatted\":${json_text(text)}},\"fingerprint\":[${json_text(kind)},${json_text(group)}],\"tags\":{\"code\":${json_text(report_code(r.id))},\"kind\":${json_text(kind)},\"arch\":${json_text(cpu)}${if r.topic.is_empty() { "" } else { ",\"topic\":${json_text(r.topic)}" }}},\"contexts\":{\"os\":{\"name\":${json_text(os)},\"version\":${json_text(system)}}},\"extra\":{\"log\":${json_text(log)},\"place\":${json_text(without_home(r.place, home))},\"devices\":${json_text(r.devices)}}}"
+    let level = match r.kind { .User => "info", .Crash => "fatal", .Missing => "warning", _ => "error" }
+    let tags: Vec<(str, str)> = [("code", report_code(r.id)), ("kind", kind.clone()), ("arch", cpu.clone()), ("topic", r.topic.clone())]
+    for (k, v) in r.tags { tags.push((k.clone(), shortened(v, 200))) }
+    let contexts: Vec<(str, str)> = [("os", json_texts([("name", os.clone()), ("version", system.clone())])), ("app", json_texts([("app_name", "GearApp"), ("app_version", about.clone())])), ("device", json_texts([("arch", cpu.clone())]))]
+    if !r.state.is_empty() { contexts.push(("GearApp", json_texts([(k.clone(), without_home(v, home)) for (k, v) in r.state]))) }
+    let parts: Vec<(str, str)> = [
+        ("event_id", json_text(r.id)), ("timestamp", "$seconds"), ("platform", "\"other\""), ("level", json_text(level)), ("logger", "\"gearapp\"")
+        ("release", json_text("gearapp@$about")), ("environment", "\"production\"")
+        ("sdk", "{\"name\":\"gearapp\",\"version\":${json_text(version)},\"settings\":{\"infer_ip\":\"never\"}}"), ("user", "{\"ip_address\":\"0.0.0.0\"}")
+        ("fingerprint", "[${json_text(kind)},${json_text(group)}]"), ("tags", json_texts(tags))
+        ("contexts", json_object(contexts))
+        ("extra", json_texts([("log", log.clone()), ("place", without_home(r.place, home)), ("devices", r.devices.clone())]))
+    ]
+    // What a person writes is a message; the rest are faults, which Sentry shows with their kind and trace.
+    parts.push(if r.kind == .User { ("message", "{\"formatted\":${json_text(text)}}") } else { ("exception", exception_json(r.kind, text, log)) })
+    if !r.steps.is_empty() { parts.push(("breadcrumbs", steps_json(r.steps, home))) }
+    let event = json_object(parts)
     "{\"event_id\":${json_text(r.id)}}\n{\"type\":\"event\",\"length\":${event.len()}}\n$event\n"
 }
 
@@ -309,8 +325,14 @@ fn Core.on_reported(mut core: Core, mut s: State, code: str, text: str, end: Out
     s.effects.push(.SavePrefs)
 }
 
+/// How the app was doing.
+fn app_state(core: Core, s: State) -> Vec<(str, str)> {
+    [("screen", screen_name(s)), ("running", "${s.now_ms / 1000} s"), ("language", s.prefs.language.clone()), ("demo", "${s.demo}"), ("devices", "${core.real.devices.len()}")
+        ("edits not applied", "${s.drafts.len()}"), ("system notice", core.real.notice.clone()), ("update", update_facts(s).trim().clone())]
+}
+
 /// Hands a report to the worker and returns its code; empty when it is not to be sent.
-fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: str) -> str needs { std.sys.Random, std.sys.Clock } {
+fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: str, tags: Vec<(str, str)> = []) -> str needs { std.sys.Random, std.sys.Clock } {
     let now = now_s()
     let group = report_about(kind, text, if kind == .Hang { hang_log(log) } else { log })
     if kind != .User && (!s.prefs.send_reports || !core.reports_on || !report_allowed(s.prefs.sent_reports, kind, group, now)) { return "" }
@@ -320,7 +342,8 @@ fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: s
     let devices = if crash { crash_note(log, NOTE_DEVICES) } else { devices_line(core.real.devices) }
     let place = if kind == .Update { core.place.clone() } else { "" }
     let code = report_code(id)
-    core.jobs.push(.Report { report: Report { id, kind, text: text.clone(), version: if crash { crash_note(log, NOTE_VERSION) } else { "" }, log: if kind == .Hang { hang_log(log) } else if crash { crash_log(log) } else { log.clone() }, devices, place, topic: if kind == .User { topic_name(s.report_topic) } else { "" } }, own: s.prefs.send_reports })
+    core.jobs.push(.Report { report: Report { id, kind, text: text.clone(), version: if crash { crash_note(log, NOTE_VERSION) } else { "" }, log: if kind == .Hang { hang_log(log) } else if crash { crash_log(log) } else { log.clone() }, devices, place, topic: if kind == .User { topic_name(s.report_topic) } else { "" }, tags: tags.clone()
+        state: if crash { [] } else { app_state(core, s) }, steps: if crash { steps_of(log) } else { core.told_steps(now) } }, own: s.prefs.send_reports })
     let list: Vec<gearapp.settings.SentReport> = [gearapp.settings.SentReport { code: code.clone(), kind: kind_name(kind), about: group, at: now }]
     for r in s.prefs.sent_reports { if list.len() < REPORTS_KEPT { list.push(r.clone()) } }
     s.prefs.sent_reports = move list
@@ -332,14 +355,20 @@ fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: s
 /// `shown`: what the window says about it, which gets the code added. `device`: only a fault while that one is still there and awake
 /// after `FAULT_WAIT`, as one that sleeps or was unplugged refuses everything.
 @derive(Eq)
-struct Fault { kind: ReportKind, text: str, detail: str = "", shown: str = "", device: str = "", since: u64 = 0 }
+struct Fault { kind: ReportKind, text: str, detail: str = "", shown: str = "", device: str = "", since: u64 = 0, tags: Vec<(str, str)> = [] }
 
 /// Longer than it takes to notice that a device sleeps, see `STATUS_POLL`.
 const FAULT_WAIT: u64 = 10_000 * MS
 
-/// A command that a device refused. Only its name goes out: what is in it may be a macro.
-fn device_fault(d: Device, op: str, shown: str, now: u64) -> Fault {
-    Fault { kind: .Device, text: "${d.name} refused $op", detail: "${d.connection}, ${driver_facts(d)}", shown: shown.clone(), device: d.id.clone(), since: now }
+/// To search and count by in Sentry.
+fn device_tags(d: Device, op: str) -> Vec<(str, str)> {
+    let pid = if num(d, "usb_pid") != 0 { num(d, "usb_pid") } else { num(d, "product_id") }
+    [("device.name", d.name.clone()), ("device.usb", "${hex_text(num(d, "vendor_id"), 4)}:${hex_text(pid, 4)}"), ("device.driver", if d.kind == "keyboard" { txt(d, "proto") } else { txt(d, "usb_kind") }), ("device.link", d.connection.clone()), ("command", op.clone())]
+}
+
+/// A command that a device refused. `args`: what `told_args` lets out, as there may be a macro in it.
+fn device_fault(d: Device, op: str, shown: str, now: u64, args: str = "") -> Fault {
+    Fault { kind: .Device, text: "${d.name} refused $op", detail: "${if args.is_empty() { "" } else { "asked for $args\n" }}${device_facts(d)}", shown: shown.clone(), device: d.id.clone(), since: now, tags: device_tags(d, op) }
 }
 
 /// Why an update did not work, unless it is the connection or a system too old for it.
@@ -365,7 +394,7 @@ fn Core.report_faults(mut core: Core, mut s: State, now: u64) needs { std.sys.Ra
             for d in core.real.devices { if d.id == f.device && d.online { awake = true } }
             if !awake { continue }
         }
-        let code = core.report(mut s, f.kind, f.text, f.detail)
+        let code = core.report(mut s, f.kind, f.text, f.detail, f.tags)
         // The same again is not sent, but it still has its code.
         if code.is_empty() && s.prefs.send_reports && core.reports_on { code = reported_code(s.prefs.sent_reports, f.kind, report_about(f.kind, f.text, f.detail), now_s()) }
         if !code.is_empty() && !f.shown.is_empty() && s.message == f.shown { announce(mut s, "${label_for(s, f.shown)} (${tr(s, "mã lỗi", "error code")} $code)", true) }

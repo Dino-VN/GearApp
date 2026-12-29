@@ -417,7 +417,7 @@ test "only the functions of keys and buttons wait for apply" {
     assert core.outbox.len() == 3 && core.outbox[1].args == DPI_MUTE && core.outbox[2].args == BACK_MUTE
     assert s.drafts.is_empty() && back_of(s) == "Mute"
     // Refused by the mouse: the old value comes back.
-    core.on_hid(mut s, .Rejected { id: "m", op: "SetButtonBinding" }, 22200 * MS)
+    core.on_hid(mut s, .Rejected { id: "m", op: "SetButtonBinding", args: "{}" }, 22200 * MS)
     core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 22300 * MS)
     assert back_of(s) == "" && s.message_error
     for op in ["SetPollingRate", "SetMotionSync", "KbSetGlobalActuation", "KbSetDks", "KbSetOptions", "KbSetRgb"] { assert !waits_for_apply(op) }

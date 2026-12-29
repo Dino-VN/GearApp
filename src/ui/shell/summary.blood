@@ -51,6 +51,7 @@ fn live_summary(s: State, d: Device) -> str {
         let dpi = "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI"
         return if d.rates.is_empty() { dpi } else { "$dpi  /  $rate Hz" }
     }
+    if txt(d, "proto") == "Plain" { return "" }
     if flag(d, "has_hall_effect") {
         let rapid = false
         for row in d.rows { for cap in row { if num(d, "keys.${cap.slot}.rapid_trigger") != 0 { rapid = true } } }

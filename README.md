@@ -121,6 +121,10 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 - GMK87
 
+#### Chỉ hiện trong danh sách
+
+- Bàn phím "Gaming KB" chip Sino Wealth, mã USB `258A:003A`, như Zifriend ZA981. Bàn phím này không có lệnh để phần mềm đổi đèn hay phím, nên hãy chỉnh bằng tổ hợp phím Fn. Chưa thử trên máy thật.
+
 ## Macro
 
 **Mới.** Phần ghi vào thiết bị mới chạy với thiết bị mô phỏng, chưa thử trên máy thật.
@@ -140,7 +144,7 @@ Nếu thiết bị của bạn chưa có trong danh sách hoặc không được
 
 GearApp tự gửi báo cáo tới [Sentry](https://sentry.io) (máy chủ ở EU) khi app bị đóng do lỗi hoặc bị treo, cập nhật không được, thiết bị từ chối lệnh hay không được nhận, không đọc hoặc lưu được cài đặt, hoặc không tải được mô hình 3D. Tắt tại Cài đặt > Báo lỗi > **Tự gửi báo cáo lỗi**. Bạn cũng có thể tự viết và gửi báo cáo ở đó.
 
-- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối. Báo cáo về cập nhật có thêm nơi đặt app. Nếu một chuột hoặc bàn phím thuộc hãng GearApp hỗ trợ mà không được nhận, app gửi tên, mã USB và các cổng giao tiếp của nó, mỗi mẫu một lần.
+- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối. Kèm theo là tình trạng của app (trang đang mở, đã chạy bao lâu, ngôn ngữ, trạng thái cập nhật) và tên tối đa 40 thao tác gần nhất, như "SetPollingRate to ATK A9". Báo cáo về cập nhật có thêm nơi đặt app. Báo cáo về lệnh bị từ chối có thêm các thiết lập của thiết bị đó, như DPI, và giá trị vừa đặt; với lệnh về phím và macro thì chỉ có tên lệnh. Nếu một chuột hoặc bàn phím thuộc hãng GearApp hỗ trợ mà không được nhận, app gửi tên, mã USB, các cổng giao tiếp và độ dài các gói tin của nó, mỗi mẫu một lần.
 - Khi tự viết báo cáo, bạn chọn loại lỗi để gửi kèm thông tin của loại đó. Ví dụ, **Không nhận thiết bị** gửi tên và mã của các chuột, bàn phím đang nối với máy. App ghi rõ gửi kèm gì ở dưới ô viết.
 - Báo cáo không có nội dung macro, phím bạn gõ hay số sê-ri. Tên thư mục người dùng được bỏ khỏi đường dẫn.
 - Mỗi báo cáo có một mã, xem lại ở cùng trang. Khi mở issue, hãy ghi kèm mã này.

@@ -1,0 +1,26 @@
+/// Keyboards that are only listed: they have no commands for lights or keys.
+namespace gearapp
+
+/// Vendor and product ID of keyboards with a Sinowealth chip that others may use as well: the Zifriend ZA981 has it.
+fn plain_match(vid: u64, pid: u64, page: u64) -> bool { vid == 0x258a && pid == 0x3a && page == 0xff00 }
+
+/// The only report of the ZA981 is number 5, which starts the update of its firmware. So nothing is ever sent here.
+/// One with other reports is another keyboard: it stays out of the list, and its reports go into the error report.
+fn plain_probe(mut d: Device, reports: Vec<HidReport>) -> bool {
+    for r in reports { if r.kind == .Feature && (r.id != 5 || r.bits > 64) { return false } }
+    let product = txt(d, "product_name").trim().clone()
+    d.name = if product.is_empty() || product == "Gaming KB" { "Gaming KB (Sino Wealth)" } else { product }
+    d.info = "USB ${hex_text(num(d, "vendor_id"), 4)}:${hex_text(num(d, "product_id"), 4)}"
+    d.kind = "keyboard"
+    d.t.insert("proto", "Plain")
+    d.t.insert("protocol", "Plain")
+    d.connection = "USB"
+    d.status = "Connected"
+    d.online = true
+    d.n.insert("wired_only", 1)
+    d.rows = []
+    d.rates = []
+    true
+}
+
+fn plain_send(op: str) -> bool { op is "PollStatus" | "SyncDeviceOnOpen" | "RefreshDevice" }

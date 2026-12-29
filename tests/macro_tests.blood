@@ -193,7 +193,7 @@ test "a keyboard that was away gets the saved macro when it comes back" {
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 5000 * MS)
     assert core.synced.len() == 2
     // A write that failed is tried again after the next plug.
-    core.on_hid(mut s, .Rejected { id: "kb-real", op: "KbWriteMacro" }, 5001 * MS)
+    core.on_hid(mut s, .Rejected { id: "kb-real", op: "KbWriteMacro", args: "{}" }, 5001 * MS)
     assert s.macros.links.len() == 1 && s.macros.links[0].data == "?"
     core.on_devices(mut s, Snapshot {}, 5002 * MS)
     s.demo = false

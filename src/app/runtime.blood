@@ -52,6 +52,9 @@ struct Core {
     usb_list: str = ""
     /// The devices last written down for the report of a crash.
     noted: str = ""
+    /// What happened last, for reports, and the screen of the last turn.
+    steps: Vec<Step> = []
+    screen: str = ""
     /// Where the program is, for reports.
     place: str = ""
     outbox: Vec<Request> = []
@@ -314,17 +317,18 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         .Travel { id, um10 } => for i in 0..s.snapshot.devices.len() { if s.snapshot.devices[i].id == id { s.snapshot.devices[i].n.insert("travel_um10", um10) } }
         .Plugged { list } => core.usb_list = move list
         .Missing { id, why, facts } => if core.reports_on && s.prefs.send_reports && !s.prefs.missing_told.contains(id) {
-            s.prefs.missing_told.push(id)
+            s.prefs.missing_told.push(id.clone())
             s.effects.push(.SavePrefs)
-            s.faults.push(Fault { kind: .Missing, text: why, detail: facts })
+            s.faults.push(Fault { kind: .Missing, text: why, tags: [("device.usb", id.clone())], detail: facts })
         }
-        .Rejected { id, op } => {
+        .Rejected { id, op, args } => {
+            for d in core.real.devices { if d.id == id { core.step("device", "refused $op, ${d.name}") } }
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
             core.balked.insert(id.clone(), now + BALK_TIME)
             if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, unit_of(s, id)); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
-            for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now)) } }
+            for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now, told_args(op, args))) } }
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
     }
@@ -336,6 +340,7 @@ fn has_device(devices: Vec<Device>, id: str) -> bool {
 }
 
 fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u64) {
+    core.device_steps(snapshot.devices)
     let gone = ""
     let added = ""
     let arrived: Vec<str> = []
@@ -405,6 +410,7 @@ fn Core.note_dpi(mut core: Core, s: State, devices: Vec<Device>, now: u64) {
 fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
     if s.update is .Checking | .Downloading { .. } | .InstalledRestarting { .. } { return }
     core.last_check = now
+    core.step("update", "check, ${if manual { "by hand" } else { "on its own" }}")
     if manual { core.attempted_version = "" }
     s.update = .Checking
     core.jobs.push(.Check { manual })
@@ -417,6 +423,7 @@ fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
 fn Core.install_update(mut core: Core, mut s: State, by_hand: bool) {
     let release = match s.update { .Available { release } => release.clone(), _ => return }
     s.update = .Downloading { version: release.version.clone() }
+    core.step("update", "install ${release.version}")
     let prompt = if by_hand { tr(s, "GearApp cần mật khẩu quản trị để cài bản mới vào thư mục Applications.", "GearApp needs an administrator’s password to install the update in the Applications folder.") } else { "" }
     core.jobs.push(.Install { release, temp_dir: core.temp_dir.clone(), prompt })
 }
@@ -473,6 +480,7 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             s.update = .Available { release }
         }
         .InstallFailed { message, detail } => {
+            core.step("update", "failed: $message")
             announce(mut s, message, true)
             if update_fault(message, detail) is .Some(fault) { s.faults.push(fault) }
             s.update = .Error { message }

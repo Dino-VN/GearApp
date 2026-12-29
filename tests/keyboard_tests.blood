@@ -262,3 +262,34 @@ test "colors survive the hue and saturation sliders" {
     assert combo_of("KeyCombo { modifiers: 3, keycode: 41 }") == (3u64, 41u64) && combo_of("Mute") == (0u64, 0u64)
     assert mouse_key_args("Back", 1, 6).contains("\"modifiers\":1,\"keycode\":6") && mouse_key_args("Back", 0, 227).contains("\"modifiers\":8,\"keycode\":0")
 }
+
+/// The interface for settings of a Zifriend ZA981, and one with a long report beside it.
+fn plain_descriptor(more: bool) -> Vec<u8> {
+    let b: Vec<u8> = [0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x06, 0x00, 0xff, 0x85, 0x05, 0x19, 0x01, 0x29, 0x02, 0x14, 0x26, 0xff, 0x00, 0x34, 0x44, 0x54, 0x64, 0x75, 0x08, 0x95, 0x02, 0xb1, 0x02, 0x85, 0x05, 0x75, 0x18, 0x95, 0x01, 0xb1, 0x01]
+    if more { for x in [0x85u8, 0x06, 0x75, 0x08, 0x96, 0x07, 0x02, 0xb1, 0x02] { b.push(x) } }
+    b.push(0xc0)
+    move b
+}
+
+test "a keyboard without commands is listed and never written to" {
+    let small = hid_reports(plain_descriptor(false))
+    assert small == [HidReport { kind: .Feature, id: 5, bits: 40 }] && reports_line(small) == "feature 5: 5 bytes"
+    let large = hid_reports(plain_descriptor(true))
+    assert reports_line(large) == "feature 5: 5 bytes, feature 6: 519 bytes"
+    // Cut off or senseless data ends the list and nothing else.
+    for cut in 0..plain_descriptor(true).len() { let _ = hid_reports(plain_descriptor(true)[..cut]) }
+    let _ = hid_reports([0xfe]); let _ = hid_reports([0xfe, 0xff, 0x00, 0x85])
+    assert kb_usb_match(0x258a, 0x3a, 0xff00, 1) && !kb_usb_match(0x258a, 0x3a, 1, 6) && !kb_usb_match(0x258a, 0x2a, 0xff00, 1)
+    let d = Device { id: "k", kind: "keyboard" }
+    d.n.insert("vendor_id", 0x258a)
+    d.n.insert("product_id", 0x3a)
+    d.t.insert("product_name", "Gaming KB ")
+    // With other reports it is another keyboard.
+    assert !plain_probe(mut d, large)
+    assert plain_probe(mut d, small) && plain_probe(mut d, [])
+    assert d.name == "Gaming KB (Sino Wealth)" && d.online && d.rows.is_empty() && !kb_reads(d) && !kb_sino(d)
+    for op in ["KbSetRgb", "KbSetKeyBinding", "KbFactoryReset", "KbWriteMacro", "KbSetOptions"] { assert !plain_send(op) }
+    assert plain_send("RefreshDevice") && live_summary(State {}, d).is_empty() && !macro_ready(d, false)
+    let seen = [SeenHid { id: "258A:003A", vid: 0x258a, page: 1, usage: 6, kind: "keyboard", name: "Gaming KB" }, SeenHid { id: "258A:003A", vid: 0x258a, page: 0xff00, usage: 1, kind: "keyboard", name: "Gaming KB" }]
+    assert strangers(seen, [d.clone()]).is_empty() && strangers(seen, []).len() == 1
+}

@@ -81,7 +81,7 @@ test "a refused command is reported once the device proved to be awake, without 
             let s = State {}
             let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true }
             core.real.devices = [d.clone()]
-            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate" }, 5 * MS)
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}" }, 5 * MS)
             core.report_faults(mut s, 6 * MS)
             assert core.jobs.is_empty() && s.faults.len() == 1
             core.real.devices[0].online = awake
@@ -89,7 +89,7 @@ test "a refused command is reported once the device proved to be awake, without 
             assert s.faults.is_empty() && core.jobs.len() == if awake { 1 } else { 0 }
             if !awake { continue }
             assert s.prefs.sent_reports[0].about == "ATK A9 refused SetPollingRate" && s.message.contains(s.prefs.sent_reports[0].code)
-            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate" }, FAULT_WAIT * 2)
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}" }, FAULT_WAIT * 2)
             core.report_faults(mut s, FAULT_WAIT * 4)
             // The same again is not sent, but the window still names its code.
             assert core.jobs.len() == 1 && s.message.contains(s.prefs.sent_reports[0].code)
@@ -270,4 +270,48 @@ test "each topic brings its own facts and nothing private" {
     assert macros.contains("#3: 0 steps") && !macros.contains("mật khẩu")
     assert topic_facts(s, .Update, "Runs from x\n").contains("Runs from x") && topic_facts(s, .Look, "").contains("language vi")
     assert topic_facts(s, .Other, "").is_empty()
+}
+
+test "a crash has its calls in Sentry's order, on every system" {
+    let win = trace_frames("gearapp crash: 0xc0000005 at gearapp.exe+0x9c6\n  gearapp.exe+0x111\n  ntdll.dll+0x16f\n  gearapp.exe+0x9c6\n  gearapp.exe+0xe81\n  KERNEL32.DLL+0x2d\n")
+    assert win.len() == 3 && win[0].name == "gearapp.exe+0x9c6" && win[0].own && win[2].module == "KERNEL32.DLL" && !win[2].own
+    assert trace_frames("gearapp crash: 0xc0000005 at gearapp.exe+0x9\n  ntdll.dll+0x1\n")[0].name == "gearapp.exe+0x9"
+    let mac = trace_frames(mac_crash("2ab"))
+    assert mac.len() == 1 && mac[0].name == "draw_page" && mac[0].own && mac[0].addr.starts_with("0x")
+    let linux = trace_frames("gearapp crash: signal 11\n/opt/a b/gearapp() [0x79]\n/opt/gearapp() [0x79242d]\n/lib64/libc.so.6(+0x940f0) [0x7fb2]\n")
+    assert linux[linux.len() - 1].name == "libc.so.6+0x940f0" && linux[linux.len() - 2].name == "gearapp 0x79242d"
+    let trap = "blood trap: bounds_check in gearapp:gearapp.deep at src/main.blood:2: index 41 out of bounds for len 1\nbacktrace:\n  #0 0x207433\n"
+    let calls = trace_frames(trap)
+    assert calls.len() == 2 && calls[0] == TraceFrame { name: "gearapp.deep", module: "gearapp", file: "src/main.blood", line: 2, own: true }
+    let event = report_envelope(Report { id: "1a2b3c4d5e6f", kind: .Crash, text: crash_reason(trap), log: trap }, "9.0.0", "15", "", 1).split("\n")[2].clone()
+    let _ = std.json.Value.parse(event)?
+    assert event.contains("\"type\":\"Trap bounds_check\"") && event.contains("\"lineno\":2") && event.contains("\"handled\":false")
+    // The oldest call comes first.
+    assert (std.text.find(event, "0x207433")?) < (std.text.find(event, "\"lineno\"")?)
+}
+
+test "a report tells the last steps, by name only, also after a crash" {
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true, connection: "USB" }
+        core.device_steps([d.clone()])
+        core.real.devices = [d.clone()]
+        core.device_steps([Device { online: false, ..d.clone() }])
+        core.device_steps([])
+        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}" }, 0)
+        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}" }, 0)
+        assert [x.text.clone() for x in core.steps] == ["connected ATK A9 (USB)", "asleep ATK A9", "disconnected ATK A9", "refused SetPollingRate, ATK A9"]
+        core.report_faults(mut s, FAULT_WAIT)
+        let .Report { report, .. } = core.jobs[0] else { assert false; return }
+        assert report.log.contains("8000") && report.steps.len() == 4 && report.steps[0].at > 0
+        let event = report_envelope(report, "9.0.0", "15", "", 1).split("\n")[2].clone()
+        let _ = std.json.Value.parse(event)?
+        assert event.contains("breadcrumbs") && event.contains("\"device.name\":\"ATK A9\"") && event.contains("\"command\":\"SetPollingRate\"") && event.contains("\"screen\"")
+        for op in ["KbWriteMacro", "SetButtonBinding", "KbSetKeyBinding", "KbSetToggleKey", "KbSetModTap"] { assert told_args(op, "secret").is_empty() }
+        for i in 0..100u64 { core.step("command", "x$i") }
+        assert core.steps.len() == STEPS_KEPT
+    }
+    let step = Step { at: 1_800_000_000, kind: "device", text: "asleep ATK A9" }
+    assert steps_of("noise\n${step_line(step)}${NOTE_STEP}broken\nblood trap: x at a.blood:3\n") == [step]
 }

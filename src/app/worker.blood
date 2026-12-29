@@ -23,7 +23,7 @@ enum HidEvent {
     /// The live position of a key, while `KbSetMagnetismReport` is on.
     Travel { id: str, um10: u64 }
     /// A command the driver refused or the device did not accept.
-    Rejected { id: str, op: str }
+    Rejected { id: str, op: str, args: str }
     /// Mice or keyboards of known brands that stay out of the list although somebody uses the computer.
     Missing { id: str, why: str, facts: str }
     /// What is plugged in, for a report about a device that is not found.
@@ -226,13 +226,13 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                     let on = request.args.contains("true")
                     let done = if on { live.start(mut snapshot.devices, i, request.op, request.args) } else { live.h == 0 || device_send(mut snapshot.devices[i], request.op, request.args) }
                     if !on { live.stop(mut snapshot.devices) }
-                    if !done { let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone() }) }
+                    if !done { let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone() }) }
                     continue
                 }
                 if !device_send(mut snapshot.devices[i], request.op, request.args) {
                     // Drivers without a refresh of their own are read again by a full scan.
                     if request.op is "RefreshDevice" | "SyncDeviceOnOpen" { rescan = true; if request.op == "RefreshDevice" { everything = true }; continue }
-                    let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone() })
+                    let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone() })
                 } else if snapshot.devices[i].kind == "keyboard" {
                     let _ = apply_command(mut snapshot.devices[i], request.op, request.args)
                     if (request.op is "KbFactoryReset" | "SetProfile") && !kb_reads(snapshot.devices[i]) { rescan = true }

@@ -1,0 +1,44 @@
+/// Which reports an interface has and how long they are, out of its HID report descriptor.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum HidKind { Input, Output, Feature }
+
+/// `bits`: without the byte of the report ID, which is 0 when there is none.
+@derive(Copy, Eq)
+struct HidReport { kind: HidKind, id: u64, bits: u64 }
+
+fn hid_reports(b: [u8]) -> Vec<HidReport> {
+    let out: Vec<HidReport> = []
+    let (size, count, id) = (0u64, 0u64, 0u64)
+    let at = 0u64
+    while at < b.len() {
+        let head = b[at].to_u64()
+        // A long item: its length is in the next byte.
+        if head == 0xfe { if at + 1 >= b.len() { break }; at += 3 + b[at + 1].to_u64(); continue }
+        let length = if head % 4 == 3 { 4u64 } else { head % 4 }
+        if at + length >= b.len() && length > 0 { break }
+        let value = 0u64
+        for i in 0..length { value = value * 256 + b[at + length - i].to_u64() }
+        at += 1 + length
+        let kind = match head / 4 {
+            0x1d => { size = std.num.min(value, 65_536); continue }
+            0x25 => { count = std.num.min(value, 65_536); continue }
+            0x21 => { id = value; continue }
+            0x20 => HidKind.Input
+            0x24 => HidKind.Output
+            0x2c => HidKind.Feature
+            _ => continue
+        }
+        let known = false
+        for i in 0..out.len() { if out[i].kind == kind && out[i].id == id { out[i].bits += size * count; known = true } }
+        if !known { out.push(HidReport { kind, id, bits: size * count }) }
+    }
+    move out
+}
+
+/// "feature 5: 5 bytes, input 1: 8 bytes"
+fn reports_line(reports: Vec<HidReport>) -> str {
+    if reports.is_empty() { return "not told" }
+    std.text.join(["${match r.kind { .Input => "input", .Output => "output", .Feature => "feature" }} ${r.id}: ${(r.bits + 7) / 8} bytes" for r in reports], ", ")
+}

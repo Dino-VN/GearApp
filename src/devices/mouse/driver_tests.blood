@@ -831,7 +831,7 @@ test "the three lamps of the G102 each get a color, and get it again when plugge
         let sent = core.writes.flush_due(1000 * MS)
         assert sent.len() == 1 && sent[0].args == args
         // Refused once, it is not asked over and over.
-        core.on_hid(mut s, .Rejected { id: d.id.clone(), op: "SetMouseLed" }, 2000 * MS)
+        core.on_hid(mut s, .Rejected { id: d.id.clone(), op: "SetMouseLed", args: "{}" }, 2000 * MS)
         core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 2001 * MS)
         assert core.writes.pending.is_empty() && num(core.real.devices[0], "led_mode") == LED_STATIC
         // Another light, chosen in another program, stays.
@@ -1180,7 +1180,7 @@ test "the M650 gets its settings again after it was switched off" {
         // One that refuses is left alone for a while.
         let fresh = d.clone()
         fresh.n.insert("dpi_0", 1000)
-        core.on_hid(mut s, .Rejected { id: "test", op: "SetStageDpi" }, 20000 * MS)
+        core.on_hid(mut s, .Rejected { id: "test", op: "SetStageDpi", args: "{}" }, 20000 * MS)
         core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 21000 * MS)
         assert core.writes.pending.is_empty()
         core.on_devices(mut s, Snapshot { devices: [fresh.clone()] }, 90000 * MS)

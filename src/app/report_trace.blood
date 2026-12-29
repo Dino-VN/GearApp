@@ -1,0 +1,227 @@
+/// What makes a report readable in Sentry: the calls a crash came through, and the last steps before it.
+namespace gearapp
+
+/// One call. `file` and `line` only where Blood itself says them.
+@derive(Eq)
+struct TraceFrame { name: str, module: str = "", file: str = "", line: u64 = 0, addr: str = "", own: bool = false }
+
+/// The steps of the app itself: `kind` is "device", "command", "screen" or "update". `at` in seconds, 0 until it is written down.
+/// Only names, never what is in a command.
+@derive(Eq)
+struct Step { at: u64 = 0, kind: str, text: str }
+
+const STEPS_KEPT: u64 = 40
+const NOTE_STEP: str = "gearapp step: "
+
+fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") { if !w.trim().is_empty() { out.push(w.trim().clone()) } }
+    move out
+}
+
+fn is_own(module: str) -> bool { module.ascii_lower_str().starts_with("gearapp") }
+
+/// The text between two marks, or nothing.
+fn text_between(text: str, from: str, to: str) -> str {
+    let at = (std.text.find(text, from) ?? return "") + from.len()
+    let rest = text[at..].clone()
+    rest[..std.text.find(rest, to) ?? return ""].clone()
+}
+
+/// "blood trap: bounds_check in gearapp:gearapp.draw at src/ui/x.blood:12: index 3 ..."
+fn trap_frame(line: str) -> Option<TraceFrame> {
+    let place = text_between("$line: ", " at ", ": ")
+    let cut: u64 = 0
+    for i in 0..place.len() { if place.is_char_boundary(i) && place[i..].starts_with(":") { cut = i } }
+    if cut == 0 { return .None }
+    let number = place[(cut + 1)..].clone()
+    if !plain_number(number) || number.is_empty() || number.len() > 9 { return .None }
+    let name = text_between(line, " in ", " at ")
+    if name.contains(":") { name = name[((std.text.find(name, ":") ?? 0) + 1)..].clone() }
+    let line_no: u64 = 0
+    for c in number.chars() { line_no = line_no * 10 + (c - '0').to_u64() }
+    .Some(TraceFrame { name: if name.is_empty() { "?" } else { name }, module: "gearapp", file: place[..cut].clone(), line: line_no, own: true })
+}
+
+/// One line of a stack, as Windows, macOS, Linux and Blood each write it.
+fn stack_frame(line: str) -> Option<TraceFrame> {
+    let w = words_of(line)
+    if w.is_empty() { return .None }
+    // "  gearapp.exe+0x12"
+    if w.len() == 1 && w[0].contains("+0x") {
+        let module = w[0][..std.text.find(w[0], "+0x") ?? 0].clone()
+        return .Some(TraceFrame { name: w[0].clone(), own: is_own(module), module })
+    }
+    // "  #0 0x207433"
+    if w.len() == 2 && w[0].starts_with("#") && w[1].starts_with("0x") { return .Some(TraceFrame { name: w[1].clone(), addr: w[1].clone(), own: false }) }
+    // "1   gearapp   0x0000000103 draw_page + 120"
+    if w.len() >= 4 && plain_number(w[0]) {
+        for i in 2..(w.len() - 1) {
+            if !w[i].starts_with("0x") { continue }
+            let module = std.text.join(w.slice(1, i), " ")
+            let end = if w.len() > i + 3 && w[w.len() - 2] == "+" { w.len() - 2 } else { w.len() }
+            return .Some(TraceFrame { name: std.text.join(w.slice(i + 1, end), " "), own: is_own(module), module, addr: w[i].clone() })
+        }
+    }
+    // "/usr/bin/gearapp(draw+0x12) [0x55]"
+    if w.len() == 2 && w[1].starts_with("[0x") && w[1].ends_with("]") {
+        let at = std.text.find(w[0], "(") ?? return .None
+        let path = w[0][..at].clone()
+        let module = ""
+        for p in path.split("/") { module = p.clone() }
+        let addr = w[1][1..(w[1].len() - 1)].clone()
+        let name = text_between(w[0], "(", ")")
+        return .Some(TraceFrame { name: if name.is_empty() { "$module $addr" } else if name.starts_with("+") { "$module$name" } else { name }, own: is_own(module), module, addr })
+    }
+    .None
+}
+
+/// The calls of a crash or hang, the last one first. Those of the part that writes them down are left out.
+fn trace_frames(log: str) -> Vec<TraceFrame> {
+    let out: Vec<TraceFrame> = []
+    let fault = ""
+    let told = false
+    for line in log.lines() {
+        if line.contains("blood trap") && !told {
+            told = true
+            if trap_frame(line) is .Some(f) { out.push(move f) }
+            continue
+        }
+        if line.contains("gearapp crash: 0x") { fault = text_between("$line ", " at ", " "); continue }
+        if stack_frame(line) is .Some(f) { if out.len() < 64 && !(f.name is "on_crash" | "on_hang" | "_sigtramp") { out.push(move f) } }
+    }
+    // On Windows the stack begins in the handler; the fault is where the first line says.
+    if !fault.is_empty() {
+        let from = out.len()
+        for i in 0..out.len() { if out[i].name == fault && from == out.len() { from = i } }
+        if from < out.len() { return out.slice(from, out.len()) }
+        if stack_frame(fault) is .Some(f) { let all: Vec<TraceFrame> = [move f]; for x in out { all.push(x.clone()) }; return move all }
+    }
+    move out
+}
+
+/// What Sentry shows in bold: what kind of fault it was.
+fn fault_type(kind: ReportKind, text: str) -> str {
+    match kind {
+        .Crash => {
+            if text.contains("blood trap: ") { return "Trap ${text_between("$text ", "blood trap: ", " ")}" }
+            for (code, name) in [("0xc0000005", "Access violation"), ("0xc00000fd", "Stack overflow"), ("0xc0000374", "Heap corruption"), ("0xc000001d", "Illegal instruction"), ("0xc0000094", "Division by zero"), ("signal 11", "SIGSEGV"), ("signal 10", "SIGBUS"), ("signal 07", "SIGBUS"), ("signal 04", "SIGILL"), ("signal 05", "SIGTRAP"), ("signal 08", "SIGFPE"), ("signal 06", "SIGABRT")] { if text.contains(code) { return name.clone() } }
+            "Crash"
+        }
+        .Hang => "App hang"
+        .Missing => "Device not recognized"
+        .Update => "Update failed"
+        .Device => "Device refused a command"
+        .File => "File error"
+        .Model => "3D model error"
+        .User => "Report"
+    }
+}
+
+fn json_object(parts: [(str, str)]) -> str { "{${std.text.join(["${json_text(k)}:$v" for (k, v) in parts], ",")}}" }
+
+/// Pairs of texts; the empty ones say nothing.
+fn json_texts(parts: [(str, str)]) -> str {
+    let out: Vec<(str, str)> = []
+    for (k, v) in parts { if !v.is_empty() { out.push((k.clone(), json_text(v))) } }
+    json_object(out)
+}
+
+/// Sentry wants the oldest call first.
+fn frames_json(frames: Vec<TraceFrame>) -> str {
+    let out: Vec<str> = []
+    for i in 0..frames.len() {
+        let f = frames[frames.len() - 1 - i].clone()
+        let parts: Vec<(str, str)> = [("function", json_text(f.name)), ("in_app", "${f.own}")]
+        if !f.module.is_empty() { parts.push(("package", json_text(f.module))) }
+        if !f.addr.is_empty() { parts.push(("instruction_addr", json_text(f.addr))) }
+        if !f.file.is_empty() { parts.push(("filename", json_text(f.file))); parts.push(("lineno", "${f.line}")) }
+        out.push(json_object(parts))
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn exception_json(kind: ReportKind, text: str, log: str) -> str {
+    let parts: Vec<(str, str)> = [("type", json_text(fault_type(kind, text))), ("value", json_text(text)), ("mechanism", "{\"type\":\"generic\",\"handled\":${!(kind is .Crash | .Hang)}}")]
+    let frames = if kind is .Crash | .Hang { trace_frames(log) } else { [] }
+    if !frames.is_empty() { parts.push(("stacktrace", "{\"frames\":${frames_json(frames)}}")) }
+    "{\"values\":[${json_object(parts)}]}"
+}
+
+fn steps_json(steps: Vec<Step>, home: str) -> str {
+    let list = [json_object([("timestamp", "${s.at}"), ("category", json_text(s.kind)), ("level", if s.text.starts_with("refused ") || s.text.starts_with("failed") { "\"error\"" } else { "\"info\"" }), ("message", json_text(without_home(s.text, home)))]) for s in steps]
+    "{\"values\":[${std.text.join(list, ",")}]}"
+}
+
+fn step_line(s: Step) -> str { "$NOTE_STEP${s.at} ${s.kind} ${s.text.replace("\n", " ")}\n" }
+
+/// The last steps the crashed run left behind.
+fn steps_of(log: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for line in log.lines() {
+        if !line.starts_with(NOTE_STEP) { continue }
+        let w = words_of(line[NOTE_STEP.len()..])
+        if w.len() < 3 || !plain_number(w[0]) || w[0].len() > 12 { continue }
+        let at: u64 = 0
+        for c in w[0].chars() { at = at * 10 + (c - '0').to_u64() }
+        out.push(Step { at, kind: w[1].clone(), text: std.text.join(w.slice(2, w.len()), " ") })
+    }
+    if out.len() > STEPS_KEPT { out.slice(out.len() - STEPS_KEPT, out.len()) } else { out }
+}
+
+/// What a refused command asked for, only where that is a plain setting: what a key does is nobody's business.
+fn told_args(op: str, args: str) -> str {
+    if op is "SetPollingRate" | "SetStageDpi" | "SetStages" | "SetActiveDpiStage" | "SetStageColor" | "SetLod" | "SetSleep" | "SetDebounceMs" | "SetMotionSync" | "SetAngleSnapping" | "SetRippleControl" | "SetSensorMode" | "SetLongRange" | "SetProfile" | "SetMouseLed" | "SetMouseLight" | "SetDpiLed" | "KbSetRgb" | "KbSetSideRgb" | "KbSetOptions" | "KbSetSleepTime" | "KbSetRkSleep" | "KbSetAulaDebounce" | "KbSetAulaExtras" | "KbSetLowLatency" { shortened(args, 300) } else { "" }
+}
+
+/// Remembers a step. The same again right after, as from a slider, is one step.
+fn Core.step(mut core: Core, kind: str, text: str) {
+    if !core.reports_on { return }
+    if !core.steps.is_empty() { let last = core.steps[core.steps.len() - 1].clone(); if last.kind == kind && last.text == text { return } }
+    core.steps.push(Step { kind: kind.clone(), text: text.clone() })
+    if core.steps.len() > STEPS_KEPT { core.steps = core.steps.slice(core.steps.len() - STEPS_KEPT, core.steps.len()) }
+}
+
+fn screen_name(s: State) -> str {
+    if s.hidden { return "background" }
+    if s.settings { return "settings" }
+    if s.desk.open { return "macros" }
+    for d in s.snapshot.devices { if d.id == s.selected { return "${d.kind} ${d.name}" } }
+    "no device"
+}
+
+/// Gives the new steps their time and leaves them for the report of a crash.
+fn Core.note_steps(mut core: Core, s: State) needs { ReportSys, std.sys.Clock } {
+    if !core.reports_on { return }
+    let screen = screen_name(s)
+    if screen != core.screen { core.step("screen", screen); core.screen = move screen }
+    for r in core.outbox {
+        if r.op == DESCRIBE_USB { continue }
+        let name = ""
+        for d in core.real.devices { if d.id == r.id { name = " to ${d.name}" } }
+        core.step("command", "${r.op}$name")
+    }
+    for i in 0..core.steps.len() {
+        if core.steps[i].at != 0 { continue }
+        core.steps[i].at = now_s()
+        ReportSys.note(std.bytes.of_str(step_line(core.steps[i])))
+    }
+}
+
+/// Who came, went, slept or woke.
+fn Core.device_steps(mut core: Core, now: Vec<Device>) {
+    let said: Vec<str> = []
+    for d in now {
+        let was: Option<Device> = .None
+        for old in core.real.devices { if old.id == d.id { was = .Some(old.clone()) } }
+        match was {
+            .None => said.push("connected ${d.name} (${d.connection})")
+            .Some(old) => if old.online != d.online { said.push("${if d.online { "woke" } else { "asleep" }} ${d.name}") }
+        }
+    }
+    for old in core.real.devices { if !has_device(now, old.id) { said.push("disconnected ${old.name}") } }
+    for text in said { core.step("device", text) }
+}
+
+/// The steps up to now; those of this turn have no time yet.
+fn Core.told_steps(core: Core, now: u64) -> Vec<Step> { [Step { at: if x.at == 0 { now } else { x.at }, ..x.clone() } for x in core.steps] }

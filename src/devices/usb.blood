@@ -33,6 +33,8 @@ shareable extern service Usb {
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "hid_read_timeout"
     fn feature(h: u64, b: [u8]) -> i32 = "hid_send_feature_report"
     fn get_feature(h: u64, mut b: [u8]) -> i32 = "hid_get_feature_report"
+    /// What reports the interface has. Asks the system, not the device.
+    fn descriptor(h: u64, mut b: [u8]) -> i32 = "hid_get_report_descriptor"
     // macOS only: 0 lets one device be open twice.
     fn exclusive(on: i32) = "hid_darwin_set_open_exclusive"
     /// What went wrong last, as a wchar_t string; `h` is 0 for an opening that failed.
@@ -542,7 +544,14 @@ fn usb_strangers(devices: Vec<Device>) -> Vec<Stranger> needs { Usb, std.Unsafe 
     strangers(seen, devices)
 }
 
-/// What is known of one of them: its interfaces and whether they open.
+/// The reports of an open interface, empty when the system does not tell.
+fn usb_reports(h: u64) -> Vec<HidReport> needs { Usb } {
+    let b = Vec.filled<u8>(4096, 0)
+    let count = Usb.descriptor(h, mut b)
+    if count <= 0 { [] } else { hid_reports(b[..std.num.min(count.to_u64(), 4096)]) }
+}
+
+/// What is known of one of them: its interfaces, whether they open, and the reports of those for settings.
 fn stranger_facts(id: str) -> str needs { Usb, std.Unsafe } {
     let out = ""
     for line in usb_names().lines() { if line.starts_with(id) { out.push("$line\n") } }
@@ -554,6 +563,15 @@ fn stranger_facts(id: str) -> str needs { Usb, std.Unsafe } {
         let h = usb_open(t.info)
         let state = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { Usb.close(h); "opens" }
         out.push("${hex_text(t.info.page.to_u64(), 4)}/${t.info.usage} ${t.role.kind}: $state\n")
+    }
+    let cursor = head
+    while cursor != 0 {
+        let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
+        cursor = info.next
+        if info.page < 0xff00 || "${hex_text(info.vid.to_u64(), 4)}:${hex_text(info.pid.to_u64(), 4)}" != id { continue }
+        let h = usb_open(info)
+        let what = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { let list = usb_reports(h); Usb.close(h); reports_line(list) }
+        out.push("reports of ${hex_text(info.page.to_u64(), 4)}/${info.usage} interface ${info.interface_number}: $what\n")
     }
     move out
 }
