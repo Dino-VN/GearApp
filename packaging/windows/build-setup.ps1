@@ -3,6 +3,7 @@
 # -Blood: a command that runs `blood` with the MSVC tools, clang and static hidapi.lib and sodium.lib
 #         (vcpkg triplet x64-windows-static-md) in LIB, so gearapp.exe needs no DLL of its own,
 #         and before those of MSVC what static-runtime.ps1 makes.
+# Both files are signed with the key packaging\make-signing-cert.sh left in ~\gearapp-signing.
 # -Trial: an installer that lives beside an installed GearApp, to try the packaging itself.
 param([string]$Blood = 'blood', [string]$Iscc = 'iscc.exe', [string]$Python = 'python', [switch]$Trial, [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,7 @@ if (-not $SkipBuild) {
         if (Test-Path $shares) { Remove-Item $shares }
     }
     & "$PSScriptRoot\brand.ps1" -Exe "$out\gearapp.exe" -Icon "$root\assets\icons\gearapp.ico" -Version $version
+    if (-not $Trial) { & "$PSScriptRoot\sign-windows.ps1" "$out\gearapp.exe" }
 }
 
 # The names of the DLLs are in the file as plain text.
@@ -36,3 +38,4 @@ $options = @("/DMyAppVersion=$version", '/Qp')
 if ($Trial) { $options += '/DTrial' }
 & $Iscc $options "$PSScriptRoot\gearapp.iss"
 if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+if (-not $Trial) { & "$PSScriptRoot\sign-windows.ps1" "$root\dist\GearApp-$version-windows-x64-setup.exe" }

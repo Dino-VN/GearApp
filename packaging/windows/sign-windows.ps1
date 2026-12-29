@@ -1,48 +1,20 @@
-param(
-  [Parameter(Mandatory = $true)]
-  [string[]]$Files,
-  [string]$CertSubject = "CN=GearApp Self-Signed"
-)
-
-$ErrorActionPreference = "Stop"
-
-$cert = $null
-
-# 1. Optional persistent PFX from CI secret (GEARAPP_WIN_PFX_BASE64 + GEARAPP_WIN_PFX_PASSWORD)
-if ($env:GEARAPP_WIN_PFX_BASE64) {
-  $pfxPath = Join-Path $env:TEMP "gearapp-codesign.pfx"
-  [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:GEARAPP_WIN_PFX_BASE64))
-  $pass = if ($env:GEARAPP_WIN_PFX_PASSWORD) { $env:GEARAPP_WIN_PFX_PASSWORD } else { "" }
-  $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
-  $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $pass, $flags)
-  Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
-}
-
-# 2. Reuse existing user self-signed cert in Cert:\CurrentUser\My if present
-if (-not $cert) {
-  $cert = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
-    Where-Object { $_.Subject -eq $CertSubject } |
-    Sort-Object NotAfter -Descending |
-    Select-Object -First 1
-}
-
-# 3. Create a self-signed Code Signing certificate in Cert:\CurrentUser\My
-if (-not $cert) {
-  Write-Host "Creating self-signed Windows Code Signing certificate ($CertSubject)..."
-  $cert = New-SelfSignedCertificate `
-    -Type CodeSigningCert `
-    -Subject $CertSubject `
-    -CertStoreLocation "Cert:\CurrentUser\My" `
-    -NotAfter (Get-Date).AddYears(10)
-}
-
+# Signs files with the certificate of packaging\signing-cert.sha1, the same one for every version.
+# It is GearApp's own: Windows shows who made the file only as unverified, and SmartScreen still asks.
+param([Parameter(Mandatory = $true)][string[]]$Files, [string]$Key = "$env:USERPROFILE\gearapp-signing")
+$ErrorActionPreference = 'Stop'
+if (-not (Test-Path "$Key\gearapp.p12")) { throw "no key to sign with in $Key" }
+$cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2("$Key\gearapp.p12", [IO.File]::ReadAllText("$Key\password.txt"))
+$wanted = [IO.File]::ReadAllText("$PSScriptRoot\..\signing-cert.sha1").Trim()
+if ($cert.Thumbprint -ne $wanted) { throw "the key in $Key is $($cert.Thumbprint), not $wanted" }
 foreach ($f in $Files) {
-  if (Test-Path $f) {
-    Write-Host "Signing $f with $($cert.Subject) ($($cert.Thumbprint))..."
-    $res = Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256
-    if (-not $res.SignerCertificate) {
-      throw "Authenticode signing failed for ${f}: $($res.StatusMessage)"
+    # When it was signed, as said by somebody else; they see a hash and not the file.
+    foreach ($clock in 'http://timestamp.digicert.com', 'http://timestamp.sectigo.com', 'http://timestamp.globalsign.com/tsa/r6advanced1') {
+        try { $null = Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $clock } catch { Write-Host "${clock}: $_" }
+        $now = Get-AuthenticodeSignature $f
+        if ($now.TimeStamperCertificate) { break }
     }
-    Write-Host "  Signed by: $($res.SignerCertificate.Subject) (Status: $($res.Status))"
-  }
+    if (-not $now.TimeStamperCertificate) { throw "${f}: no time from any server" }
+    # UnknownError: whole, but by nobody Windows knows.
+    if ($now.SignerCertificate.Thumbprint -ne $wanted -or $now.Status -notin 'Valid', 'UnknownError') { throw "${f}: $($now.StatusMessage)" }
+    Write-Host "signed $f"
 }

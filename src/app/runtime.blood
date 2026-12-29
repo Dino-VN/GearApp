@@ -407,10 +407,12 @@ fn Core.check_updates(mut core: Core, mut s: State, manual: bool, now: u64) {
     ask_models(mut s)
 }
 
-fn Core.install_update(mut core: Core, mut s: State) {
+/// `by_hand`: somebody is there to type a password. An update that installs itself never asks for one.
+fn Core.install_update(mut core: Core, mut s: State, by_hand: bool) {
     let release = match s.update { .Available { release } => release.clone(), _ => return }
     s.update = .Downloading { version: release.version.clone() }
-    core.jobs.push(.Install { release, temp_dir: core.temp_dir.clone() })
+    let prompt = if by_hand { tr(s, "GearApp cần mật khẩu quản trị để cài bản mới vào thư mục Applications.", "GearApp needs an administrator’s password to install the update in the Applications folder.") } else { "" }
+    core.jobs.push(.Install { release, temp_dir: core.temp_dir.clone(), prompt })
 }
 
 fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
@@ -435,7 +437,7 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             core.notified_version = version.clone()
             if automatic {
                 core.attempted_version = version.clone()
-                core.install_update(mut s)
+                core.install_update(mut s, manual)
             }
         }
         .CheckFailed { message, manual } => {
@@ -459,6 +461,11 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             show_toast(mut s, tr(s, "Không tải được. Kiểm tra mạng rồi thử lại.", "Could not load it. Check your connection and try again."))
         }
         .Reported { code, text, end } => core.on_reported(mut s, code, text, end)
+        // The button to install is there again, and asks.
+        .PasswordMissing { release, cancelled } => {
+            if !cancelled { core.notices.push(Notice { tag: "gearapp-update", title: tf(s, "notify.update_available_title", [("version", release.version.clone())]), body: tr(s, "Mở Cài đặt để cài. Bản này cần mật khẩu quản trị.", "Open Settings to install it. It needs an administrator’s password.") }) }
+            s.update = .Available { release }
+        }
         .InstallFailed { message, detail } => {
             announce(mut s, message, true)
             if update_fault(message, detail) is .Some(fault) { s.faults.push(fault) }
@@ -491,7 +498,7 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 save_prefs(mut s)
             }
             .CheckUpdate => core.check_updates(mut s, true, now)
-            .InstallUpdate => core.install_update(mut s)
+            .InstallUpdate => core.install_update(mut s, true)
             .ReloadLocales => s.i18n = gearapp.i18n.I18n.load()
             .OpenLocales => if gearapp.i18n.locales_dir() is .Some(dir) {
                 std.sys.Fs.make_dir_all(dir) ?? ()

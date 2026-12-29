@@ -346,7 +346,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     }
 }
 
-enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str }, Report { report: Report, own: bool }, SendReports { own: bool } }
+enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str, prompt: str }, Report { report: Report, own: bool }, SendReports { own: bool } }
 
 enum UpdateEvent {
     Checked { release: Option<gearapp.updater.ReleaseInfo>, manual: bool }
@@ -354,6 +354,8 @@ enum UpdateEvent {
     /// `program`: what to start now, which on macOS may be in another folder.
     Installed { version: str, program: str }
     InstallFailed { message: str, detail: str }
+    /// It takes the password of an administrator: `cancelled`, or nobody was asked yet.
+    PasswordMissing { release: gearapp.updater.ReleaseInfo, cancelled: bool }
     /// Somebody waits for what became of the report.
     Reported { code: str, text: str, end: Outcome }
     News { news: Option<News> }
@@ -376,10 +378,14 @@ fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<Updat
                 UpdateEvent.Checked { release, manual }
             } catch { gearapp.updater.UpdateError { message, .. } => UpdateEvent.CheckFailed { message, manual } }
             .News => fetch_news(gearapp.updater.CURRENT_VERSION, temp)
-            .Install { release, temp_dir } => try {
-                let program = gearapp.updater.download_and_install(release, temp_dir, home)?
+            .Install { release, temp_dir, prompt } => try {
+                let program = gearapp.updater.download_and_install(release, temp_dir, home, prompt)?
                 UpdateEvent.Installed { version: release.version.clone(), program }
-            } catch { gearapp.updater.UpdateError { message, detail } => UpdateEvent.InstallFailed { message, detail } }
+            } catch {
+                gearapp.updater.UpdateError { message, detail } => if message == gearapp.updater.NEEDS_PASSWORD || message == gearapp.updater.CANCELLED {
+                    UpdateEvent.PasswordMissing { release: release.clone(), cancelled: message == gearapp.updater.CANCELLED }
+                } else { UpdateEvent.InstallFailed { message, detail } }
+            }
             .Report { report, own } => {
                 write_report(report, reports, home)
                 // The one somebody waits for goes first and does not pay for another.

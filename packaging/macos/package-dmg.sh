@@ -103,18 +103,18 @@ EOF
 # preserves Input Monitoring & Notification Center permissions across rebuilds.
 # Priority:
 #   1) Explicit GEARAPP_CODESIGN_IDENTITY env var
-#   2) Local "GearApp Self-Signed" identity in Keychain (created via setup-self-signed-cert.sh)
+#   2) Local "Dino VN" identity in Keychain (packaging/make-signing-cert.sh)
 #   3) Ad-hoc fallback with explicit bundle identifier
 SIGN_IDENTITY="${GEARAPP_CODESIGN_IDENTITY:-}"
 SIGN_KEYCHAIN="${GEARAPP_CODESIGN_KEYCHAIN:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
   if [ -n "$SIGN_KEYCHAIN" ]; then
-    SIGN_IDENTITY="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | awk '/"GearApp Self-Signed"/ {print $2; exit}')"
+    SIGN_IDENTITY="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | awk '/"Dino VN"/ {print $2; exit}')"
     if [ -z "$SIGN_IDENTITY" ]; then
       SIGN_IDENTITY="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | awk '/^[[:space:]]*1\)/ {print $2; exit}')"
     fi
   else
-    SIGN_IDENTITY="$(security find-identity -p codesigning 2>/dev/null | awk '/"GearApp Self-Signed"/ {print $2; exit}')"
+    SIGN_IDENTITY="$(security find-identity -p codesigning 2>/dev/null | awk '/"Dino VN"/ {print $2; exit}')"
   fi
   if [ -z "$SIGN_IDENTITY" ]; then
     SIGN_IDENTITY="-"
@@ -126,6 +126,13 @@ if [ -n "$SIGN_KEYCHAIN" ] && [ "$SIGN_IDENTITY" != "-" ]; then
   CODESIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
 fi
 codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
+# What macOS knows the app by. It has to name the certificate of signing-cert.sha1, or everybody has to
+# allow the app again with this version.
+codesign -d -r- "$APP_DIR"
+if [ -n "$SIGN_KEYCHAIN" ]; then
+  codesign -d -r- "$APP_DIR" 2>&1 | grep -i "$(tr -d '[:space:]' < "$SCRIPT_DIR/../signing-cert.sha1")" >/dev/null \
+    || { echo "package-dmg: signed with another certificate than the versions before" >&2; exit 1; }
+fi
 
 # 1. Auto-update tar.gz archive containing the full signed GearApp.app bundle
 #    so Info.plist, Assets.car, and _CodeSignature stay valid after self-update.

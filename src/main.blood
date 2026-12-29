@@ -173,6 +173,7 @@ pub fn main() -> u8 {
                 return 0
             }
         }
+        if o.relaunch && !o.demo && !o.setup.force_demo { drop_stale_access() }
         let reports = if o.reports { reports_dir() } else { "" }
         let crashed = turn_log(reports)
         if o.reports && (std.sys.Env.var("GEARAPP_TRY_REPORTS") ?? "") == "crash" { ReportSys.crash() }

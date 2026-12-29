@@ -43,6 +43,14 @@ shareable extern service Usb {
     fn ask_to_listen(kind: u32) -> bool = "IOHIDRequestAccess"
 }
 
+/// After an update macOS may keep the permission for the old signature: it is on in the settings and refused all
+/// the same, until the entry is deleted there. This deletes it, so that the app is asked about again.
+fn drop_stale_access() needs { Usb, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        if Usb.may_listen(1) == 1 { let _ = gearapp.updater.run_ok(["/usr/bin/tccutil", "reset", "ListenEvent", "com.dino.gearapp"]) }
+    }
+}
+
 /// How often the settings of an Attack Shark mouse are read again, and how long nobody may have used it before.
 const SHARK_REVIEW: u64 = 600000 * MS
 const SHARK_IDLE_MS: u64 = 3000

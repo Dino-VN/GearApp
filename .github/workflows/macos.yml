@@ -60,9 +60,28 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blood
         run: sh scripts/install-blood.sh
+      # Always the same certificate: macOS binds Input Monitoring to it, and without one every version
+      # would have to be allowed again. Made once by packaging/make-signing-cert.sh.
+      - name: Signing certificate
+        env:
+          P12: ${{ secrets.GEARAPP_SIGN_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.GEARAPP_SIGN_P12_PASSWORD }}
+          KEYCHAIN: ${{ runner.temp }}/gearapp-signing.keychain-db
+        run: |
+          [ -n "$P12" ] || { echo "::error::no secret GEARAPP_SIGN_P12_BASE64"; exit 1; }
+          pass="$(uuidgen)"
+          security create-keychain -p "$pass" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$pass" "$KEYCHAIN"
+          printf %s "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$KEYCHAIN" >/dev/null
       - name: Build and package
         env:
           GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+          GEARAPP_CODESIGN_KEYCHAIN: ${{ runner.temp }}/gearapp-signing.keychain-db
         run: bash packaging/macos/build-dmg.sh ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:

@@ -9,6 +9,9 @@ const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// Shown as it is, and translated like a label.
 pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
 pub const NO_PLACE: str = "Không ghi được bản mới. Hãy tải bản mới rồi kéo GearApp vào thư mục Applications."
+/// Neither the folder of the app nor the app itself takes files from this account, and nobody was there to be asked for the password.
+pub const NEEDS_PASSWORD: str = "needs the password of an administrator"
+pub const CANCELLED: str = "the password was not given"
 /// With this argument GearApp ends at once and well: an update has to start here before it replaces the running program.
 pub const PROBE: str = "--probe"
 const PROBE_TIME_NS: u64 = 30_000_000_000
@@ -42,14 +45,21 @@ struct GithubRelease { tag_name: str, body: Option<str> = .None, assets: Vec<Git
 @derive(std.Json)
 struct GithubAsset { name: str, browser_download_url: str, digest: Option<str> = .None }
 
-pub fn platform_asset_name() -> str {
+/// `apple_silicon`: the Mac itself, whatever this program was built for.
+pub fn platform_asset_name(apple_silicon: bool) -> str {
     match (std.os.target(), std.os.host_cpu()) {
+        (.MacOs, _) if apple_silicon => "GearApp-macos-arm64.tar.gz"
         (.MacOs, .Aarch64) => "GearApp-macos-arm64.tar.gz"
         (.MacOs, _) => "GearApp-macos-x64.tar.gz"
         (.Windows, .Aarch64) => "GearApp-windows-arm64.zip"
         (.Windows, _) => "GearApp-windows-x64.zip"
         _ => "GearApp-linux-x64.tar.gz"
     }
+}
+
+/// The app for Intel runs on Apple silicon too, through Rosetta, and an update is the way out of it.
+fn apple_silicon() -> bool needs { std.sys.Process } {
+    std.os.target() is .MacOs && (run_ok(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"]) ?? "").trim() == "1"
 }
 
 fn strip_v(tag: str) -> str {
@@ -104,7 +114,7 @@ pub fn check_latest_release(temp_dir: str) -> Option<ReleaseInfo> needs { std.sy
     }
     if reply.status == 404 { return .None }
     if reply.status != 200 { fail UpdateError { message: "Update check failed: http status: ${reply.status}" } }
-    read_release(reply.body, platform_asset_name(), CURRENT_VERSION)?
+    read_release(reply.body, platform_asset_name(apple_silicon()), CURRENT_VERSION)?
 }
 
 /// The release in GitHub's JSON when it is newer than `current`.
@@ -126,9 +136,10 @@ pub fn read_release(json: [u8], wanted: str, current: str) -> Option<ReleaseInfo
 }
 
 /// Downloads, verifies, extracts and swaps the running program. Returns the program to start next.
-pub fn download_and_install(release: ReleaseInfo, temp_dir: str, home: str) -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+/// `prompt`: what to ask for the password of an administrator with, when it takes one; empty not to ask.
+pub fn download_and_install(release: ReleaseInfo, temp_dir: str, home: str, prompt: str) -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     let .Some(url) = release.asset_download_url else {
-        fail UpdateError { message: "No release asset matching ${platform_asset_name()} found in v${release.version}" }
+        fail UpdateError { message: "No release asset matching ${platform_asset_name(apple_silicon())} found in v${release.version}" }
     }
     if !is_github_asset_url(url) { fail UpdateError { message: "Update asset URL is not a trusted GearApp GitHub release URL" } }
     let req = gearapp.net.Get { url: url.clone(), user_agent: "GearApp/$CURRENT_VERSION", max_bytes: MAX_UPDATE_BYTES, timeout_ms: 120_000, dir: temp_dir.clone() }
@@ -139,11 +150,11 @@ pub fn download_and_install(release: ReleaseInfo, temp_dir: str, home: str) -> s
     }
     if reply.status != 200 { fail UpdateError { message: "Download failed: http status: ${reply.status}" } }
     let exe = std.sys.Process.self_path() ?? fail UpdateError { message: "Cannot resolve current executable path" }
-    install_archive(reply.body, release, exe, temp_dir, PROBE, home)?
+    install_archive(reply.body, release, exe, temp_dir, PROBE, home, prompt)?
 }
 
 /// Everything after the download, so it can be tested with a local archive and another program.
-pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str, probe: str = PROBE, home: str = "") -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: str, probe: str = PROBE, home: str = "", prompt: str = "") -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
     // Stricter than the Rust app, which installs a release without a digest.
     let want = release.asset_sha256.clone() ?? fail UpdateError { message: "GitHub published no checksum for this update" }
     if !std.text.eq_ignore_ascii_case(sha256_hex(archive), want) { fail UpdateError { message: "Update archive checksum does not match GitHub" } }
@@ -158,7 +169,21 @@ pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: 
             // Only a whole bundle keeps Info.plist, resources and the signature consistent.
             let fresh = find_app_bundle(staging) ?? fail UpdateError { message: "The macOS update archive does not contain a complete GearApp.app bundle" }
             validate_app_bundle(fresh, release.version)?
-            let place = install_bundle(bundle_places(app, home), fresh, probe)?
+            let places = bundle_places(app, home)
+            let place = try { install_bundle(places, fresh, probe)? } catch {
+                UpdateError { message, detail } => {
+                    if message != NO_PLACE { fail UpdateError { message, detail } }
+                    if prompt.is_empty() { fail UpdateError { message: NEEDS_PASSWORD, detail } }
+                    if !starts("$fresh/Contents/MacOS/gearapp", probe) { fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" } }
+                    let file = std.path.join(staging, "archive.bin")
+                    std.sys.Fs.write_atomic(file, archive) ?? fail UpdateError { message: "Failed creating staged archive file" }
+                    let target = if places.len() > 1 { places[1].clone() } else { places[0].clone() }
+                    let why = install_as_admin([target.clone(), file, std.text.lower(want), fresh[staging.len() + 1..].clone()], prompt)
+                    if why.contains("(-128)") { fail UpdateError { message: CANCELLED } }
+                    if !why.is_empty() { fail UpdateError { message: NO_PLACE, detail: "$detail$target, as administrator: $why" } }
+                    target
+                }
+            }
             return "$place/Contents/MacOS/gearapp"
         }
     }
@@ -259,7 +284,9 @@ pub fn cleanup_old_binary() needs { std.sys.Fs, std.sys.Process } {
     std.sys.Fs.remove("$exe.old") ?? ()
     if staged_path(exe) is .Some(staged) { std.sys.Fs.remove(staged) ?? () }
     if std.os.target() is .MacOs {
-        if app_bundle_root(exe) is .Some(app) { std.sys.Fs.remove_tree("$app.old") ?? () }
+        if app_bundle_root(exe) is .Some(app) {
+            for left in ["$app.old", "$app/Contents.old", "$app/Contents.new"] { std.sys.Fs.remove_tree(left) ?? () }
+        }
     }
 }
 
@@ -334,6 +361,38 @@ fn bundle_places(app: str, home: str) -> Vec<str> needs { std.sys.Process } {
     places
 }
 
+/// Runs as root with: the app, the archive, its SHA-256, and where the bundle is inside. Any program of this account
+/// could change the unpacked files while the password is typed, so root checks and unpacks a copy of its own.
+const ADMIN_SH: str = r#"set -e
+folder=$(/usr/bin/dirname "$1")
+dir=$(/usr/bin/mktemp -d "$folder/.gearapp.XXXXXX")
+trap '/bin/rm -rf "$dir"' EXIT
+/bin/cp "$2" "$dir/archive"
+sum=$(/usr/bin/shasum -a 256 < "$dir/archive" | /usr/bin/cut -c1-64)
+[ "$sum" = "$3" ] || { echo "the archive was changed" >&2; exit 1; }
+/usr/bin/tar -xzof "$dir/archive" -C "$dir"
+[ -x "$dir/$4/Contents/MacOS/gearapp" ] || { echo "no app in the archive" >&2; exit 1; }
+/usr/bin/xattr -dr com.apple.quarantine "$dir/$4" 2>/dev/null || true
+if [ -e "$1" ]; then /bin/mv "$1" "$dir/old"; fi
+/bin/mv "$dir/$4" "$1" || {
+    # What cannot be put back is at least not deleted.
+    if [ -e "$dir/old" ]; then /bin/mv "$dir/old" "$1" || trap - EXIT; fi
+    exit 1
+}
+"#
+
+/// Why it did not work, or nothing. `prompt` empty: without asking, as this account; for the tests.
+fn install_as_admin(args: [str], prompt: str) -> str needs { std.sys.Process } {
+    // Every text is an argument and never part of the script.
+    let run = "do shell script c"
+    if !prompt.is_empty() { run = "$run with prompt (item 1 of argv) with administrator privileges" }
+    let argv: Vec<str> = ["/usr/bin/osascript", "-e", "on run argv", "-e", "set c to \"/bin/sh -c \" & quoted form of (item 2 of argv) & \" gearapp\"",
+        "-e", "repeat with i from 3 to count of argv", "-e", "set c to c & \" \" & quoted form of (item i of argv)", "-e", "end repeat",
+        "-e", run, "-e", "end run", prompt.clone(), ADMIN_SH.clone()]
+    for a in args { argv.push(a.clone()) }
+    run_why(argv)
+}
+
 /// What `--check` tells about updates.
 pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if std.os.target() is .MacOs {
@@ -341,7 +400,7 @@ pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
         let app = app_bundle_root(exe) ?? return "Runs from $exe\n"
         let out = "Runs from $app\n"
         for place in bundle_places(app, home) {
-            out = "${out}Update to $place: ${if can_write(std.path.parent(place) ?? "/") { "possible" } else { "not possible" }}\n"
+            out = "${out}Update to $place: ${if can_write(std.path.parent(place) ?? "/") { "possible" } else if (std.sys.Fs.exists(place) ?? false) && can_write(place) { "possible, inside the app" } else { "not possible" }}\n"
         }
         return out
     }
@@ -352,9 +411,44 @@ pub fn place_report(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
 fn install_bundle(places: [str], fresh: str, probe: str) -> str needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
     let why = ""
     for place in places {
-        if replace_app_bundle(place, fresh, probe, mut why)? { return place.clone() }
+        if replace_app_bundle(place, fresh, probe, mut why)? || replace_contents(place, fresh, probe, mut why)? { return place.clone() }
     }
     fail UpdateError { message: NO_PLACE, detail: why }
+}
+
+/// The app often belongs to the person even where its folder takes nothing: then what is inside is replaced.
+/// False when that cannot be done either; the reason goes to `why`.
+fn replace_contents(app: str, fresh: str, probe: str, mut why: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    let now = "$app/Contents"
+    if !(std.sys.Fs.exists("$now/MacOS/gearapp") ?? false) { return false }
+    let staged = "$now.new"
+    let backup = "$now.old"
+    std.sys.Fs.remove_tree(staged) ?? ()
+    let said = run_why(["/usr/bin/ditto", "$fresh/Contents", staged.clone()])
+    if !said.is_empty() {
+        why = "$why$now: $said\n"
+        std.sys.Fs.remove_tree(staged) ?? ()
+        return false
+    }
+    if !starts("$staged/MacOS/gearapp", probe) {
+        std.sys.Fs.remove_tree(staged) ?? ()
+        fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
+    }
+    std.sys.Fs.remove_tree(backup) ?? ()
+    if (try std.sys.Fs.rename(now, backup)) is .Err(_) {
+        why = "$why$now: cannot be renamed\n"
+        std.sys.Fs.remove_tree(staged) ?? ()
+        return false
+    }
+    if (try std.sys.Fs.rename(staged, now)) is .Err(_) {
+        why = "$why$now: the new one cannot take its name\n"
+        std.sys.Fs.rename(backup, now) ?? ()
+        std.sys.Fs.remove_tree(staged) ?? ()
+        return false
+    }
+    std.sys.Fs.remove_tree(backup) ?? ()
+    let _ = run_ok(["/usr/bin/xattr", "-dr", "com.apple.quarantine", app.clone()])
+    true
 }
 
 /// False when nothing can be written there; the reason goes to `why`.
