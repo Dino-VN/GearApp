@@ -135,22 +135,77 @@ test "the color, macros and place of a mouse follow it from its receiver to its 
     let cable = air.clone()
     cable.id = "usb"
     core.on_devices(mut s, Snapshot { devices: [air.clone()] }, MS)
-    choose_color(mut s, "air", "black")
-    s.macros.links = [MacroLink { id: 1, device: "air", slot: 3, data: "{}" }]
-    s.prefs.mouse_kept.insert("air|SetStageDpi|0", "x")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .MouseColor { id: "air", color: "black" }, mut cmds)
+    s.macros.links = [MacroLink { id: 1, device: unit_id(s.snapshot.devices[0]), slot: 3, data: "{}" }]
     core.on_devices(mut s, Snapshot { devices: [cable.clone()] }, 2 * MS)
-    assert s.prefs.mouse_colors.lookup("usb") == .Some("black") && s.macros.links[0].device == "usb"
-    assert s.prefs.mouse_kept.lookup("usb|SetStageDpi|0") == .Some("x") && s.prefs.mouse_kept.lookup("air|SetStageDpi|0") == .None
+    assert unit_id(s.snapshot.devices[0]) == "mouse:id:288" && s.prefs.mouse_colors.lookup("mouse:id:288") == .Some("black")
+    assert macro_owner(s.macros, s.snapshot.devices[0], 3) == 1
     // A color chosen on the cable counts on the receiver as well.
-    choose_color(mut s, "usb", "white")
+    update(mut s, .MouseColor { id: "usb", color: "white" }, mut cmds)
     core.on_devices(mut s, Snapshot { devices: [air.clone()] }, 3 * MS)
-    assert s.prefs.mouse_colors.lookup("air") == .Some("white") && s.macros.links[0].device == "air"
+    assert s.prefs.mouse_colors.lookup("mouse:id:288") == .Some("white") && macro_owner(s.macros, s.snapshot.devices[0], 3) == 1
     // Two of the same model at once keep their own.
     let twin = air.clone()
     twin.id = "twin"
-    core.on_devices(mut s, Snapshot { devices: [air, twin] }, 4 * MS)
-    choose_color(mut s, "twin", "pink")
-    assert s.prefs.mouse_colors.lookup("air") == .Some("white") && s.macros.links[0].device == "air"
+    core.on_devices(mut s, Snapshot { devices: [twin.clone(), air.clone()] }, 4 * MS)
+    update(mut s, .MouseColor { id: "twin", color: "pink" }, mut cmds)
+    assert shown_units(s) == ["mouse:id:288#2", "mouse:id:288"] && macro_owner(s.macros, s.snapshot.devices[0], 3) == 0
+    assert s.prefs.mouse_colors.lookup("mouse:id:288") == .Some("white") && s.prefs.mouse_colors.lookup("mouse:id:288#2") == .Some("pink")
+    // The second one also after it was alone, and on another port.
+    core.on_devices(mut s, Snapshot { devices: [twin.clone()] }, 5 * MS)
+    assert shown_units(s) == ["mouse:id:288#2"]
+    twin.id = "twin-usb"
+    core.on_devices(mut s, Snapshot { devices: [twin.clone()] }, 6 * MS)
+    core.on_devices(mut s, Snapshot { devices: [air, twin] }, 7 * MS)
+    assert shown_units(s) == ["mouse:id:288", "mouse:id:288#2"]
+}
+
+fn shown_units(s: State) -> Vec<str> { [unit_id(d) for d in s.snapshot.devices] }
+
+test "what older versions kept by the id of a link moves to the device" {
+    let s = State {}
+    s.prefs.device_keys.insert("air", "mouse:id:288")
+    s.prefs.device_keys.insert("usb", "mouse:id:288")
+    s.prefs.device_order = ["other", "air"]
+    s.prefs.strip_hidden = ["air"]
+    s.prefs.mouse_colors.insert("air", "black")
+    s.prefs.mouse_colors.insert("usb", "black")
+    s.prefs.mouse_lamps.insert("usb", "lamps")
+    s.prefs.mouse_kept.insert("air|SetStageDpi|0", "x")
+    s.macros.links = [MacroLink { id: 1, device: "air", slot: 3, data: "{}" }]
+    let core = Core {}
+    // Also for a device that is not there.
+    core.on_devices(mut s, Snapshot {}, MS)
+    let unit = "mouse:id:288"
+    assert s.prefs.device_order == ["other", unit.clone()] && s.prefs.strip_hidden == [unit.clone()] && s.macros.links[0].device == unit
+    assert s.prefs.mouse_colors.len() == 1 && s.prefs.mouse_colors.lookup(unit) == .Some("black") && s.prefs.mouse_lamps.lookup(unit) == .Some("lamps")
+    assert s.prefs.mouse_kept.len() == 1 && s.prefs.mouse_kept.lookup("$unit|SetStageDpi|0") == .Some("x")
+    assert s.effects.contains(.SavePrefs) && s.effects.contains(.SaveMacros)
+}
+
+test "a device that sleeps when first seen gets its unit once it wakes" {
+    let s = State {}
+    let core = Core {}
+    let d = mouse("air")
+    d.n.insert("mouse_id", 288)
+    d.online = false
+    core.on_devices(mut s, Snapshot { devices: [d.clone(), mouse("b")] }, MS)
+    assert shown_units(s)[0] == "air"
+    s.tray_ids = ["air", "b"]
+    assert !tray_actions(mut s, moved(1, 0))
+    d.online = true
+    core.on_devices(mut s, Snapshot { devices: [d, mouse("b")] }, 2 * MS)
+    assert shown_units(s) == ["mouse:id:288", unit_id(s.snapshot.devices[1])]
+    assert s.prefs.device_order == [unit_id(s.snapshot.devices[1]), "mouse:id:288"]
+    // Its number comes late: what was chosen under its name stays.
+    let late = mouse("b")
+    late.n.insert("mouse_id", 7)
+    core.on_devices(mut s, Snapshot { devices: [late] }, 3 * MS)
+    assert s.prefs.device_order == ["mouse:id:7", "mouse:id:288"]
+    // And while it does not tell it once, it keeps the one it had.
+    core.on_devices(mut s, Snapshot { devices: [mouse("b")] }, 4 * MS)
+    assert shown_units(s) == ["mouse:id:7"]
 }
 
 test "a keyboard switched between receiver and cable stays one device" {
@@ -164,28 +219,34 @@ test "a keyboard switched between receiver and cable stays one device" {
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, MS)
     s.selected = "air"
     s.toast = ""
-    s.prefs.device_order = ["air", "mouse"]
-    s.prefs.strip_hidden = ["air"]
+    let unit = "keyboard:12625:1637"
+    s.prefs.device_order = [unit.clone(), "mouse"]
+    s.prefs.strip_hidden = [unit.clone()]
     core.on_devices(mut s, Snapshot { devices: [cable.clone()] }, 2 * MS)
     assert s.selected == "usb" && s.toast.is_empty()
-    assert s.prefs.device_order == ["usb", "mouse"] && s.prefs.strip_hidden == ["usb"]
+    assert shown_units(s) == [unit.clone()]
     // Back on the receiver, which does not know the model while the keyboard sleeps.
     board.online = false
     board.n.insert("firmware_device_id", 0)
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 3 * MS)
-    assert s.selected == "air" && s.toast.is_empty() && s.prefs.device_order == ["air", "mouse"]
+    assert s.selected == "air" && s.toast.is_empty() && shown_units(s) == [unit.clone()]
     // Also when the app was closed in between, or another USB port gives it another id.
     let later = State { prefs: s.prefs.clone() }
     let next = Core {}
     next.on_devices(mut later, Snapshot { devices: [cable.clone()] }, MS)
-    assert later.prefs.device_order == ["usb", "mouse"] && later.prefs.strip_hidden == ["usb"]
+    assert shown_units(later) == [unit.clone()]
+    // The cable beside a receiver that still shows the sleeping keyboard is no second one.
+    core.on_devices(mut s, Snapshot { devices: [board.clone(), cable.clone()] }, 3 * MS)
+    assert shown_units(s) == [unit.clone(), unit.clone()]
+    core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 3 * MS)
     // Another model is another keyboard.
     board.online = true
     board.n.insert("firmware_device_id", 1637)
     core.on_devices(mut s, Snapshot { devices: [board] }, 4 * MS)
     cable.n.insert("firmware_device_id", 1570)
     core.on_devices(mut s, Snapshot { devices: [cable] }, 5 * MS)
-    assert !s.toast.is_empty() && s.prefs.device_order == ["air", "mouse"]
+    assert !s.toast.is_empty() && shown_units(s) == ["keyboard:12625:1570"]
+    assert s.prefs.device_order == [unit.clone(), "mouse"] && s.prefs.strip_hidden == [unit.clone()]
 }
 
 test "the demo of the settings stays beside real devices and keeps their edits" {

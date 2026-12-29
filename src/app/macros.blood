@@ -33,6 +33,7 @@ struct Macro {
 /// What the app put into the memory of a device: `data` as in `macro_data`.
 @derive(std.Json, Eq)
 struct MacroLink {
+    /// Its unit, see `unit_id`.
     device: str
     slot: u64
     id: u64
@@ -374,7 +375,7 @@ fn macro_fit(lib: MacroLibrary, d: Device, m: Macro) -> MacroFit {
 /// The macro of the library in a place of a device, 0 for none or one the app does not know.
 fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
     if d.n.lookup("macro_ids.$slot") is .Some(id) { return id }
-    for l in lib.links { if l.device == d.id && l.slot == macro_spot(d, slot) { return l.id } }
+    for l in lib.links { if l.device == unit_id(d) && l.slot == macro_spot(d, slot) { return l.id } }
     0
 }
 
@@ -382,9 +383,9 @@ fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
 /// than what the device answers, as some firmware mixes the places up when they are read.
 fn macro_held(lib: MacroLibrary, d: Device, slot: u64) -> Option<str> {
     if d.n.contains("macro_ids.$slot") { return d.t.lookup("macros.$slot") }
-    for l in lib.links { if l.device == d.id && l.slot == macro_spot(d, slot) { return .Some(l.data.clone()) } }
+    for l in lib.links { if l.device == unit_id(d) && l.slot == macro_spot(d, slot) { return .Some(l.data.clone()) } }
     // These cannot be read, but the first write already replaced all that was in them.
-    if table_macros(d) { for l in lib.links { if l.device == d.id { return .Some("") } } }
+    if table_macros(d) { for l in lib.links { if l.device == unit_id(d) { return .Some("") } } }
     d.t.lookup("macros.$slot")
 }
 
@@ -449,13 +450,13 @@ fn macro_place(lib: MacroLibrary, d: Device, m: Macro) -> MacroPlace {
 /// Whether a device can be brought up to date now.
 fn macro_ready(d: Device, demo: bool) -> bool { macro_room(d) > 0 && (d.kind == "mouse" || !d.rows.is_empty()) && !flag(d, "unread") && (d.online || demo) }
 
-/// Devices with this macro that cannot be reached now, by id and name.
+/// Devices with this macro that cannot be reached now, by unit and name.
 fn macro_away(lib: MacroLibrary, devices: Vec<Device>, id: u64, demo: bool) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for l in lib.links {
         if l.id != id || l.device.starts_with("demo-") != demo { continue }
         let known = false
-        for d in devices { if d.id == l.device && macro_ready(d, demo) { known = true } }
+        for d in devices { if unit_id(d) == l.device && macro_ready(d, demo) { known = true } }
         for (device, _) in out { if device == l.device { known = true } }
         if !known { out.push((l.device.clone(), l.name.clone())) }
     }

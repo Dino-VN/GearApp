@@ -111,7 +111,7 @@ fn Core.sent_macro(mut core: Core, mut s: State, request: Request) {
     if request.op is "KbFactoryReset" | "SetButtonBinding" && s.macros.links.is_empty() { return }
     let profile: u64 = 0
     for d in s.snapshot.devices { if d.id == request.id { profile = num(d, "profile_index") } }
-    note_macro(mut s.macros, request, profile)
+    note_macro(mut s.macros, Request { id: unit_of(s, request.id), op: request.op.clone(), args: request.args.clone() }, profile)
     name_links(mut s.macros, s.snapshot.devices)
     s.effects.push(.SaveMacros)
 }

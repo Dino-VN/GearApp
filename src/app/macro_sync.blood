@@ -3,7 +3,7 @@
 namespace gearapp
 
 fn name_links(mut lib: MacroLibrary, devices: Vec<Device>) {
-    for i in 0..lib.links.len() { for d in devices { if d.id == lib.links[i].device { lib.links[i].name = device_title(d) } } }
+    for i in 0..lib.links.len() { for d in devices { if unit_id(d) == lib.links[i].device { lib.links[i].name = device_title(d) } } }
 }
 
 /// Sends what is out of date in the devices that can take it. `only`: one macro, 0 for all. The devices it wrote to.

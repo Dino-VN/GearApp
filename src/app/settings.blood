@@ -28,7 +28,7 @@ pub struct AppSettings {
     pub taskbar_battery: bool = true
     /// On the left side of the taskbar instead.
     pub taskbar_left: bool = false
-    /// Device ids in the order of the tray menu and the taskbar. Others follow.
+    /// The units (see `unit_id`) of the devices in the order of the tray menu and the taskbar. Others follow.
     pub device_order: Vec<str> = []
     /// Devices that only the panel behind the "more" button shows, not the taskbar itself.
     pub strip_hidden: Vec<str> = []
@@ -42,7 +42,7 @@ pub struct AppSettings {
     pub mouse_lamps: Map<str, str> = Map.new()
     /// Settings of mice without a memory: `write_key` and the arguments that set them.
     pub mouse_kept: Map<str, str> = Map.new()
-    /// What each device said it is, by its id: the same mouse has another id on its cable than on its receiver.
+    /// The unit of each device by its id: the same mouse has another id on its cable than on its receiver. All else is kept by unit.
     pub device_keys: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
     /// Crashes and the other faults of `ReportKind` are reported without asking.

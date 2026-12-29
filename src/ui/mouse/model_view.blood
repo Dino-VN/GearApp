@@ -4,7 +4,7 @@ namespace gearapp
 // The id of the chosen shell color, else the one the mouse has by its own word, else the first one of the series.
 fn shell_color_id(s: State, d: Device) -> str {
     let paints = color_variants(d.name)
-    let chosen = s.prefs.mouse_colors.get(d.id) ?? ""
+    let chosen = s.prefs.mouse_colors.get(unit_id(d)) ?? ""
     for paint in paints { if paint.0 == chosen { return chosen } }
     let real = txt(d, "paint")
     for paint in paints { if paint.0 == real { return real } }

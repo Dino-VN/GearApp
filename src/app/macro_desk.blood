@@ -422,7 +422,7 @@ fn macro_edit(mut s: State, move edit: MacroEdit) {
             m.name = s.macros.free_name()
             if d.kind != "mouse" { for k in macro_keys(d) { if k.slot == slot { m.mode = k.mode } } }
             let id = s.macros.add(move m)
-            s.macros.links.push(MacroLink { device: d.id.clone(), slot: macro_spot(d, slot), id, data, name: device_title(d) })
+            s.macros.links.push(MacroLink { device: unit_id(d), slot: macro_spot(d, slot), id, data, name: device_title(d) })
             s.effects.push(.SaveMacros)
             show_toast(mut s, tr(s, "Đã lưu vào thư viện macro", "Saved to the macro library"))
         }

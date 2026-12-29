@@ -230,10 +230,11 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
 /// Three colors are gone with the cable, so the program remembers them; any other light is saved in the mouse.
 fn keep_lamps(mut s: State, request: Request) {
     let a = std.json.Value.parse(request.args) ?? return
-    let old = s.prefs.mouse_lamps.get(request.id) ?? ""
+    let unit = unit_of(s, request.id)
+    let old = s.prefs.mouse_lamps.get(unit) ?? ""
     let new = if arg(a, "mode") == LED_ZONES { request.args.clone() } else { "" }
     if old == new { return }
-    if new.is_empty() { let _gone = s.prefs.mouse_lamps.remove(request.id) } else { s.prefs.mouse_lamps.insert(request.id.clone(), move new) }
+    if new.is_empty() { let _gone = s.prefs.mouse_lamps.remove(unit) } else { s.prefs.mouse_lamps.insert(move unit, move new) }
     s.effects.push(.SavePrefs)
 }
 
@@ -243,7 +244,7 @@ fn Core.keep(mut core: Core, mut s: State, request: Request) {
     for d in core.real.devices {
         if d.id != request.id || !flag(d, "forgetful") { continue }
         let .Some(a) = mouse_request(d, request.op, request.args) else { return }
-        let key = write_key(request)
+        let key = "${unit_id(d)}${write_key(request)[d.id.len()..]}"
         let old = s.prefs.mouse_kept.get(key) ?? ""
         if is_factory(d, request.op, a) {
             if old.is_empty() { return }
@@ -263,13 +264,14 @@ fn Core.restore(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
     for i in 0..devices.len() {
         let id = devices[i].id.clone()
         if !flag(devices[i], "forgetful") || !devices[i].online || flag(devices[i], "unread") || (core.balked.lookup(id) ?? 0) > now { continue }
+        let unit = unit_id(devices[i])
         for (key, args) in s.prefs.mouse_kept.entries() {
-            if !key.starts_with("$id|") { continue }
+            if !key.starts_with("$unit|") { continue }
             let request = Request { id: id.clone(), op: if key.contains("|SetStageDpi|") { "SetStageDpi" } else { "SetButtonBinding" }, args: args.clone() }
             let .Some(a) = mouse_request(devices[i], request.op, args) else { continue }
             // The user may be setting it back right now.
             let busy = false
-            for w in core.writes.pending { if w.key == key { busy = true } }
+            for w in core.writes.pending { if w.key == write_key(request) { busy = true } }
             if busy || !has_factory(devices[i], request.op, a) { continue }
             let _ = apply_to(mut devices, request)
             for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
@@ -282,7 +284,7 @@ fn Core.relight(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
     core.dark.retain { id => has_device(devices, id) }
     for i in 0..devices.len() {
         let id = devices[i].id.clone()
-        let args = s.prefs.mouse_lamps.get(id) ?? ""
+        let args = s.prefs.mouse_lamps.get(unit_id(devices[i])) ?? ""
         if args.is_empty() || !devices[i].online || num(devices[i], "led_mode") != LED_STATIC || core.dark.contains(id) { continue }
         let .Some(a) = mouse_request(devices[i], "SetMouseLed", args) else { continue }
         if !led_left_by(devices[i], a) { continue }
@@ -320,7 +322,7 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
             core.balked.insert(id.clone(), now + BALK_TIME)
-            if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, id); s.effects.push(.SaveMacros) }
+            if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, unit_of(s, id)); s.effects.push(.SaveMacros) }
             announce(mut s, refused(s), true)
             for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now)) } }
         }
@@ -337,6 +339,8 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     let gone = ""
     let added = ""
     let arrived: Vec<str> = []
+    let heirs: Map<str, str> = Map.new()
+    if !core.scanned { adopt_units(mut s) }
     for old in core.real.devices {
         if has_device(snapshot.devices, old.id) { continue }
         // From its receiver to its cable it is still the same device, with its place and choices on the taskbar.
@@ -346,7 +350,9 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
             arrived.push(id.clone())
             if s.selected == old.id { s.selected = id.clone() }
             // Not to another one of the same model that was there all along.
-            if !has_device(core.real.devices, id) { hand_over_all(mut s, old.id, id) }
+            if !has_device(core.real.devices, id) {
+                if old.t.contains("unit") { heirs.insert(id.clone(), unit_id(old)) } else { hand_over_all(mut s, old.id, id) }
+            }
         }
         if gone.is_empty() && !moved { gone = device_title(old) }
         core.writes.forget(old.id)
@@ -355,7 +361,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
         if s.live_device == old.id { s.live_device = "" }
     }
     for d in snapshot.devices { if added.is_empty() && !has_device(core.real.devices, d.id) && !arrived.contains(d.id) && !has_same_mouse(core.real.devices, d) { added = device_title(d) } }
-    follow_devices(mut s, snapshot.devices, core.real.devices)
+    name_units(mut s, mut snapshot.devices, core.real.devices, heirs)
     if core.scanned && !(gone.is_empty() && added.is_empty()) {
         s.toast_connected = gone.is_empty()
         s.toast = if gone.is_empty() { tf(s, "notify.device_connected", [("device", added.clone())]) } else { tf(s, "notify.device_disconnected", [("device", gone.clone())]) }

@@ -555,7 +555,7 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
         for (id, name) in away {
             let here = false
-            for d in s.snapshot.devices { if d.id == id { here = true } }
+            for d in s.snapshot.devices { if unit_id(d) == id { here = true } }
             if here { kb_hint(mut v, "a$id", tr(s, "$name đang ngủ, bản mới tự ghi vào khi nó thức.", "$name is asleep and gets the saved macro when it wakes."), 12.0, w, p); continue }
             v.col("a$id", ui.Box { gap: 1.0 }) { mut v =>
                 say_fill(mut v, "n", if name.is_empty() { tr(s, "Một thiết bị khác", "Another device") } else { name.clone() }, 13.0, F_MED, p.sub)

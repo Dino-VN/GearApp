@@ -1,6 +1,12 @@
-/// One device has a different id on its cable, on its receiver and at another USB port. What the user chose for it
-/// follows it from one to the other, also when the app was closed in between.
+/// One device has a different id on its cable, on its receiver and at another USB port. What the user chose for it is
+/// kept under one name that is the same on all of them, its unit: "mouse:id:288", or "mouse:id:288#2" for the second
+/// one of a model. `device_keys` in the settings tells the unit of every id. A device that never told what it is goes by its id.
 namespace gearapp
+
+/// The name under which everything about this device is kept.
+fn unit_id(d: Device) -> str { d.t.lookup("unit") ?? d.id }
+
+fn unit_of(s: State, id: str) -> str { s.prefs.device_keys.lookup(id) ?? id }
 
 /// What the device itself says it is, the same on every link. Empty while it sleeps or cannot tell.
 fn unit_key(d: Device) -> str {
@@ -26,15 +32,19 @@ fn hand_over(mut ids: Vec<str>, old: str, id: str) -> bool {
     true
 }
 
-/// Passes on what was chosen for a device: its place, its color, its macros and what the app keeps for it.
-fn hand_over_all(mut s: State, old: str, id: str) {
-    if old == id { return }
-    let changed = hand_over(mut s.prefs.device_order, old, id)
-    if hand_over(mut s.prefs.strip_hidden, old, id) { changed = true }
-    // The color stays with both: two of the same model may take turns.
-    if s.prefs.mouse_colors.lookup(old) is .Some(color) && s.prefs.mouse_colors.lookup(id) == .None { s.prefs.mouse_colors.insert(id.clone(), color.clone()); changed = true }
+/// Renames what is kept for a device: its place, its color, its macros and its settings. Where `unit` has something
+/// too, that of `old` is the newer choice.
+fn hand_over_all(mut s: State, old: str, unit: str) {
+    if old == unit { return }
+    let changed = hand_over(mut s.prefs.device_order, old, unit)
+    if hand_over(mut s.prefs.strip_hidden, old, unit) { changed = true }
+    if s.prefs.mouse_colors.lookup(old) is .Some(color) {
+        s.prefs.mouse_colors.insert(unit.clone(), color.clone())
+        let _ = s.prefs.mouse_colors.remove(old)
+        changed = true
+    }
     if s.prefs.mouse_lamps.lookup(old) is .Some(lamps) {
-        s.prefs.mouse_lamps.insert(id.clone(), lamps.clone())
+        s.prefs.mouse_lamps.insert(unit.clone(), lamps.clone())
         let _ = s.prefs.mouse_lamps.remove(old)
         changed = true
     }
@@ -42,36 +52,66 @@ fn hand_over_all(mut s: State, old: str, id: str) {
     for (key, args) in s.prefs.mouse_kept.entries() { if key.starts_with("$old|") { kept.push((key.clone(), args.clone())) } }
     for (key, args) in kept {
         let _ = s.prefs.mouse_kept.remove(key)
-        s.prefs.mouse_kept.insert("$id${key[old.len()..]}", args.clone())
+        s.prefs.mouse_kept.insert("$unit${key[old.len()..]}", args.clone())
         changed = true
     }
     if changed { s.effects.push(.SavePrefs) }
     let links = false
     for l in s.macros.links { if l.device == old { links = true } }
     if !links { return }
-    s.macros.links.retain { l => l.device != id }
-    for i in 0..s.macros.links.len() { if s.macros.links[i].device == old { s.macros.links[i].device = id.clone() } }
+    s.macros.links.retain { l => l.device != unit }
+    for i in 0..s.macros.links.len() { if s.macros.links[i].device == old { s.macros.links[i].device = unit.clone() } }
     s.effects.push(.SaveMacros)
 }
 
-/// Notes what every device is, and gives those that are new here what was chosen for them on another link.
-fn follow_devices(mut s: State, devices: Vec<Device>, before: Vec<Device>) {
-    for d in devices {
-        let known = s.prefs.device_keys.get(d.id) ?? ""
-        let key = unit_key(d)
-        if key.is_empty() { key = known.clone() }
-        if key.is_empty() || (key == known && has_device(before, d.id)) { continue }
-        if key != known { s.prefs.device_keys.insert(d.id.clone(), key.clone()); s.effects.push(.SavePrefs) }
-        let past: Vec<str> = []
-        for (id, other) in s.prefs.device_keys.entries() { if other == key && !has_device(devices, id) { past.push(id.clone()) } }
-        for id in past { hand_over_all(mut s, id, d.id) }
-    }
+/// Versions up to 2.3.5 kept everything under the ids.
+fn adopt_units(mut s: State) {
+    let known: Vec<(str, str)> = []
+    for (id, unit) in s.prefs.device_keys.entries() { known.push((id.clone(), unit.clone())) }
+    for (id, unit) in known { hand_over_all(mut s, id, unit) }
 }
 
-/// The color of the shell, also for the links on which this device is not at the moment.
-fn choose_color(mut s: State, id: str, color: str) {
-    let key = s.prefs.device_keys.get(id) ?? ""
-    let ids: Vec<str> = [id.clone()]
-    for (other, k) in s.prefs.device_keys.entries() { if !key.is_empty() && k == key && !has_device(s.snapshot.devices, other) { ids.push(other.clone()) } }
-    for one in ids { s.prefs.mouse_colors.insert(one.clone(), color.clone()) }
+/// Whether another device, not `d` on its other link, goes by this unit.
+fn unit_taken(devices: Vec<Device>, d: Device, unit: str) -> bool {
+    for other in devices { if other.id != d.id && unit_id(other) == unit && !on_other_link(d, other) { return true } }
+    false
+}
+
+/// `heir`: the unit of the device that has just gone and is this one now, or "". Returns "" while nobody knows.
+fn pick_unit(devices: Vec<Device>, d: Device, known: str, heir: str) -> str {
+    let key = unit_key(d)
+    let pasts: Vec<str> = [heir.clone(), known.clone()]
+    // Mice tell their number late; until then the number they had counts.
+    if key.starts_with("mouse:name:") { for past in pasts { if past.starts_with("mouse:id:") { return past.clone() } } }
+    for past in pasts {
+        if past.is_empty() || !(key.is_empty() || past == key || past.starts_with("$key#")) { continue }
+        if !unit_taken(devices, d, past) { return past.clone() }
+    }
+    if key.is_empty() { return known.clone() }
+    let unit = key.clone()
+    let n: u64 = 1
+    while unit_taken(devices, d, unit) { n += 1; unit = "$key#$n" }
+    move unit
+}
+
+/// Gives every device its unit. `heirs`: the units of devices that changed their link, by their new id.
+fn name_units(mut s: State, mut devices: Vec<Device>, before: Vec<Device>, heirs: Map<str, str>) {
+    // Those that were here keep theirs; newcomers take what is left.
+    for settled in [true, false] {
+        for i in 0..devices.len() {
+            let id = devices[i].id.clone()
+            if has_device(before, id) != settled { continue }
+            let known = s.prefs.device_keys.get(id) ?? ""
+            let heir = heirs.get(id) ?? ""
+            let unit = pick_unit(devices, devices[i], known, heir)
+            if unit.is_empty() { continue }
+            devices[i].t.insert("unit", unit.clone())
+            if unit == known { continue }
+            s.prefs.device_keys.insert(id.clone(), unit.clone())
+            s.effects.push(.SavePrefs)
+            // Kept under its id while it did not tell what it is, or under its name before its number.
+            if known.starts_with("mouse:name:") { hand_over_all(mut s, known, unit) }
+            hand_over_all(mut s, id, unit)
+        }
+    }
 }

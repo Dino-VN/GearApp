@@ -87,8 +87,8 @@ fn tray_tip(s: State) -> str {
 /// The devices in the order the user gave them.
 fn arranged(s: State) -> Vec<Device> {
     let out: Vec<Device> = []
-    for id in s.prefs.device_order { for d in s.snapshot.devices { if d.id == id { out.push(d.clone()) } } }
-    for d in s.snapshot.devices { if !s.prefs.device_order.contains(d.id) { out.push(d.clone()) } }
+    for id in s.prefs.device_order { for d in s.snapshot.devices { if unit_id(d) == id { out.push(d.clone()) } } }
+    for d in s.snapshot.devices { if !s.prefs.device_order.contains(unit_id(d)) { out.push(d.clone()) } }
     out
 }
 
@@ -97,9 +97,12 @@ fn arrange_device(mut s: State, from: u64, before: u64) {
     let count = s.tray_ids.len()
     if from >= count || before > count || before == from || before == from + 1 { return }
     let order: Vec<str> = []
+    let unit = unit_of(s, s.tray_ids[from])
     for i in 0..count + 1 {
-        if i == before { order.push(s.tray_ids[from].clone()) }
-        if i < count && i != from { order.push(s.tray_ids[i].clone()) }
+        if i == before { order.push(unit.clone()) }
+        if i == count { continue }
+        let other = unit_of(s, s.tray_ids[i])
+        if other != unit && !order.contains(other) { order.push(move other) }
     }
     // Devices that are not connected now keep their order behind these.
     for id in s.prefs.device_order { if !order.contains(id) { order.push(id.clone()) } }
@@ -119,7 +122,7 @@ fn tray_text(s: State) -> str {
     let lines: Vec<str> = []
     for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar"), tr(s, "Đã ẩn", "Hidden"), tr(s, "Ẩn", "Hide"), tr(s, "Hiện lại", "Show again")] { lines.push(line.replace("\n", " ")) }
     for d in arranged(s) {
-        let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(d.id) { 8 } else { 0 })
+        let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(unit_id(d)) { 8 } else { 0 })
         let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d)]
         lines.push(std.text.join(line, "\t").replace("\n", " "))
     }
@@ -130,7 +133,7 @@ fn tray_text(s: State) -> str {
 fn tray_actions(mut s: State, actions: u64) -> bool {
     if actions & TRAY_MOVED != 0 { arrange_device(mut s, actions >> 16 & 255, actions >> 24 & 255) }
     if actions & TRAY_PINNED != 0 && (actions >> 16 & 255) < s.tray_ids.len() {
-        let id = s.tray_ids[actions >> 16 & 255].clone()
+        let id = unit_of(s, s.tray_ids[actions >> 16 & 255])
         let kept: Vec<str> = [k.clone() for k in s.prefs.strip_hidden if k != id]
         if kept.len() == s.prefs.strip_hidden.len() { kept.push(move id) }
         s.prefs.strip_hidden = move kept
