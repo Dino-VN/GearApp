@@ -113,9 +113,9 @@ static struct {
     Theme theme;
     int   dpi;
     HFONT strong, plain, glyphs, glyphs_small;
-    HWND  popup;
     Row   rows[MAX_DEVICES + 8];
     int   count;
+    bool  shaped;
 } g_menu;
 
 static int px(int n) { return MulDiv(n, g_menu.dpi, 96); }
@@ -204,19 +204,26 @@ static void measure_row(MEASUREITEMSTRUCT *m) {
     m->itemHeight = (UINT)px(row->kind == ROW_DEVICE ? 54 : row->kind == ROW_LINE ? 9 : 34);
 }
 
+// Gives the window of the menu its shape. Found by its class: with menu animations on, Windows first draws the rows
+// into memory, so their drawing surface does not tell the window until the pointer moves over them.
+static BOOL CALLBACK shape_menu(HWND h, LPARAM unused) {
+    (void)unused;
+    if (GetClassWord(h, GCW_ATOM) != 0x8000) return TRUE;
+    // Windows 11 only: round corners and an outline that fits. Older versions refuse and keep theirs.
+    DWORD round = 2;
+    DwmSetWindowAttribute(h, 33, &round, sizeof round);
+    DwmSetWindowAttribute(h, 34, &g_menu.theme.edge, sizeof g_menu.theme.edge);
+    g_menu.shaped = true;
+    return FALSE;
+}
+
 static void draw_row(const DRAWITEMSTRUCT *d) {
     const Row *row = (const Row *)d->itemData;
     const Theme *t = &g_menu.theme;
     HDC dc = d->hDC;
     int saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT);
-    if (!g_menu.popup && (g_menu.popup = WindowFromDC(dc))) {
-        // Windows 11 only: round corners and an outline that fits. Older versions refuse and keep theirs.
-        DWORD round = 2;
-        COLORREF edge = t->edge;
-        DwmSetWindowAttribute(g_menu.popup, 33, &round, sizeof round);
-        DwmSetWindowAttribute(g_menu.popup, 34, &edge, sizeof edge);
-    }
+    if (!g_menu.shaped) EnumThreadWindows(GetCurrentThreadId(), shape_menu, 0);
     RECT r = d->rcItem;
     fill(dc, r, t->paper);
     if (row->kind == ROW_LINE) {
@@ -291,7 +298,7 @@ static void show_menu(POINT at, int device) {
     g_menu.dpi = (int)GetDpiForWindow(g_tray.hwnd);
     if (g_menu.dpi < 96) g_menu.dpi = 96;
     g_menu.theme = g_tray.labels[LABEL_THEME][0] == '1' ? DARK : LIGHT;
-    g_menu.popup = NULL;
+    g_menu.shaped = false;
     g_menu.count = 0;
     const wchar_t *face = glyph_face();
     g_menu.strong = font(14, FW_SEMIBOLD, L"Segoe UI");
