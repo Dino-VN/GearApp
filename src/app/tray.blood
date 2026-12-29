@@ -1,6 +1,6 @@
 /// Background mode: the icon in the notification area, its menu and its status line. Blood's ui has
-/// no such icon, so Windows gets one from native/tray_win.c and macOS an item in the menu bar from
-/// native/tray_mac.m; elsewhere closing the window quits.
+/// no such icon, so Windows gets one from native/windows/tray.c and macOS an item in the menu bar from
+/// native/macos/tray.m; elsewhere closing the window quits.
 /// Port of src/tray.rs and `GearCore::refresh_tray_tooltip`.
 namespace gearapp
 
@@ -113,7 +113,7 @@ fn strip_switch(s: State) -> str {
     "${(if s.prefs.taskbar_battery { 1u64 } else { 0 }) + if left { 2 } else { 0 }}"
 }
 
-/// The theme, the tooltip, the menu entries, the switch of the taskbar strip and the devices, one per line, as native/tray_win.c takes them.
+/// The theme, the tooltip, the menu entries, the switch of the taskbar strip and the devices, one per line, as native/windows/tray.c takes them.
 fn tray_text(s: State) -> str {
     let empty = tr(s, if s.snapshot.scanning { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào" }, if s.snapshot.scanning { "Scanning for devices…" } else { "No devices found" })
     let lines: Vec<str> = []

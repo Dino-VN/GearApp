@@ -163,12 +163,13 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 ```
 
 - `src/app`: trạng thái, thiết lập, cập nhật và tác vụ nền
-- `src/devices`: nhận USB và giao thức chuột
-- `src/providers/keyboard`: giao thức bàn phím
+- `src/devices`: nhận USB, chung cho mọi thiết bị
+- `src/devices/mouse`: giao thức chuột
+- `src/devices/keyboard`: giao thức bàn phím
 - `src/models`: mô hình 3D, màu vỏ và ảnh của chuột
 - `assets/photos`: ảnh sản phẩm, tên file là `<dòng chuột>-<màu>.webp`. Ứng dụng tải ảnh từ thư mục này khi cần rồi giữ lại trên máy
 - `src/ui`: giao diện
-- `native`: phần C và Objective-C cho taskbar, menu bar, thanh tiêu đề và lần mở đầu tiên
+- `native`: phần C và Objective-C, chia theo `windows` (taskbar, thanh tiêu đề, lần mở đầu tiên), `macos` (menu bar) và `common` (dùng chung)
 - `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1) và [macOS](packaging/macos/build-dmg.sh)
 - `scripts/release.sh`: kiểm tra, build và phát hành một phiên bản bằng một lệnh
 

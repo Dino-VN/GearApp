@@ -20,9 +20,6 @@ fn mouse_macro_room(d: Device) -> u64 {
     }
 }
 
-/// How often a mouse can play a macro for one click.
-fn mouse_macro_times(d: Device) -> u64 { match txt(d, "usb_kind") { "BitMouse" => 99, "Shark" => 255, _ => 250 } }
-
 /// How much of that room a macro takes. Long waits cost an Attack Shark a second place.
 fn mouse_macro_need(d: Device, m: Macro) -> u64 {
     let n: u64 = 0

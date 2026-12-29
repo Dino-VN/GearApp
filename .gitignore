@@ -5,7 +5,7 @@ tools/*/target
 *.glb
 /models-raw/
 .gearapp-keys.env
-/native/vault_shares.inc
+/native/common/vault_shares.inc
 /dist
 
 .env

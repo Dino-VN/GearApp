@@ -13,7 +13,7 @@ if (-not [IO.File]::ReadAllText("$root\src\app\updater.blood").Contains("CURRENT
 $null = New-Item -ItemType Directory -Force $out
 
 if (-not $SkipBuild) {
-    $shares = "$root\native\vault_shares.inc"
+    $shares = "$root\native\common\vault_shares.inc"
     Push-Location $root
     try {
         & $Python scripts\vault-key.py

@@ -148,11 +148,6 @@ fn slider_ticks(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: [f32],
 }
 
 // Simple helpers without a palette argument.
-fn chip(s: State, mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
-    let p = pal(s)
-    choice(mut v, key, label_for(s, label), active, .Hug, 30.0, p, move msg)
-}
-
 fn heading(s: State, mut v: ui.View<Msg>, key: str, label: str) {
     say(mut v, key, label_for(s, label), 13.5, F_SEMI, tone(s, 0x20332f, 0xedf3f1))
 }

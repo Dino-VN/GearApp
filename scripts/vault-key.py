@@ -1,4 +1,4 @@
-"""Writes native/vault_shares.inc for a release build, from GEARAPP_MODEL_KEY or .gearapp-keys.env.
+"""Writes native/common/vault_shares.inc for a release build, from GEARAPP_MODEL_KEY or .gearapp-keys.env.
 
 Never print the key. Delete the written file after the build; git ignores it.
 """
@@ -8,7 +8,7 @@ import secrets
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "native" / "vault_shares.inc"
+OUT = ROOT / "native" / "common" / "vault_shares.inc"
 
 
 def key() -> bytes:

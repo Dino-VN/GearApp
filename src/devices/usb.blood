@@ -23,7 +23,7 @@ shareable extern service Usb {
     fn free(head: u64) = "hid_free_enumeration"
     fn open(path: u64) -> u64 = "hid_open_path"
     fn close(h: u64) = "hid_close"
-    // Windows only, see native/usb_win.c.
+    // Windows only, see native/windows/usb.c.
     fn mark() -> u64 = "gearapp_usb_mark"
     fn idle() -> u64 = "gearapp_usb_idle"
     // macOS only: seconds without any input (kind 0xffffffff) in this session (state 0).

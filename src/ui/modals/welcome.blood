@@ -3,7 +3,7 @@
 // taskbar, the icon beside the clock, the corner where alerts come up. A card beside it says what that is, and its switches
 // act on the real thing in the light.
 //
-// native/intro_win.c gives the window, the blurred screen behind it and the places of those things. Where there is no
+// native/windows/intro.c gives the window, the blurred screen behind it and the places of those things. Where there is no
 // such stage, `welcome_layer` shows the same cards inside the app.
 // The choices are the preferences of the settings window: who updates finds what they had chosen before.
 namespace gearapp

@@ -22,14 +22,14 @@ export LIBRARY_PATH="$PWD/$OUT/libs"
 MACOSX_DEPLOYMENT_TARGET="$(cat packaging/macos/minimum-macos)"
 export MACOSX_DEPLOYMENT_TARGET
 
-trap 'rm -f native/vault_shares.inc' EXIT
+trap 'rm -f native/common/vault_shares.inc' EXIT
 if [ -n "${GEARAPP_MODEL_KEY:-}" ] || [ -f .gearapp-keys.env ]; then
   python3 scripts/vault-key.py
 else
   echo "build-dmg: no GEARAPP_MODEL_KEY, the app will show no 3D models"
 fi
 blood build gearapp.main --release ${FLAGS[@]+"${FLAGS[@]}"} -o "$OUT/gearapp"
-rm -f native/vault_shares.inc
+rm -f native/common/vault_shares.inc
 lipo "$OUT/gearapp" -verify_arch "$ARCH"
 vtool -show-build "$OUT/gearapp"
 vtool -show-build "$OUT/gearapp" | grep -q "minos $MACOSX_DEPLOYMENT_TARGET\$" || { echo "build-dmg: not built for macOS $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }

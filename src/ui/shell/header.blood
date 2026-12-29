@@ -5,7 +5,7 @@ const HEADER_H: f32 = 55.0
 
 fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(p.paper) })
-    // Room for the three buttons of macOS, which native/tray_mac.m centres in this bar.
+    // Room for the three buttons of macOS, which native/macos/tray.m centres in this bar.
     let left = if std.os.target() is .MacOs { 90.0 } else { 20.0 }
     v.stack("header", ui.Box { style: bar, h: px(HEADER_H) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEADER_H - 1.0, 8000.0, 1.0), fill: p.edge })

@@ -6,7 +6,7 @@ name: macOS build
 on:
   workflow_dispatch:
   pull_request:
-    paths: &files [native/*_mac*, packaging/macos/minimum-macos, packaging/macos/libs.sh, package.lock, scripts/install-blood.sh]
+    paths: &files [native/macos/**, packaging/macos/minimum-macos, packaging/macos/libs.sh, package.lock, scripts/install-blood.sh]
   push:
     branches: [v2]
     paths: *files
@@ -36,9 +36,9 @@ jobs:
         run: |
           ui="$(dirname "$(find "$HOME" -name shell_mac.m -not -path '*/Trash/*' 2>/dev/null | head -1)")"
           oldest="$(cat packaging/macos/minimum-macos)"
-          for f in native/tray_mac.m "$ui"/shell_mac.m "$ui"/metal_mac.m "$ui"/a11y_mac.m; do
+          for f in native/macos/tray.m "$ui"/shell_mac.m "$ui"/metal_mac.m "$ui"/a11y_mac.m; do
             echo "$f"
-            clang -fsyntax-only -std=c23 -fobjc-arc -mmacosx-version-min="$oldest" -Werror=unguarded-availability -Werror=unguarded-availability-new -I native -I "$ui" -I "$ui/.." "$f"
+            clang -fsyntax-only -std=c23 -fobjc-arc -mmacosx-version-min="$oldest" -Werror=unguarded-availability -Werror=unguarded-availability-new -I "$ui" -I "$ui/.." "$f"
           done
           # Before macOS 15 the shaders are compiled from source when the app starts.
           cat "$ui/ui_types.metal.inc" "$ui/shaders.metal.inc" > "$RUNNER_TEMP/shaders.metal"

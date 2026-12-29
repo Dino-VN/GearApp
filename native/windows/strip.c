@@ -14,7 +14,7 @@
 // the taskbar. At rest nothing is drawn.
 //
 // It never covers anything but free taskbar: where the app buttons leave too little room, a "more" button stands
-// for the rest and opens the panel (panel_win.c). It lies directly above the taskbar, so whatever covers that
+// for the rest and opens the panel (panel.c). It lies directly above the taskbar, so whatever covers that
 // covers the strip too, and it is hidden while the taskbar is. Devices can be dragged into another order,
 // or onto the "more" button, which appears for that: then only the panel shows them.
 #define COBJMACROS
@@ -25,7 +25,7 @@
 #include <uxtheme.h>
 #include <ole2.h>
 #include <uiautomation.h>
-#include "paint_win.h"
+#include "paint.h"
 #include "strip.h"
 
 #define LOOK_MS 120u

@@ -45,11 +45,6 @@ fn pos(x: f32, y: f32) -> ui.Box {
     ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }
 }
 
-// `.absolute().right(r).bottom(b)` for a stack child.
-fn pos_br(r: f32, b: f32) -> ui.Box {
-    ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: r, bottom: b } }
-}
-
 // `.absolute().bottom(b)` centered horizontally.
 fn pos_bc(b: f32) -> ui.Box {
     ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: b } }
@@ -157,13 +152,6 @@ fn segmented<Msg>(mut v: ui.View<Msg>, key: str, g: SegStyle, labels: [str], ico
             }
         }
     }
-}
-
-// Compact segments with widths taken from the labels.
-fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
-    let ws: Vec<f32> = []
-    for l in labels { ws.push(std.f32.ceil(v.measure_text(l, font(12.5, F_SEMI))) + 18.0) }
-    segmented(mut v, key, SegStyle {}, labels, [], ws, sel, p.inset, p, pick)
 }
 
 // Compact segments sharing `w` equally.

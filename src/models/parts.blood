@@ -12,7 +12,6 @@ const PART_DPI_UP: u8 = 7
 const PART_PROFILE: u8 = 8
 const PART_SHELL: u8 = 9
 const PART_BASE: u8 = 10
-const PART_COUNT: u64 = 11
 const PART_NONE: u8 = 255
 // On the G403 and the G102, which have no buttons with these numbers.
 const G403_LIGHT: u8 = 6

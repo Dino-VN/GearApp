@@ -6,7 +6,7 @@
 // of a ring, a right click or dragging it below the others hides a device: it leaves the menu bar and waits in a part of
 // the panel that opens with a click.
 //
-// Same interface as tray_win.c. Everything runs on the main thread: Blood's event loop delivers the events and timers.
+// Same interface as native/windows/tray.c. Everything runs on the main thread: Blood's event loop delivers the events and timers.
 #import <Cocoa/Cocoa.h>
 #import <CoreImage/CoreImage.h>
 #import <QuartzCore/QuartzCore.h>
@@ -14,7 +14,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include "tray_icon_mac.h"
+#include "tray_icon.h"
 
 enum { ACT_OPEN = 1, ACT_RESCAN = 2, ACT_QUIT = 4, ACT_SETTINGS = 8 };
 #define ACT_DEVICE 256ull       // Times the place of a device, counted from 1.
@@ -964,7 +964,7 @@ static void keep_dock(void) {
     else if (g_tray.item && now - g_seen > 0.5) in_dock(NO);
 }
 
-// `text` as tray_win.c takes it. Returns 1 when the item is there.
+// `text` as native/windows/tray.c takes it. Returns 1 when the item is there.
 int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
     @autoreleasepool {
         if (!NSApp) return 0;
@@ -1016,7 +1016,7 @@ void gearapp_tray_remove(void) {
     }
 }
 
-// ---- The stage of the first start, see intro_win.c
+// ---- The stage of the first start, see native/windows/intro.c
 
 static NSWindow *stage(void) {
     for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"GearApp intro"]) return w;

@@ -8,7 +8,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
-#include "paint_win.h"
+#include "paint.h"
 #include "strip.h"
 
 #define ACTIONS 3

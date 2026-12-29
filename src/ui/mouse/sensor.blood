@@ -1,11 +1,6 @@
 // Mouse performance inspector, port of src/ui/mouse/performance.rs.
 namespace gearapp
 
-fn sensor_is(d: Device, names: [str]) -> bool {
-    for name in names { if txt(d, "sensor") == name { return true } }
-    false
-}
-
 fn set_flag(d: Device, op: str, enabled: bool) -> Msg { write(d, op, "{\"enabled\":$enabled}") }
 
 // One report interval: "0.250 ms", "1.0 ms".

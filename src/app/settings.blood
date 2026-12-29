@@ -1,8 +1,6 @@
 /// Persistent user preferences. Port of src/settings.rs.
 namespace gearapp.settings
 
-pub const DEFAULT_LANG: str = "vi"
-
 /// An error report that went out: its code, the name of its `ReportKind`, what it was about and when (seconds since 1970).
 @derive(std.Json, Eq, Show)
 pub struct SentReport { pub code: str = "", pub kind: str = "", pub about: str = "", pub at: u64 = 0 }
