@@ -50,6 +50,8 @@ struct Core {
     /// Written, but not complete yet, and the list of devices it waits for.
     waiting: Option<WaitingReport> = .None
     usb_list: str = ""
+    /// The devices last written down for the report of a crash.
+    noted: str = ""
     /// Where the program is, for reports.
     place: str = ""
     outbox: Vec<Request> = []
@@ -309,6 +311,11 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
         }
         .Travel { id, um10 } => for i in 0..s.snapshot.devices.len() { if s.snapshot.devices[i].id == id { s.snapshot.devices[i].n.insert("travel_um10", um10) } }
         .Plugged { list } => core.usb_list = move list
+        .Missing { id, why, facts } => if core.reports_on && s.prefs.send_reports && !s.prefs.missing_told.contains(id) {
+            s.prefs.missing_told.push(id)
+            s.effects.push(.SavePrefs)
+            s.faults.push(Fault { kind: .Missing, text: why, detail: facts })
+        }
         .Rejected { id, op } => {
             core.writes.forget(id)
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
@@ -451,10 +458,7 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             s.news_asked = false
             show_toast(mut s, tr(s, "Không tải được. Kiểm tra mạng rồi thử lại.", "Could not load it. Check your connection and try again."))
         }
-        .Reported { gone } => {
-            s.reporting = false
-            show_toast(mut s, if gone { tr(s, "Đã gửi báo cáo lỗi. Cảm ơn bạn!", "Report sent. Thank you!") } else { tr(s, "Chưa gửi được. GearApp sẽ gửi lại khi có mạng.", "Could not send it yet. GearApp tries again once you are online.") })
-        }
+        .Reported { code, text, end } => core.on_reported(mut s, code, text, end)
         .InstallFailed { message, detail } => {
             announce(mut s, message, true)
             if update_fault(message, detail) is .Some(fault) { s.faults.push(fault) }
@@ -465,11 +469,15 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
 
 fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys, TraySys, ReportSys, std.sys.Random, std.sys.Clock } {
     for effect in std.mem.take(mut s.effects) {
+        // A file dialog holds the main loop for as long as somebody likes.
+        if effect is .ExportMacro | .ExportMacros | .ImportMacros { ReportSys.beat(0) }
         match effect {
             .SavePrefs => save_prefs(mut s)
-            .SaveMacros => if !core.setup.force_demo && !save_macros(s.macros) {
+            .SaveMacros => if !core.setup.force_demo {
+                let why = save_macros(s.macros)
+                if why.is_empty() { continue }
                 announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true)
-                s.faults.push(Fault { kind: .File, text: "Cannot save the macro library", shown: s.message.clone() })
+                s.faults.push(Fault { kind: .File, text: "Cannot save the macro library", detail: why, shown: s.message.clone() })
             }
             .ExportMacro => export_macros(mut s, false)
             .ExportMacros => export_macros(mut s, true)
@@ -495,7 +503,7 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 s.news_asked = true
                 core.jobs.push(.News)
             }
-            .SendReport => core.send_report(mut s, if s.report_topic == .Update { gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "") } else { "" }, now)
+            .SendReport => core.send_report(mut s, if s.report_topic == .Update { "${core.place}\n${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}" } else { "" }, now)
             .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, tr(s, "Đã sao chép", "Copied")) } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
             .OpenLink => { let _ = gearapp.process.open(std.mem.take(mut s.link)) }
             .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
@@ -512,6 +520,20 @@ fn test_notice(s: State) -> Notice {
         }
     }
     dpi_notice(s, "ATK X1 Ultra Max 2.0", 1, 800)
+}
+
+/// Tells of a settings or macro file that cannot be understood; a copy of it stays.
+fn check_files(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if macros_path() is .Some(path) && macros_broken(std.sys.Fs.read_text(path) ?? "") {
+        announce(mut s, tr(s, "Thư viện macro bị hỏng nên không đọc được. Bản cũ được giữ ở macros.json.bak.", "The macro library is damaged and could not be read. The old file is kept as macros.json.bak."), true)
+        s.faults.push(Fault { kind: .File, text: "The macro library is damaged", shown: s.message.clone() })
+    }
+    let raw = gearapp.settings.damaged_settings()
+    if raw.is_empty() { return }
+    // Who had switched the reports off did not switch them on by losing the file.
+    if raw.replace(" ", "").contains("\"send_reports\":false") { s.prefs.send_reports = false }
+    announce(mut s, tr(s, "Cài đặt bị hỏng nên đã trở về mặc định. Bản cũ được giữ ở settings.json.bak.", "The settings are damaged and were reset. The old file is kept as settings.json.bak."), true)
+    s.faults.push(Fault { kind: .File, text: "The settings are damaged", shown: s.message.clone() })
 }
 
 fn save_prefs(mut s: State) needs { std.sys.Env, std.sys.Fs } {

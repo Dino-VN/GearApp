@@ -12,6 +12,9 @@ const WAKE_POLL: u64 = 1500 * MS
 const SETTLE_MS: i64 = 120
 const RETRY_WAIT: u64 = 2500 * MS
 const RETRY_MOST: u64 = 3
+/// Out of the list twice in a row, this long apart, a device counts as missing: a sleeping one was used by then.
+const STRANGER_POLL: u64 = 300_000 * MS
+const STRANGER_IDLE_MS: u64 = 60_000
 const LISTEN_POLL: u64 = 200 * MS
 
 enum HidEvent {
@@ -21,6 +24,8 @@ enum HidEvent {
     Travel { id: str, um10: u64 }
     /// A command the driver refused or the device did not accept.
     Rejected { id: str, op: str }
+    /// Mice or keyboards of known brands that stay out of the list although somebody uses the computer.
+    Missing { id: str, why: str, facts: str }
     /// What is plugged in, for a report about a device that is not found.
     Plugged { list: str }
 }
@@ -172,6 +177,8 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     // Something plugged in that said nothing yet gets a few more chances.
     let retries = 0u64
     let next_retry = std.sys.Clock.now() + RETRY_WAIT
+    let next_strangers = std.sys.Clock.now() + STRANGER_POLL
+    let strange: Vec<str> = []
     loop {
         let raw: Vec<Request> = []
         let closed = false
@@ -274,6 +281,19 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                 if usb_topology() != seen { rescan = true; retries = 0 }
             }
         }
+        if live.h == 0 && std.sys.Clock.now() >= next_strangers {
+            next_strangers = std.sys.Clock.now() + STRANGER_POLL
+            // On Linux a device that does not open only lacks a rule of the system.
+            let barred = snapshot.notice == NEEDS_ACCESS || (std.os.target() is .Linux && !snapshot.notice.is_empty())
+            if !barred && usb_idle() < STRANGER_IDLE_MS {
+                let now_strange: Vec<str> = []
+                for one in usb_strangers(snapshot.devices) {
+                    if strange.contains(one.id) { let _ = events.send(.Missing { id: one.id.clone(), why: one.why.clone(), facts: stranger_facts(one.id) }) }
+                    now_strange.push(one.id.clone())
+                }
+                strange = move now_strange
+            }
+        }
         if !rescan && live.h == 0 && retries < RETRY_MOST && std.sys.Clock.now() >= next_retry {
             retries += 1
             next_retry = std.sys.Clock.now() + RETRY_WAIT * (retries + 1)
@@ -335,7 +355,7 @@ enum UpdateEvent {
     Installed { version: str, program: str }
     InstallFailed { message: str, detail: str }
     /// Somebody waits for what became of the report.
-    Reported { gone: bool }
+    Reported { code: str, text: str, end: Outcome }
     News { news: Option<News> }
     NewsFailed
 }
@@ -362,11 +382,13 @@ fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<Updat
             } catch { gearapp.updater.UpdateError { message, detail } => UpdateEvent.InstallFailed { message, detail } }
             .Report { report, own } => {
                 write_report(report, reports, home)
-                let gone = send_reports(reports, own)
-                if report.kind != .User { continue }
-                UpdateEvent.Reported { gone }
+                // The one somebody waits for goes first and does not pay for another.
+                let end = send_file(reports, report_file(report))
+                if report.kind == .User { let _ = events.send(.Reported { code: report_code(report.id), text: report.text.clone(), end }) }
+                if end != .Waits { send_reports(reports, own) }
+                continue
             }
-            .SendReports { own } => { let _ = send_reports(reports, own); continue }
+            .SendReports { own } => { send_reports(reports, own); continue }
         }
         let _ = events.send(move event)
     }

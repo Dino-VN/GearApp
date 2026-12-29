@@ -23,7 +23,7 @@ fn topic_label(s: State, t: ReportTopic) -> str {
 fn topic_note(s: State, t: ReportTopic) -> str {
     match t {
         .Missing => tr(s, "Gửi kèm tên và mã của mọi chuột, bàn phím và thiết bị USB, Bluetooth tương tự đang nối với máy, và GearApp có mở được không.", "Sends the names and IDs of all mice, keyboards and similar USB or Bluetooth devices on this computer, and whether GearApp can open them.")
-        .Device => tr(s, "Gửi kèm mã USB, firmware, kiểu kết nối và các thiết lập của thiết bị đang kết nối, như DPI và đèn.", "Sends the USB IDs, firmware, connection and settings of the connected devices, such as DPI and lights.")
+        .Device => tr(s, "Gửi kèm các thiết lập của thiết bị đang kết nối, như DPI và đèn.", "Sends the settings of the connected devices, such as DPI and lights.")
         .Macro => tr(s, "Gửi kèm số bước của từng macro và thiết bị nào đã nhận. Không gửi tên hay nội dung macro.", "Sends how many steps each macro has and which devices hold it. Never the names or what is in them.")
         .Update => tr(s, "Gửi kèm trạng thái cập nhật và nơi đặt GearApp.", "Sends the state of the update and where GearApp is.")
         .Look => tr(s, "Gửi kèm ngôn ngữ, chủ đề và tình trạng tải mô hình 3D, ảnh.", "Sends the language, theme and whether the 3D model and photo were loaded.")
@@ -85,11 +85,8 @@ fn topic_facts(s: State, t: ReportTopic, place: str) -> str {
     let out = if s.demo { "demo mode\n" } else { "" }
     match t {
         .Device => { for d in s.snapshot.devices { out.push(device_facts(d)) } }
-        .Macro => {
-            out.push(macro_facts(s.macros))
-            for d in s.snapshot.devices { out.push("${d.name}: ${driver_facts(d)}\n") }
-        }
-        .Update => out.push("${update_facts(s)}$place")
+        .Macro => out.push(macro_facts(s.macros))
+        .Update => out.push("${update_facts(s)}$place\n")
         .Look => out.push(look_facts(s))
         .Missing | .Other => {}
     }
@@ -115,6 +112,11 @@ fn Core.send_report(mut core: Core, mut s: State, place: str, now: u64) needs { 
         return
     }
     s.reporting = !core.report(mut s, .User, text, topic_facts(s, s.report_topic, place)).is_empty()
+}
+
+/// The app ends: what still waits for the list goes without it.
+fn Core.end_reports(mut core: Core, mut s: State) needs { std.sys.Random, std.sys.Clock } {
+    if core.waiting is .Some(w) { core.finish_report(mut s, w.until) }
 }
 
 fn Core.finish_report(mut core: Core, mut s: State, now: u64) needs { std.sys.Random, std.sys.Clock } {

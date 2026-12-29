@@ -3,7 +3,7 @@ namespace gearapp
 fn sent(kind: str, about: str, at: u64) -> gearapp.settings.SentReport { gearapp.settings.SentReport { code: "A", kind: kind.clone(), about: about.clone(), at } }
 
 test "a report has a code, no name of the person and is one issue for one fault" {
-    let r = Report { id: "1a2b3c4d5e6f708192a3b4c5d6e7f809", kind: .Update, text: "no: /Users/mai/Downloads/x", log: "C /Users/mai \"q\"\nline", devices: ["ATK A9"], place: "/Users/mai/GearApp.app" }
+    let r = Report { id: "1a2b3c4d5e6f708192a3b4c5d6e7f809", kind: .Update, text: "no: /Users/mai/Downloads/x", log: "C /Users/mai \"q\"\nline", devices: "ATK A9", place: "/Users/mai/GearApp.app" }
     let lines = report_envelope(r, "9.0.0", "15.1", "/Users/mai", 1_800_000_000).split("\n")
     assert lines.len() == 4 && !lines[2].contains("mai")
     assert lines[1] == "{\"type\":\"event\",\"length\":${lines[2].len()}}"
@@ -91,7 +91,8 @@ test "a refused command is reported once the device proved to be awake, without 
             assert s.prefs.sent_reports[0].about == "ATK A9 refused SetPollingRate" && s.message.contains(s.prefs.sent_reports[0].code)
             core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate" }, FAULT_WAIT * 2)
             core.report_faults(mut s, FAULT_WAIT * 4)
-            assert core.jobs.len() == 1
+            // The same again is not sent, but the window still names its code.
+            assert core.jobs.len() == 1 && s.message.contains(s.prefs.sent_reports[0].code)
         }
     }
 }
@@ -103,9 +104,133 @@ test "reports wait in a folder, and those of the app are thrown away when it may
         let dir = t.path().clone()
         write_report(Report { id: "00112233445566778899aabbccddeeff", kind: .Crash, text: "blood trap" }, dir, "")
         assert std.sys.Fs.exists("$dir/crash-00112233$REPORT_END")?
-        assert send_reports(dir, false)
+        send_reports(dir, false)
+        assert send_file(dir, "user-1$REPORT_END") == .Lost
         // Something on Windows can leave a .tmp of its own beside a file just written.
         for f in std.sys.Fs.list(dir)? { assert !f.name.ends_with(REPORT_END) }
+    }
+}
+
+test "a report counts as sent only when the server took it" {
+    assert outcome(200) == .Sent && outcome(429) == .Waits && outcome(503) == .Waits && outcome(400) == .Lost && outcome(403) == .Lost
+    provide { std.sys.Host } {
+        for end in [Outcome.Sent, Outcome.Waits, Outcome.Lost] {
+            let core = Core { reports_on: true }
+            let s = State { reporting: true }
+            let code = core.report(mut s, .User, "nút không chạy", "")
+            core.on_update(mut s, .Reported { code: code.clone(), text: "nút không chạy", end })
+            assert !s.reporting && s.prefs.sent_reports.is_empty() == (end == .Lost) && s.report_text == if end == .Lost { "nút không chạy" } else { "" }
+        }
+    }
+}
+
+test "a crash is reported with the version and the devices of its own run" {
+    let log = "${NOTE_VERSION}2.3.1\n${NOTE_DEVICES}ATK A9\n${NOTE_DEVICES}ATK A9; Akko X\nnoise\nblood trap: x at a.blood:3\n"
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true, place: "C:/x" }
+        let s = State {}
+        let code = core.report(mut s, .Crash, crash_reason(log), log)
+        assert code.len() == 8
+        let .Report { report, .. } = core.jobs[0] else { assert false; return }
+        assert report.version == "2.3.1" && report.devices == "ATK A9; Akko X" && report.log == "blood trap: x at a.blood:3\n" && report.place.is_empty()
+        assert report_envelope(report, "9.0.0", "", "", 1).contains("gearapp@2.3.1")
+    }
+}
+
+test "a crash is written down at once, even when the app will not live long" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-crash")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let dir = t.path().clone()
+        let core = Core { reports_on: true, setup: TestSetup { force_demo: true } }
+        let s = State {}
+        let code = core.report_crash(mut s, "blood trap: x at a.blood:3\n", dir, "")
+        assert code.len() == 8 && core.jobs.is_empty() && std.sys.Fs.exists("$dir/crash-$code$REPORT_END")?
+        assert core.report_crash(mut s, "", dir, "").is_empty()
+        // A computer that is never online does not collect them for ever.
+        for i in 0..30u64 { write_report(Report { id: "${10_000_000 + i}", kind: .Device, text: "x" }, dir, "") }
+        let n: u64 = 0
+        for f in std.sys.Fs.list(dir)? { if f.name.ends_with(REPORT_END) { n += 1 } }
+        assert n == REPORTS_WAITING
+    }
+}
+
+test "damaged files are kept, told of, and do not switch the reports on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-damaged")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let home = t.path().clone()
+        let map = std.sys.EnvMap.from([("HOME", home.clone()), ("APPDATA", home.clone())])?
+        provide { std.sys.Env.Fixed(move map) } {
+            let fine = State {}
+            check_files(mut fine)
+            assert fine.faults.is_empty()
+            let .Some(path) = gearapp.settings.settings_path() else { assert false; return }
+            let .Some(macros) = macros_path() else { assert false; return }
+            std.sys.Fs.make_dir_all(gearapp.settings.config_dir() ?? "")?
+            std.sys.write_text(path, "{\"send_reports\": false, \"language\": ")?
+            std.sys.write_text(macros, "{\"macros\": [")?
+            let s = State { prefs: gearapp.settings.AppSettings.load() }
+            check_files(mut s)
+            assert s.faults.len() == 2 && !s.prefs.send_reports && s.message_error
+            assert std.sys.Fs.read_text("$path.bak")?.contains("language")
+            assert save_macros(s.macros).is_empty()
+        }
+    }
+}
+
+test "a hang counts unless the app went on" {
+    let start = "${NOTE_VERSION}2.3.1\n"
+    let hang = "gearapp hang: the main loop is silent\n  gearapp.exe+0x12\n  gearapp.exe+0x99\n"
+    assert hang_log("$start$hang") == hang && hang_log("$start${hang}gearapp hang over\n").is_empty() && hang_log("$start${hang}gearapp hang over\n$hang") == hang
+    assert hang_group(hang) == "hang gearapp.exe+0x12"
+    assert hang_group("gearapp hang: x\n0   gearapp    0x0000000102 on_hang + 64\n1   libc.dylib 0x01 _sig + 5\n2   gearapp    0x0000000103 draw_page + 120\n") == "hang gearapp draw_page"
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-hang")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let core = Core { reports_on: true, setup: TestSetup { force_demo: true } }
+        let s = State {}
+        let code = core.report_crash(mut s, "$start$hang", t.path(), "")
+        assert std.sys.Fs.exists("${t.path()}/hang-$code$REPORT_END")? && s.prefs.sent_reports[0].about == "hang gearapp.exe+0x12"
+        // A crash after it is the better reason.
+        assert core.report_crash(mut s, "$start${hang}blood trap: x at a.blood:3\n", t.path(), "").len() == 8 && s.prefs.sent_reports[0].kind == "crash"
+    }
+}
+
+fn hid(id: str, vid: u64, page: u64, usage: u64, kind: str) -> SeenHid { SeenHid { id: id.clone(), vid, page, usage, kind: kind.clone(), name: "X" } }
+
+test "a device of a known brand that stays out of the list is reported once" {
+    let mouse = [hid("373B:11FE", 0x373b, 1, 2, "COMPX"), hid("373B:11FE", 0x373b, 0xff04, 2, "COMPX")]
+    let none: Vec<Device> = []
+    assert strangers(mouse, none) == [Stranger { id: "373B:11FE", why: "373B:11FE 'X' (mouse) never answered" }]
+    assert strangers(mouse, [Device { id: "a", kind: "mouse" }]).is_empty() && strangers(mouse, [Device { id: "a", kind: "keyboard" }]).len() == 1
+    let fresh = [hid("1D57:0001", 0x1d57, 1, 2, ""), hid("1D57:0001", 0x1d57, 0xff00, 1, "")]
+    assert strangers(fresh, [Device { id: "a", kind: "mouse" }]) == [Stranger { id: "1D57:0001", why: "1D57:0001 'X' is not known" }]
+    // Headsets and the like, and other brands.
+    assert strangers([hid("1D57:0002", 0x1d57, 0xff00, 1, "")], none).is_empty()
+    assert strangers([hid("1234:0001", 0x1234, 1, 2, ""), hid("1234:0001", 0x1234, 0xff00, 1, "")], none).is_empty()
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        for _ in 0..2u64 { core.on_hid(mut s, .Missing { id: "1D57:0001", why: "1D57:0001 'X' is not known", facts: "f" }, 0); core.report_faults(mut s, 0) }
+        assert core.jobs.len() == 1 && s.prefs.missing_told.len() == 1 && s.prefs.sent_reports[0].kind == "missing"
+        s.prefs.send_reports = false
+        core.on_hid(mut s, .Missing { id: "1D57:0009", why: "w", facts: "" }, 0)
+        assert s.faults.is_empty() && s.prefs.missing_told.len() == 1
+    }
+}
+
+test "the home folder is known on every system" {
+    provide { std.sys.Host } { assert home_dir().len() > 3 }
+}
+
+test "what waits for the list of devices still goes out when the app ends" {
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State { report_text: "không thấy chuột", report_topic: .Missing }
+        core.send_report(mut s, "", 0)
+        core.end_reports(mut s)
+        assert core.jobs.len() == 1 && core.waiting is .None
     }
 }
 

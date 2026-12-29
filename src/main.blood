@@ -5,6 +5,7 @@ struct Options {
     background: bool = false
     relaunch: bool = false
     reports: bool = true
+    hang: bool = false
     size: ui.app.Size = ui.app.Size.new(1000.0, 701.0)
     setup: TestSetup = TestSetup {}
 }
@@ -17,6 +18,7 @@ fn read_options() -> Options needs { std.sys.Env } {
     // A trial run reports only to try the reports themselves; "off" is for the CI.
     let trial = std.sys.Env.var("GEARAPP_TRY_REPORTS") ?? ""
     o.reports = trial != "off" && (!o.setup.force_demo || !trial.is_empty())
+    o.hang = trial == "hang"
     if o.setup.force_demo {
         o.setup.initial_view = std.sys.Env.var("GEARAPP_INITIAL_VIEW") ?? ""
         o.setup.dark = (std.sys.Env.var("GEARAPP_DARK_MODE") ?? "0") == "1"
@@ -61,10 +63,13 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     core.reports_on = o.reports
     core.place = std.sys.Process.self_path() ?? ""
     core.start(mut s)
+    if !o.setup.force_demo { check_files(mut s) }
     if core.reports_on {
-        let code = if crashed.is_empty() { "" } else { core.report(mut s, .Crash, crash_reason(crashed), crashed) }
-        if code.is_empty() { core.jobs.push(.SendReports { own: s.prefs.send_reports }) } else {
-            show_toast(mut s, tr(s, "Lần trước GearApp bị đóng do lỗi. Đã gửi báo cáo, mã $code.", "GearApp closed because of an error last time. Reported as $code."))
+        let code = core.report_crash(mut s, crashed, reports_dir(), home_dir())
+        let _ = jobs.send(.SendReports { own: s.prefs.send_reports })
+        if !code.is_empty() {
+            show_toast(mut s, if crash_reason(crashed).is_empty() { tr(s, "Lần trước GearApp bị treo. Mã báo cáo: $code.", "GearApp stopped answering last time. Report code: $code.") }
+                else { tr(s, "Lần trước GearApp bị đóng do lỗi. Mã báo cáo: $code.", "GearApp closed because of an error last time. Report code: $code.") })
         }
     }
     let shown = false
@@ -81,6 +86,8 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         }
         // On the screen is enough: who quits half way is not asked again at every start.
         if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
+        ReportSys.beat(1)
+        if o.hang && shown { ReportSys.hang() }
         let now = std.sys.Clock.now()
         let changed = core.turn(mut s, now)
         news_drop(mut s)
@@ -88,6 +95,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         while move updates.try_recv() is .Ok(event) { core.on_update(mut s, move event); changed = true }
         while move news.try_recv() is .Ok(one) { take_model(mut s, move one); changed = true }
         while move photos.try_recv() is .Ok(photo) { take_photo(mut s, move photo); changed = true }
+        core.note_devices()
         core.report_faults(mut s, now)
         core.finish_report(mut s, now)
         core.check_updates_when_due(mut s, now)
@@ -132,9 +140,13 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
     }
     if s.effects.contains(.SaveMacros) && !o.setup.force_demo { let _ = save_macros(s.macros) }
+    // What is left waits for the other tasks, which may take a while.
+    ReportSys.beat(0)
     stop_live(mut s)
     for raw in s.queue { let _ = requests.send(parse_request(raw)) }
     for request in core.writes.flush_all() { core.keep(mut s, request); let _ = requests.send(request.clone()) }
+    core.end_reports(mut s)
+    for job in std.mem.take(mut core.jobs) { if job is .Report { .. } { let _ = jobs.send(job.clone()) } }
     if s.effects.contains(.SavePrefs) && !o.setup.force_demo { save_prefs(mut s) }
     (0, if core.relaunch { core.program.clone() } else { "" })
 }
@@ -173,7 +185,7 @@ pub fn main() -> u8 {
         let models = std.sync.Channel.unbounded<ModelJob>()
         let news = std.sync.Channel.unbounded<ModelNews>()
         let temp = std.sys.temp_dir()
-        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let home = home_dir()
         let kept_photos = cache_folder("photos") ?? ""
         let kept_models = cache_folder("models") ?? ""
         let code = 0u8

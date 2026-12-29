@@ -479,6 +479,77 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
     move result
 }
 
+/// One interface of the computer. `kind`: how the app talks to it, empty when it does not know it.
+struct SeenHid { id: str, vid: u64, page: u64, usage: u64, kind: str, name: str }
+
+/// `id`: "373B:11FE". `why`: the text of the report.
+@derive(Eq)
+struct Stranger { id: str, why: str }
+
+/// Brands the app supports, without Logitech, whose other products are too many, and Apple, whose ID others borrow.
+fn known_brand(vid: u64) -> bool { vid is 0x373b | 0x3554 | 0x373e | 0x1d57 | 0x09da | 0x3151 | 0x38ee | 0x39ab | 0x258a | 0x3837 | 0x41e4 | 0x320f }
+
+/// Mice and keyboards that should be in the list and are not. One of the same sort in the list may be the same device
+/// on its other link, so then nothing is said.
+fn strangers(seen: [SeenHid], devices: Vec<Device>) -> Vec<Stranger> {
+    let out: Vec<Stranger> = []
+    for s in seen {
+        let done = false
+        for o in out { if o.id == s.id { done = true } }
+        if done { continue }
+        let sort = ""
+        let input = false
+        let settings = false
+        for o in seen {
+            if o.id != s.id { continue }
+            if !o.kind.is_empty() { sort = if o.kind == "keyboard" { "keyboard" } else { "mouse" } }
+            if o.page == 1 && o.usage is 2 | 6 { input = true }
+            if o.page >= 0xff00 { settings = true }
+        }
+        if sort.is_empty() {
+            if input && settings && known_brand(s.vid) { out.push(Stranger { id: s.id.clone(), why: "${s.id} '${s.name}' is not known" }) }
+            continue
+        }
+        let listed = false
+        for d in devices { if d.kind == sort { listed = true } }
+        if !listed { out.push(Stranger { id: s.id.clone(), why: "${s.id} '${s.name}' ($sort) never answered" }) }
+    }
+    move out
+}
+
+fn usb_strangers(devices: Vec<Device>) -> Vec<Stranger> needs { Usb, std.Unsafe } {
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return [] }
+    defer Usb.free(head)
+    let targets = usb_targets(head)
+    let seen: Vec<SeenHid> = []
+    let cursor = head
+    while cursor != 0 {
+        let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
+        cursor = info.next
+        let kind = ""
+        for t in targets { if t.info.vid == info.vid && t.info.pid == info.pid { kind = t.role.kind.clone() } }
+        seen.push(SeenHid { id: "${hex_text(info.vid.to_u64(), 4)}:${hex_text(info.pid.to_u64(), 4)}", vid: info.vid.to_u64(), page: info.page.to_u64(), usage: info.usage.to_u64(), kind, name: usb_text(info.product) })
+    }
+    strangers(seen, devices)
+}
+
+/// What is known of one of them: its interfaces and whether they open.
+fn stranger_facts(id: str) -> str needs { Usb, std.Unsafe } {
+    let out = ""
+    for line in usb_names().lines() { if line.starts_with(id) { out.push("$line\n") } }
+    let head = Usb.enumerate(0, 0)
+    if head == 0 { return move out }
+    defer Usb.free(head)
+    for t in usb_targets(head) {
+        if "${hex_text(t.info.vid.to_u64(), 4)}:${hex_text(t.info.pid.to_u64(), 4)}" != id { continue }
+        let h = usb_open(t.info)
+        let state = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { Usb.close(h); "opens" }
+        out.push("${hex_text(t.info.page.to_u64(), 4)}/${t.info.usage} ${t.role.kind}: $state\n")
+    }
+    move out
+}
+
 /// Every HID device of the computer, also those the app does not know, one line for each. Opens nothing.
 fn usb_names() -> str needs { Usb, std.Unsafe } {
     let head = Usb.enumerate(0, 0)

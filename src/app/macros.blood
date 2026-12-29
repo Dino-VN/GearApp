@@ -537,12 +537,14 @@ fn macros_path() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(dir, "macros.json"))
 }
 
+fn macros_broken(raw: str) -> bool { raw.trim().len() > 2 && (try std.json.Value.parse(raw)) is .Err(_) }
+
 fn load_macros() -> MacroLibrary needs { std.sys.Env, std.sys.Fs } {
     let .Some(path) = macros_path() else { return MacroLibrary {} }
     let raw = std.sys.Fs.read_text(path) ?? ""
     let lib = read_macros(raw)
     // A file nobody can read is kept: the next save would replace it.
-    if lib.macros.is_empty() && raw.trim().len() > 2 && (try std.json.Value.parse(raw)) is .Err(_) { std.sys.Fs.write_atomic("$path.bak", raw) ?? () }
+    if macros_broken(raw) { std.sys.Fs.write_atomic("$path.bak", raw) ?? () }
     move lib
 }
 
@@ -553,11 +555,13 @@ fn macros_text(lib: MacroLibrary) -> str {
     std.json.encode(kept)
 }
 
-fn save_macros(lib: MacroLibrary) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let .Some(path) = macros_path() else { return false }
-    let .Some(dir) = gearapp.settings.config_dir() else { return false }
-    (try {
+/// Why it could not be saved; empty when it was.
+fn save_macros(lib: MacroLibrary) -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = macros_path() else { return "no folder" }
+    let .Some(dir) = gearapp.settings.config_dir() else { return "no folder" }
+    try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write_atomic(path, macros_text(lib))?
-    }) is .Ok(_)
+        ""
+    } catch { std.sys.IoError { path: p, kind } => "${kind.message()} ($p)" }
 }

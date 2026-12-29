@@ -49,6 +49,8 @@ pub struct AppSettings {
     pub send_reports: bool = true
     /// The last ones, the newest first.
     pub sent_reports: Vec<SentReport> = []
+    /// USB ids of devices that were reported as not found; one says all there is.
+    pub missing_told: Vec<str> = []
 }
 
 pub const CHECK_MINUTES: [u32; 3] = [30, 60, 360]
@@ -110,6 +112,15 @@ pub fn AppSettings.load() -> AppSettings needs { std.sys.Env, std.sys.Fs } {
 /// Any decode error yields the full default, like `serde_json::from_str(..).unwrap_or_default()`.
 pub fn AppSettings.parse(raw: str) -> AppSettings {
     std.json.decode<AppSettings>(raw) ?? AppSettings {}
+}
+
+/// The text of a file that is there but cannot be understood, kept beside it as the next save replaces it. Empty when all is well.
+pub fn damaged_settings() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = settings_path() else { return "" }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    if raw.trim().is_empty() || (try std.json.decode<AppSettings>(raw)) is .Ok(_) { return "" }
+    std.sys.Fs.write_atomic("$path.bak", raw) ?? ()
+    move raw
 }
 
 pub fn AppSettings.to_pretty(s: AppSettings) -> str fails { std.json.Bad } {

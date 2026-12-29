@@ -138,9 +138,9 @@ Nếu thiết bị của bạn chưa có trong danh sách hoặc không được
 
 ## Báo lỗi và quyền riêng tư
 
-GearApp tự gửi báo cáo tới [Sentry](https://sentry.io) (máy chủ ở EU) khi app bị đóng do lỗi, cập nhật không được, thiết bị từ chối lệnh, không lưu được cài đặt hoặc không tải được mô hình 3D. Tắt tại Cài đặt > Báo lỗi > **Tự gửi báo cáo lỗi**. Bạn cũng có thể tự viết và gửi báo cáo ở đó.
+GearApp tự gửi báo cáo tới [Sentry](https://sentry.io) (máy chủ ở EU) khi app bị đóng do lỗi hoặc bị treo, cập nhật không được, thiết bị từ chối lệnh hay không được nhận, không đọc hoặc lưu được cài đặt, hoặc không tải được mô hình 3D. Tắt tại Cài đặt > Báo lỗi > **Tự gửi báo cáo lỗi**. Bạn cũng có thể tự viết và gửi báo cáo ở đó.
 
-- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, nơi đặt app và tên các thiết bị đang kết nối. Khi thiết bị từ chối lệnh, báo cáo có thêm phiên bản firmware và mã USB của nó.
+- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối. Báo cáo về cập nhật có thêm nơi đặt app. Nếu một chuột hoặc bàn phím thuộc hãng GearApp hỗ trợ mà không được nhận, app gửi tên, mã USB và các cổng giao tiếp của nó, mỗi mẫu một lần.
 - Khi tự viết báo cáo, bạn chọn loại lỗi để gửi kèm thông tin của loại đó. Ví dụ, **Không nhận thiết bị** gửi tên và mã của các chuột, bàn phím đang nối với máy. App ghi rõ gửi kèm gì ở dưới ô viết.
 - Báo cáo không có nội dung macro, phím bạn gõ hay số sê-ri. Tên thư mục người dùng được bỏ khỏi đường dẫn.
 - Mỗi báo cáo có một mã, xem lại ở cùng trang. Khi mở issue, hãy ghi kèm mã này.
