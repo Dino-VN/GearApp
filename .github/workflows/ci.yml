@@ -35,6 +35,13 @@ jobs:
         run: sh scripts/install-linux-deps.sh
       - name: Test
         run: bash scripts/test-all.sh
+      - name: Render the demo with the development build
+        env:
+          GEARAPP_FORCE_DEMO: "1"
+          GEARAPP_TRY_REPORTS: "off"
+        run: |
+          blood run -- --demo --headless-render "$RUNNER_TEMP/gearapp.png" --frames 2
+          test -s "$RUNNER_TEMP/gearapp.png"
       - name: Build the app
         run: sh scripts/build-linux.sh
       - name: Crash report

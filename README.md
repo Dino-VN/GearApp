@@ -155,13 +155,15 @@ Vào Cài đặt > Chung và bật **Chế độ Demo**. GearApp hiện các thi
 
 ## Dành cho người phát triển
 
-GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.26 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
+GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.28 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
 
-Cần có Blood, clang, `hidapi` và `libsodium`. Thêm `--demo` để chạy với thiết bị mẫu, không cần phần cứng.
+Cần có Blood, Clang, `hidapi` và `libsodium`. Trên Linux và macOS, chạy `sh scripts/install-blood.sh` để cài đúng phiên bản Blood và tải các gói phụ thuộc. Thêm `$HOME/.blood/bin` vào `PATH` nếu cần.
+
+Trên Linux, giao diện cần Clang 19 trở lên, trình điều khiển Vulkan và `wgpu-native` v29. Chạy `sh scripts/install-linux-deps.sh` trên Ubuntu, Debian, Fedora hoặc Arch Linux để cài các thư viện cần thiết. Script dùng `sudo` để cài `wgpu-native` vào `/usr/local`.
 
 ```sh
+blood run -- --demo                   # chạy thử với thiết bị mẫu, không cần phần cứng
 blood build gearapp.main -o gearapp   # build
-./gearapp --demo                      # chạy thử
 blood check                           # kiểm tra kiểu
 bash scripts/test-all.sh              # chạy toàn bộ test
 ```

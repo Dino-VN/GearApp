@@ -15,7 +15,8 @@ fn side_action(event: u64) -> u64 { if (event & 4) == 0 { RELEASE } else { 2 + (
 
 /// Counts the side buttons while the test page is open. True when something changed.
 fn side_turn(mut s: State) -> bool needs { TraySys } {
-    if !hears_sides() { return false }
+    // Test the target directly so development builds on Linux omit the native call.
+    if !(std.os.target() is .Windows || std.os.target() is .MacOs) { return false }
     let testing = if s.hidden || s.settings { false } else if selected_mouse(s) is .Some(i) { active_tool(s, s.snapshot.devices[i]) == .Test } else { false }
     let changed = false
     loop {

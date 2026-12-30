@@ -187,11 +187,11 @@ fn usb_targets(head: u64) -> Vec<UsbTarget> needs { std.Unsafe } {
 }
 
 /// Changes when any HID device comes or goes, without a word to the devices. 0 where only `usb_topology` can tell.
-fn usb_mark() -> u64 needs { Usb } { if std.os.windows() { Usb.mark() } else { 0 } }
+fn usb_mark() -> u64 needs { Usb } { if std.os.target() is .Windows { Usb.mark() } else { 0 } }
 
 /// Milliseconds since the mouse or the keyboard was last used. 0 where the system does not tell.
 fn usb_idle() -> u64 needs { Usb } {
-    if std.os.windows() { return Usb.idle() }
+    if std.os.target() is .Windows { return Usb.idle() }
     if std.os.target() is .MacOs { return (std.num.clamp(Usb.mac_idle(0, 0xffffffff), 0.0, 1000000.0) * 1000.0).to_u64() }
     0
 }
