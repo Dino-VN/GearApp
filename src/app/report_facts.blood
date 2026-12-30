@@ -1,0 +1,138 @@
+/// What a report says about the reason of a fault, the computer and the state of the app, in parts Sentry shows and searches by.
+namespace gearapp
+
+/// `why`: in a few words, next to the text of the fault. `op` and `args`: the refused command. `usb`: how the talk with the device went,
+/// see app/usb_log.blood. `devices`: the settings of those it is about.
+@derive(Eq)
+struct Evidence { why: str = "", op: str = "", args: str = "", usb: str = "", devices: Vec<Vec<(str, str)>> = [] }
+
+/// The value of a name, or nothing.
+fn fact(facts: [(str, str)], name: str) -> str {
+    for (k, v) in facts { if k == name { return v.clone() } }
+    ""
+}
+
+/// The lines "name: value" of a text as the rows of a context.
+fn rows_of(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let cut = std.text.find(line, ": ") ?? line.len()
+        let name = line[..cut].clone()
+        let value = if cut == line.len() { "yes" } else { line[(cut + 2)..].clone() }
+        // Two interfaces may have the same name.
+        let n: u64 = 1
+        for (k, _) in out { if k == name || k.starts_with("$name #") { n += 1 } }
+        out.push((if n > 1 { "$name #$n" } else { name }, value))
+    }
+    move out
+}
+
+/// Sentry keeps 8 kB of one context.
+const ROWS_MOST: u64 = 7000
+
+/// Rows of a context; numbers and yes or no stay what they are.
+fn json_rows(rows: [(str, str)]) -> str {
+    let out: Vec<(str, str)> = []
+    let size: u64 = 0
+    for (k, v) in rows {
+        if v.is_empty() { continue }
+        let value = json_value(shortened(v, 2500))
+        size += k.len() + value.len() + 6
+        if size > ROWS_MOST { break }
+        out.push((k.clone(), value))
+    }
+    json_object(out)
+}
+
+fn json_value(v: str) -> str {
+    if v is "true" | "false" || (plain_number(v) && !v.is_empty() && v.len() < 16 && (v == "0" || !v.starts_with("0"))) { v.clone() } else { json_text(v) }
+}
+
+/// The settings of a device, each by its name, only those of `TOLD_SETTINGS`.
+fn settings_of(d: Device) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("name", d.name.clone()), ("connection", d.connection.clone()), ("online", "${d.online}"), ("status", d.status.clone()), ("firmware", firmware_of(d)), ("receiver_firmware", txt(d, "dongle_firmware"))]
+    let names: Vec<str> = []
+    for (name, _) in d.n.entries() { if told_setting(name) { names.push(name.clone()) } }
+    names.sort()
+    for name in names { out.push((name.clone(), "${num(d, name)}")) }
+    move out
+}
+
+fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// How the app was doing, without what changes all the time: this is also written down for the report of a crash.
+fn app_state(core: Core, s: State) -> Vec<(str, str)> {
+    let p = s.prefs
+    let update = update_name(s)
+    [("screen", screen_name(s)), ("in_foreground", "${!s.hidden}"), ("language", p.language.clone()), ("demo", "${s.demo}"), ("devices", "${core.real.devices.len()}"), ("edits_not_applied", "${s.drafts.len()}"), ("system_notice", core.real.notice.clone())
+        ("dark_mode", "${p.dark_mode}"), ("show_3d_models", "${p.show_3d_models}"), ("maximized", "${s.maximized}"), ("launch_at_login", "${p.launch_at_login}"), ("start_minimized", "${p.start_minimized}"), ("run_in_background", "${p.run_in_background}")
+        ("update", update), ("auto_check_updates", "${p.auto_check_updates}"), ("auto_install_updates", "${p.auto_install_updates}"), ("model", s.model.slug.clone()), ("model_error", s.library.why.clone())]
+}
+
+/// Codes of the reports of the last day: often the first of them is the reason for the others.
+fn earlier_reports(sent: Vec<gearapp.settings.SentReport>, now: u64) -> str {
+    std.text.join(["${r.code} ${r.kind}" for r in sent if r.at + DAY_S > now], ", ")
+}
+
+const NOTE_STATE: str = "gearapp state: "
+
+fn state_line(state: Vec<(str, str)>) -> str {
+    "$NOTE_STATE${std.text.join(["$k=${v.replace("\t", " ").replace("\n", " ")}" for (k, v) in state if !v.is_empty()], "\t")}\n"
+}
+
+/// The last state a crashed run wrote down.
+fn state_of(log: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in crash_note(log, NOTE_STATE).split("\t") {
+        let at = std.text.find(part, "=") ?? continue
+        out.push((part[..at].clone(), part[(at + 1)..].clone()))
+    }
+    move out
+}
+
+/// Build 26300, revision 10251 and "26H2" as Sentry wants it, and as people know it, "Windows 11 26H2": the version itself stayed 10.0.
+fn windows_facts(build: str, revision: str, display: str, edition: str) -> Vec<(str, str)> {
+    if build.is_empty() { return [] }
+    let name = if (std.num.parse_u64(build) ?? 0) >= 22_000 { "11" } else { "10" }
+    [("version", "10.0.$build"), ("build", revision.clone()), ("marketing_name", "Windows $name $display".trim().clone()), ("edition", edition.clone())]
+}
+
+const WINDOWS_KEY: str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
+const CARDS_KEY: str = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+/// One value the system knows: on Windows "key\nname" of the registry, on macOS a name of sysctl. Starts no other program, as this
+/// also runs before the window opens after a crash.
+fn system_fact(name: str) -> str needs { ReportSys } {
+    let b = Vec.filled<u8>(256, 0)
+    let count = ReportSys.fact(std.bytes.of_str(name), mut b)
+    if count <= 0 { "" } else { std.text.from_utf8_lossy(b[..std.num.min(count.to_u64(), 256)]).trim().clone() }
+}
+
+/// A value of /etc/os-release.
+fn release_value(text: str, name: str) -> str {
+    for line in text.lines() { if line.starts_with("$name=") { return line[(name.len() + 1)..].clone().replace("\"", "") } }
+    ""
+}
+
+/// The system in the words of Sentry's "os" context, the model and processor of a Mac and the graphics cards ("gpu", "gpu_driver"
+/// and the second one). Nothing that tells one computer from another of its kind.
+fn machine_facts() -> Vec<(str, str)> needs { ReportSys, std.sys.Fs } {
+    match std.os.target() {
+        .Windows => {
+            let out = windows_facts(system_fact("$WINDOWS_KEY\nCurrentBuildNumber"), system_fact("$WINDOWS_KEY\nUBR"), system_fact("$WINDOWS_KEY\nDisplayVersion"), system_fact("$WINDOWS_KEY\nEditionID"))
+            for i in 0..2u64 {
+                let card = if i == 0 { "gpu" } else { "gpu2" }
+                out.push((card.clone(), system_fact("$CARDS_KEY\\000$i\nDriverDesc")))
+                out.push(("${card}_driver", system_fact("$CARDS_KEY\\000$i\nDriverVersion")))
+            }
+            out
+        }
+        .MacOs => [("version", system_fact("kern.osproductversion")), ("build", system_fact("kern.osversion")), ("model", system_fact("hw.model")), ("cpu", system_fact("machdep.cpu.brand_string"))]
+        _ => {
+            let text = std.sys.Fs.read_text("/etc/os-release") ?? ""
+            [("version", (std.sys.Fs.read_text("/proc/sys/kernel/osrelease") ?? "").trim().clone()), ("distribution_name", release_value(text, "ID")), ("distribution_version", release_value(text, "VERSION_ID")), ("distribution_pretty_name", release_value(text, "PRETTY_NAME"))]
+        }
+    }
+}

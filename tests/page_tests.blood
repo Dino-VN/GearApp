@@ -1,0 +1,130 @@
+/// The pages as they are really laid out and clicked, without a window.
+namespace gearapp
+
+fn page_draw(s: State, mut v: ui.View<Msg>) { draw(0, s, mut v) }
+fn page_does(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, m, mut cmds); cmds }
+
+fn send_in(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, move input: ui.Input) needs { ui.WindowHost } {
+    w.input_with(mut s, input, page_draw, page_does)
+    let _ = w.step_host_with(s, mut sh, page_draw)
+}
+
+fn click(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, path: str) needs { ui.WindowHost } {
+    let .Some(r) = w.rect_of(node_id(path)) else { assert false; return }
+    send_in(mut w, mut s, mut sh, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    send_in(mut w, mut s, mut sh, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+fn page_rest(mut s: State) { s.view_in.key = view_key(s); s.panel_in.key = panel_page(s) }
+
+fn page_mouse() -> State {
+    let d = Device { id: "m", kind: "mouse", online: true, name: "Mouse", rates: [1000] }
+    for (key, value) in [("dpi_count", 2u64), ("dpi_0", 400), ("dpi_1", 800), ("min_dpi", 50), ("max_dpi", 26000)] { d.n.insert(key.clone(), value) }
+    d.t.insert("usb_kind", "COMPX")
+    d.t.insert("binding_0", "LeftClick")
+    let s = State { selected: "m", snapshot: Snapshot { devices: [d.clone()] } }
+    page_rest(mut s)
+    move s
+}
+
+test "the error reports scroll, wrap their text, and show errors" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let s = State { settings: true }
+        s.prefs.language = "en"
+        s.picks.insert("settings", 3)
+        for _i in 0..12u64 { s.prefs.sent_reports.push(gearapp.settings.SentReport { code: "12345678", kind: "user", at: 1_800_000_000 }) }
+        page_rest(mut s)
+        let _ = w.step_host_with(s, mut sh, page_draw)
+        assert w.rect_of(node_id(scroll_path(s))) is .Some(_)
+        let .Some(hint) = w.rect_of(node_id("${scroll_path(s)}/body/own/in/send/text/lines/hint")) else { assert false; return }
+        assert hint.h > 30.0
+        announce(mut s, "Cannot save the settings", true)
+        for i in 1..40u64 { send_in(mut w, mut s, mut sh, .Tick { now_ns: i * 24 * MS }) }
+        w.invalidate()
+        let _ = w.step_host_with(s, mut sh, page_draw)
+        for i in 41..80u64 { send_in(mut w, mut s, mut sh, .Tick { now_ns: i * 24 * MS }) }
+        assert w.rect_of(node_id("page/banner")) is .Some(_)
+    }
+}
+
+test "one click on the DPI and typing sets it" {
+    provide { ui.WindowHost } {
+        for (number, field, stage) in [("active/in/adjust/number", "active/in/adjust/edit", 0u64), ("stages/in/rows/stage1/row/value-box", "stages/in/rows/stage1/row/edit", 1)] {
+            let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
+            let sh = ui.Window.headless(.Light)
+            defer sh.close()
+            let s = page_mouse()
+            let _ = w.step_host_with(s, mut sh, page_draw)
+            click(mut w, mut s, mut sh, "${scroll_path(s)}/$number")
+            assert w.focused() == node_id("${scroll_path(s)}/$field")
+            send_in(mut w, mut s, mut sh, .Commit { text: "6100" })
+            assert s.dpi_edit == .Some("6100")
+            send_in(mut w, mut s, mut sh, .Key { key: .Enter })
+            assert s.queue.len() == 1 && s.queue[0].contains("6100") && s.queue[0].contains("stage_index\\\":$stage")
+        }
+    }
+}
+
+test "a key that asks a question no longer waits for another one" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 1600.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let s = page_mouse()
+        s.picks.insert("mouse", 2)
+        s.picks.insert("bind-category", 3)
+        page_rest(mut s)
+        let _ = w.step_host_with(s, mut sh, page_draw)
+        click(mut w, mut s, mut sh, "${scroll_path(s)}/assign/in/record")
+        assert pick(s, "record") > 0
+        send_in(mut w, mut s, mut sh, .Key { key: .Char { ch: 'a' } })
+        assert s.ask is .Some(_) && pick(s, "record") == 0
+    }
+}
+
+test "the head of the steps fits a small window in both languages" {
+    provide { ui.WindowHost } {
+        for language in ["en", "vi"] {
+            let w = ui.Scene.open<Msg>(1024, 1000.0, 701.0)
+            let sh = ui.Window.headless(.Light)
+            defer sh.close()
+            let s = State { macros: sample_macros(true) }
+            s.prefs.language = language.clone()
+            macro_edit(mut s, .Select { id: 2 })
+            macro_edit(mut s, .Row { index: 0 })
+            macro_edit(mut s, .CopySteps { all: false })
+            macro_edit(mut s, .Type { field: .Times, text: "2" })
+            page_rest(mut s)
+            let _ = w.step_host_with(s, mut sh, page_draw)
+            let base = "page/macros/pane/scroll/m2/steps"
+            let .Some(title) = w.rect_of(node_id("$base/head/l/t")) else { assert false; return }
+            let .Some(undo) = w.rect_of(node_id("$base/head/undo")) else { assert false; return }
+            let .Some(add) = w.rect_of(node_id("$base/head/add")) else { assert false; return }
+            let .Some(body) = w.rect_of(node_id(base)) else { assert false; return }
+            assert title.x + title.w <= undo.x && add.x + add.w <= body.x + body.w + 0.5
+        }
+    }
+}
+
+test "a key that cannot change is not chosen for a new function" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let d = Device { id: "k", kind: "keyboard", online: true, name: "Board", rows: [[Cap { legend: "A", slot: 1, code: 4 }, Cap { legend: "Fn", slot: 96, code: 0 }]] }
+        d.t.insert("proto", "AulaS75Pro")
+        d.n.insert("supports_keymap", 1)
+        let s = State { selected: "k", snapshot: Snapshot { devices: [d.clone()] } }
+        s.picks.insert("kb.tab", 1)
+        page_rest(mut s)
+        let _ = w.step_host_with(s, mut sh, page_draw)
+        let row = node_id("${content_path(s)}/keyboard/board/deck").index(0)
+        let keys = [w.rect_of(row.child("k1")), w.rect_of(row.child("k96"))]
+        assert keys[0] is .Some(_) && keys[1] is .Some(_)
+        for r in keys { if r is .Some(at) { send_in(mut w, mut s, mut sh, .Down { x: at.x + 5.0, y: at.y + 5.0 }); send_in(mut w, mut s, mut sh, .Up { x: at.x + 5.0, y: at.y + 5.0 }) } }
+        assert s.kb_sel == [1]
+    }
+}

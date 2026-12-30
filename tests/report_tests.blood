@@ -4,8 +4,10 @@ fn sent(kind: str, about: str, at: u64) -> gearapp.settings.SentReport { gearapp
 
 test "a report has a code, no name of the person and is one issue for one fault" {
     let r = Report { id: "1a2b3c4d5e6f708192a3b4c5d6e7f809", kind: .Update, text: "no: /Users/mai/Downloads/x", log: "C /Users/mai \"q\"\nline", devices: "ATK A9", place: "/Users/mai/GearApp.app" }
-    let lines = report_envelope(r, "9.0.0", "15.1", "/Users/mai", 1_800_000_000).split("\n")
-    assert lines.len() == 4 && !lines[2].contains("mai")
+    let lines = report_envelope(r, "9.0.0", "/Users/mai", 1_800_000_000).split("\n")
+    // What the system said is a file beside the event, of the length its header tells.
+    assert lines.len() == 7 && !lines[2].contains("mai") && !lines[4].contains("mai")
+    assert lines[3].contains("\"filename\":\"update.log\"") && lines[3].contains("\"length\":${"${lines[4]}\n${lines[5]}".len()}")
     assert lines[1] == "{\"type\":\"event\",\"length\":${lines[2].len()}}"
     let event = std.json.Value.parse(lines[2])?
     assert lines[2].contains("\"code\":\"1A2B3C4D\"") && lines[2].contains("gearapp@9.0.0") && lines[2].contains("ATK A9")
@@ -81,7 +83,7 @@ test "a refused command is reported once the device proved to be awake, without 
             let s = State {}
             let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true }
             core.real.devices = [d.clone()]
-            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}" }, 5 * MS)
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}", usb: "", was: Device {} }, 5 * MS)
             core.report_faults(mut s, 6 * MS)
             assert core.jobs.is_empty() && s.faults.len() == 1
             core.real.devices[0].online = awake
@@ -89,7 +91,7 @@ test "a refused command is reported once the device proved to be awake, without 
             assert s.faults.is_empty() && core.jobs.len() == if awake { 1 } else { 0 }
             if !awake { continue }
             assert s.prefs.sent_reports[0].about == "ATK A9 refused SetPollingRate" && s.message.contains(s.prefs.sent_reports[0].code)
-            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}" }, FAULT_WAIT * 2)
+            core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{}", usb: "", was: Device {} }, FAULT_WAIT * 2)
             core.report_faults(mut s, FAULT_WAIT * 4)
             // The same again is not sent, but the window still names its code.
             assert core.jobs.len() == 1 && s.message.contains(s.prefs.sent_reports[0].code)
@@ -98,7 +100,7 @@ test "a refused command is reported once the device proved to be awake, without 
 }
 
 test "reports wait in a folder, and those of the app are thrown away when it may not send" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ReportSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-reports")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
@@ -133,12 +135,12 @@ test "a crash is reported with the version and the devices of its own run" {
         assert code.len() == 8
         let .Report { report, .. } = core.jobs[0] else { assert false; return }
         assert report.version == "2.3.1" && report.devices == "ATK A9; Akko X" && report.log == "blood trap: x at a.blood:3\n" && report.place.is_empty()
-        assert report_envelope(report, "9.0.0", "", "", 1).contains("gearapp@2.3.1")
+        assert report_envelope(report, "9.0.0", "", 1).contains("gearapp@2.3.1")
     }
 }
 
 test "a crash is written down at once, even when the app will not live long" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ReportSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-crash")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
@@ -163,15 +165,16 @@ test "damaged files are kept, told of, and do not switch the reports on" {
         let map = std.sys.EnvMap.from([("HOME", home.clone()), ("APPDATA", home.clone())])?
         provide { std.sys.Env.Fixed(move map) } {
             let fine = State {}
-            check_files(mut fine)
+            check_files(mut fine, load_macros().1, gearapp.settings.AppSettings.open().1)
             assert fine.faults.is_empty()
             let .Some(path) = gearapp.settings.settings_path() else { assert false; return }
             let .Some(macros) = macros_path() else { assert false; return }
             std.sys.Fs.make_dir_all(gearapp.settings.config_dir() ?? "")?
             std.sys.write_text(path, "{\"send_reports\": false, \"language\": ")?
             std.sys.write_text(macros, "{\"macros\": [")?
-            let s = State { prefs: gearapp.settings.AppSettings.load() }
-            check_files(mut s)
+            let (prefs, file) = gearapp.settings.AppSettings.open()
+            let s = State { prefs }
+            check_files(mut s, load_macros().1, file)
             assert s.faults.len() == 2 && !s.prefs.send_reports && s.message_error
             assert std.sys.Fs.read_text("$path.bak")?.contains("language")
             assert save_macros(s.macros).is_empty()
@@ -185,7 +188,7 @@ test "a hang counts unless the app went on" {
     assert hang_log("$start$hang") == hang && hang_log("$start${hang}gearapp hang over\n").is_empty() && hang_log("$start${hang}gearapp hang over\n$hang") == hang
     assert hang_group(hang) == "hang gearapp.exe+0x12"
     assert hang_group("gearapp hang: x\n0   gearapp    0x0000000102 on_hang + 64\n1   libc.dylib 0x01 _sig + 5\n2   gearapp    0x0000000103 draw_page + 120\n") == "hang gearapp draw_page"
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ReportSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-hang")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let core = Core { reports_on: true, setup: TestSetup { force_demo: true } }
@@ -264,11 +267,11 @@ test "each topic brings its own facts and nothing private" {
     d.t.insert("usb_kind", "COMPX")
     let s = State { snapshot: Snapshot { devices: [move d] } }
     s.macros.macros = [Macro { id: 3, name: "mật khẩu" }]
-    let device = topic_facts(s, .Device, "")
-    assert device.contains("dpi_count=4") && device.contains("driver COMPX") && !device.contains("keys.4") && !device.contains("S3CRET")
+    let device = json_rows(settings_of(s.snapshot.devices[0]))
+    assert device.contains("\"dpi_count\":4") && driver_facts(s.snapshot.devices[0]).contains("driver COMPX") && !device.contains("keys.4") && !device.contains("S3CRET")
     let macros = topic_facts(s, .Macro, "")
     assert macros.contains("#3: 0 steps") && !macros.contains("mật khẩu")
-    assert topic_facts(s, .Update, "Runs from x\n").contains("Runs from x") && topic_facts(s, .Look, "").contains("language vi")
+    assert topic_facts(s, .Update, "Runs from x\n").contains("Runs from x") && topic_facts(s, .Look, "").contains("Model: ")
     assert topic_facts(s, .Other, "").is_empty()
 }
 
@@ -283,7 +286,7 @@ test "a crash has its calls in Sentry's order, on every system" {
     let trap = "blood trap: bounds_check in gearapp:gearapp.deep at src/main.blood:2: index 41 out of bounds for len 1\nbacktrace:\n  #0 0x207433\n"
     let calls = trace_frames(trap)
     assert calls.len() == 2 && calls[0] == TraceFrame { name: "gearapp.deep", module: "gearapp", file: "src/main.blood", line: 2, own: true }
-    let event = report_envelope(Report { id: "1a2b3c4d5e6f", kind: .Crash, text: crash_reason(trap), log: trap }, "9.0.0", "15", "", 1).split("\n")[2].clone()
+    let event = report_envelope(Report { id: "1a2b3c4d5e6f", kind: .Crash, text: crash_reason(trap), log: trap }, "9.0.0", "", 1).split("\n")[2].clone()
     let _ = std.json.Value.parse(event)?
     assert event.contains("\"type\":\"Trap bounds_check\"") && event.contains("\"lineno\":2") && event.contains("\"handled\":false")
     // The oldest call comes first.
@@ -299,19 +302,297 @@ test "a report tells the last steps, by name only, also after a crash" {
         core.real.devices = [d.clone()]
         core.device_steps([Device { online: false, ..d.clone() }])
         core.device_steps([])
-        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}" }, 0)
-        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}" }, 0)
+        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}", usb: "", was: Device {} }, 0)
+        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}", usb: "", was: Device {} }, 0)
         assert [x.text.clone() for x in core.steps] == ["connected ATK A9 (USB)", "asleep ATK A9", "disconnected ATK A9", "refused SetPollingRate, ATK A9"]
         core.report_faults(mut s, FAULT_WAIT)
         let .Report { report, .. } = core.jobs[0] else { assert false; return }
-        assert report.log.contains("8000") && report.steps.len() == 4 && report.steps[0].at > 0
-        let event = report_envelope(report, "9.0.0", "15", "", 1).split("\n")[2].clone()
+        assert report.evidence.args.contains("8000") && report.steps.len() == 4 && report.steps[0].at > 0
+        let event = report_envelope(report, "9.0.0", "", 1).split("\n")[2].clone()
         let _ = std.json.Value.parse(event)?
-        assert event.contains("breadcrumbs") && event.contains("\"device.name\":\"ATK A9\"") && event.contains("\"command\":\"SetPollingRate\"") && event.contains("\"screen\"")
+        assert event.contains("breadcrumbs") && event.contains("\"device.name\":\"ATK A9\"") && event.contains("\"command\":\"SetPollingRate\"") && event.contains("\"view_names\"")
         for op in ["KbWriteMacro", "SetButtonBinding", "KbSetKeyBinding", "KbSetToggleKey", "KbSetModTap"] { assert told_args(op, "secret").is_empty() }
         for i in 0..100u64 { core.step("command", "x$i") }
         assert core.steps.len() == STEPS_KEPT
     }
-    let step = Step { at: 1_800_000_000, kind: "device", text: "asleep ATK A9" }
+    let step = Step { at: 1_800_000_000_123, kind: "device", text: "asleep ATK A9" }
     assert steps_of("noise\n${step_line(step)}${NOTE_STEP}broken\nblood trap: x at a.blood:3\n") == [step]
+}
+
+fn call(what: str, result: i64, state: i64 = -1, text: str = "") -> UsbCall { UsbCall { what: what.clone(), result, state, text: text.clone() } }
+
+test "why a command failed is read from what was said to the device" {
+    assert usb_reason([]) == "nothing was sent"
+    let cases: Vec<(Vec<UsbCall>, str)> = [([call("open", 0)], "nothing was sent"), ([call("note", 0, -1, "not sent: asleep")], "not sent: asleep"), ([call("open", -1)], "does not open"), ([call("open", 0), call("write", -1)], "USB error")
+        ([call("write", 64), call("read", 0)], "no answer"), ([call("read", 20, 5)], "answered with state 5"), ([call("read", 64, 0)], "answered, not accepted"), ([call("set", 65)], "sent, not confirmed")
+        // What was done to clean up went well, and is not the reason; a device that is gone by then is.
+        ([call("set", -1), call("set", 65), call("get", 65, 0), call("fault", 0, -1, "part 2 of 9 was not sent")], "part 2 of 9 was not sent")
+        ([call("fault", 0, -1, "read back differs"), call("write", 64), call("read", 0)], "no answer")]
+    for (calls, why) in cases { assert usb_reason(calls) == why }
+}
+
+const STORY: str = "tally\t14\t1\n1800000000001\topen\t0\t0\t1\t1\t-1\t-1\t\n1800000000002\twrite\t17\t17\t1\t1\t7\t-1\t\n1800000000302\tread\t17\t0\t300\t3\t-1\t-1\t\n"
+
+test "the story of the C part is read back, and what is broken is left out" {
+    let calls = usb_calls(STORY)
+    assert calls.len() == 3 && calls[1] == UsbCall { at: 1_800_000_000_002, what: "write", asked: 17, result: 17, ms: 1, command: 7 } && calls[2].times == 3
+    let (good, bad) = tally_of(STORY)
+    assert good == "14" && bad == "1" && usb_calls("x\ty\n\n1\t2").is_empty()
+    assert usb_calls("5\twrite\t64\t-1\t2\t1\t-1\t-1\tgone\n")[0].result < 0
+    assert usb_crumb(calls[2], "") == "{\"timestamp\":1800000000.302,\"type\":\"debug\",\"category\":\"usb.read\",\"level\":\"warning\",\"message\":\"No answer\",\"data\":{\"duration_ms\":300,\"attempts\":3}}"
+}
+
+test "the system is told as Sentry wants it and as people know it" {
+    let facts = windows_facts("26300", "10251", "26H2", "Professional")
+    assert fact(facts, "version") == "10.0.26300" && fact(facts, "build") == "10251" && fact(facts, "marketing_name") == "Windows 11 26H2" && fact(facts, "edition") == "Professional"
+    assert fact(windows_facts("19045", "1", "", ""), "marketing_name") == "Windows 10" && windows_facts("", "", "", "").is_empty()
+    provide { std.sys.Host, ReportSys } { assert !fact(machine_facts(), "version").is_empty() }
+    assert utc_text(1_798_563_124) == "2026-12-29T16:52:04Z"
+}
+
+test "rows of a context keep numbers, their order and an end" {
+    assert rows_of("a: 1\n\n  a: b: c\nd\n") == [("a", "1"), ("a #2", "b: c"), ("d", "yes")]
+    assert json_rows([("n", "42"), ("z", "007"), ("on", "true"), ("empty", ""), ("t", "x\"y")]) == "{\"n\":42,\"z\":\"007\",\"on\":true,\"t\":\"x\\\"y\"}"
+    let many: Vec<(str, str)> = []
+    for i in 0..500u64 { many.push(("name$i", "a value of some length")) }
+    assert json_rows(many).len() < 8000
+    assert device_rows("ATK A9 (2.4G, driver COMPX); Akko X (USB, driver Y)") == [("1. ATK A9", "2.4G, driver COMPX"), ("2. Akko X", "USB, driver Y")]
+}
+
+test "a refused command tells why, with the settings of the device but not its keys" {
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        let d = Device { id: "m", name: "ATK A9", kind: "mouse", online: true }
+        d.n.insert("dpi_count", 4)
+        d.n.insert("keys.4.mode", 77)
+        d.t.insert("serial", "S3CRET")
+        d.n.insert("win_key_lock", 1)
+        d.n.insert("wasd_arrow_swap", 1)
+        d.n.insert("a_new_setting", 1)
+        // The window already shows what was asked for; the report has what the mouse still does.
+        let was = d.clone()
+        was.n.insert("polling_rate_hz", 1000)
+        d.n.insert("polling_rate_hz", 8000)
+        core.real.devices = [move d]
+        core.on_hid(mut s, .Rejected { id: "m", op: "SetPollingRate", args: "{\"hz\":8000}", usb: STORY, was }, 0)
+        core.report_faults(mut s, FAULT_WAIT)
+        let .Report { report, .. } = core.jobs[0] else { assert false; return }
+        let text = report_envelope(Report { machine: [("build", "10251"), ("gpu", "Card X"), ("gpu_driver", "32.1")], ..report.clone() }, "9.0.0", "", 1)
+        assert text.split("\n").len() == 4
+        let event = text.split("\n")[2].clone()
+        let _ = std.json.Value.parse(event)?
+        for part in ["ATK A9 refused SetPollingRate: no answer", "\"reason\":\"no answer\"", "\"Device settings\"", "\"dpi_count\":4", "\"command\":\"0x07\"", "\"build\":\"10251\"", "\"driver_version\":\"32.1\"", "\"value\":{\"hz\":8000}", "\"succeeded_this_run\":14", "\"category\":\"usb.write\"", "\"transaction\":\"SetPollingRate\""] { assert event.contains(part) }
+        assert event.contains("\"polling_rate_hz\":1000") && !event.contains("win_key_lock") && !event.contains("wasd_arrow_swap") && !event.contains("a_new_setting")
+        assert !event.contains("keys.4") && !event.contains("S3CRET") && !event.contains("\"extra\"")
+        // One issue as before, whatever the reason.
+        assert event.contains("\"fingerprint\":[\"device\",\"ATK A9 refused SetPollingRate\"]")
+        s.report_text = "chuột sai"
+        s.report_topic = .Device
+        core.send_report(mut s, "", FAULT_WAIT)
+        let .Report { report: own, .. } = core.jobs[1] else { assert false; return }
+        assert own.evidence.op == "SetPollingRate" && own.evidence.usb == STORY
+        // Not when that device is gone.
+        core.real.devices = []
+        s.reporting = false
+        s.report_text = "bàn phím sai"
+        core.send_report(mut s, "", FAULT_WAIT)
+        let .Report { report: later, .. } = core.jobs[2] else { assert false; return }
+        assert later.evidence.op.is_empty() && later.evidence.usb.is_empty()
+    }
+}
+
+test "steps and USB calls are one log in the order they happened" {
+    let steps: Vec<Step> = [Step { at: 1_800_000_000_000, kind: "screen", text: "settings", data: "macros" }, Step { at: 1_800_000_000_400, kind: "device", text: "refused SetLod, A9", data: "no answer" }]
+    let log = crumbs_json(steps, usb_calls(STORY), "")
+    let _ = std.json.Value.parse(log)?
+    let from: u64 = 0
+    for part in ["\"from\":\"macros\"", "usb.open", "usb.write", "usb.read", "\"level\":\"error\",\"message\":\"refused SetLod, A9\",\"data\":{\"reason\":\"no answer\"}"] {
+        let at = std.text.find(log[from..], part)?
+        from += at + 1
+    }
+    // A value that was cut is not JSON any more.
+    assert args_json("{\"a\":1}") == "{\"a\":1}" && args_json("{\"a\":[1…") == "\"{\\\"a\\\":[1…\""
+}
+
+test "a crash keeps the state, the values and the detail of its own run, and stays the same issue" {
+    let state = state_line([("screen", "settings"), ("empty", ""), ("look", "a\tb\nc")])
+    let old = step_line(Step { at: 1_800_000_000_005, kind: "command", text: "SetLod to A9", data: "{\"lod\":1}" })
+    let new = step_line(Step { at: 1_800_000_000_006, kind: "command", text: "SetLod to A9", data: "{\"lod\":2}" })
+    let detail = "${NOTE_DETAIL}read of 0x10, main thread, after 7 s\n"
+    let stack = "  gearapp.exe+0x12\n"
+    let log = "$state$old${new}gearapp crash: 0xc0000005 at gearapp.exe+0x12\n$detail$stack"
+    assert state_of(log) == [("screen", "settings"), ("look", "a b c")]
+    assert steps_of(log) == [Step { at: 1_800_000_000_006, kind: "command", text: "SetLod to A9", data: "{\"lod\":2}" }]
+    assert trace_frames(log).len() == 1
+    let bare = mac_crash("2ab")
+    assert crash_group(bare.replace("signal 11\n", "signal 11\n$detail")) == crash_group(bare)
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        assert core.report(mut s, .Crash, crash_reason(log), log).len() == 8
+        let .Report { report, .. } = core.jobs[0] else { assert false; return }
+        assert report.evidence.why == "read of 0x10, main thread, after 7 s" && fact(report.state, "screen") == "settings"
+        assert core.report(mut s, .Update, "x", "").len() == 8
+        let .Report { report: next, .. } = core.jobs[1] else { assert false; return }
+        assert fact(next.state, "reports_before").contains(" crash")
+    }
+}
+
+test "no name of a person gets out, however the path is written" {
+    let home = "C:\\Users\\First  Last\nD:\\Profiles\\mai\\Data"
+    assert without_home("cannot write c:\\users\\first  last\\x and D:/Profiles/Mai/Data/y", home) == "cannot write ~\\x and ~/y"
+    // Of somebody else, or without knowing the folder at all.
+    assert without_home("C:\\Users\\First Last\\a '/Users/mai' /home/mai: no", "") == "C:\\Users\\~\\a '/Users/~' /home/~: no"
+    let step = Step { at: 1_800_000_000_007, kind: "shown", text: "Cannot save C:\\Users\\First  Last\\s.json", data: "" }
+    let back = steps_of("${step_line(step)}blood trap: x at a.blood:3\n")
+    assert back == [step] && !crumbs_json(back, usb_calls("5\topen\t0\t-1\t2\t1\t-1\t-1\tno C:\\Users\\First  Last\\d\n"), home).contains("Last")
+    let r = Report { id: "1a2b3c4d5e6f", kind: .Device, text: "x", log: "at: /Users/mai/q", devices: "/Users/mai/w", place: "/Users/mai/e", tags: [("t", "/Users/mai/r")], state: [("s", "/Users/mai/t")], evidence: Evidence { why: "/Users/mai/y", op: "SetLod" } }
+    assert !report_envelope(r, "9.0.0", "", 1).contains("mai")
+}
+
+fn whole_log(dark: str, place: str, at: u64) -> str {
+    "${NOTE_VERSION}1\n${state_line([("dark_mode", dark.clone())])}${step_line(Step { at: 5, kind: "screen", text: "x $dark" })}gearapp crash: signal 11\n${NOTE_DETAIL}main thread, after 7 s\n$NOTE_TIME$at\n1   gearapp   0x12 $place + 120\n"
+}
+
+test "the same crash is one crash whatever the app did before, and another crash is another" {
+    let now: u64 = 1_800_000_000
+    provide { std.sys.Host } {
+        let core = Core { reports_on: true }
+        let s = State {}
+        let one = whole_log("true", "draw_page", now)
+        assert core.report(mut s, .Crash, crash_reason(one), one).len() == 8
+        let again = whole_log("false", "draw_page", now)
+        assert core.report(mut s, .Crash, crash_reason(again), again).is_empty()
+        let other = whole_log("true", "save_all", now)
+        assert core.report(mut s, .Crash, crash_reason(other), other).len() == 8
+        let .Report { report, .. } = core.jobs[0] else { assert false; return }
+        // It happened then and not at the start after it.
+        assert report.at == now && report_time(now, now + 60) == now && report_time(now, now + 40 * DAY_S) == now + 40 * DAY_S && report_time(now + 9, now) == now
+    }
+}
+
+test "notes that are written again have all that still counts" {
+    let core = Core { reports_on: true, noted: "ATK A9 (2.4G)", told_state: state_line([("screen", "macros")]) }
+    for i in 0..60u64 { core.steps.push(Step { at: 1 + i, kind: "command", text: "x$i", data: "{\"dpi\":$i}" }) }
+    core.steps = core.steps.slice(20, 60)
+    core.steps.push(Step { kind: "command", text: "not told yet" })
+    let log = core.last_notes()
+    assert crash_note(log, NOTE_DEVICES) == "ATK A9 (2.4G)" && state_of(log) == [("screen", "macros")] && steps_of(log).len() == 40 && steps_of(log)[39].data == "{\"dpi\":59}"
+}
+
+test "the calls of a run that is over get names, and stay the same issue" {
+    let log = "gearapp crash: signal 11\n${named_call(0, "gearapp+0x12", 7, "draw_page + 2")}${named_call(1, "libc.so.6+0x3", 9, "")}"
+    assert log == "gearapp crash: signal 11\n0   gearapp   0x12 draw_page + 2\n  libc.so.6+0x3\n"
+    let frames = trace_frames(log)
+    assert frames.len() == 2 && frames[0].name == "draw_page" && frames[0].own && frames[1].module == "libc.so.6"
+    assert crash_group(log) == "gearapp crash: signal 11 gearapp draw_page"
+    provide { ReportSys } { assert named_calls(log, false) == log && named_calls("x\n  nothing+0x3\n", true) == "x\n  nothing+0x3\n" }
+}
+
+struct Overheard { last: Vec<u8> = [], told: Vec<str> = [] }
+
+priv fn overhear(state: u64, what: Told) {
+    let o = std.hot.box_take<Overheard>(state)
+    o.told.push(match what { .Command(n) => "command $n", .State(n) => "state $n", .Fault(why) => why.clone() })
+    std.hot.box_put<Overheard>(state, move o)
+}
+
+priv fn keep_last(state: u64, b: [u8]) -> i32 {
+    let o = std.hot.box_take<Overheard>(state)
+    o.last = b.to_vec()
+    std.hot.box_put<Overheard>(state, move o)
+    b.len().to_i32()
+}
+
+priv fn give_last(state: u64, mut b: [u8]) -> i32 {
+    let o = std.hot.box_take<Overheard>(state)
+    let n = std.num.min(b.len(), o.last.len())
+    for i in 0..n { b[i] = o.last[i] }
+    std.hot.box_put<Overheard>(state, move o)
+    n.to_i32()
+}
+
+/// Devices that take everything and answer with the last packet they got, the worst there is: each answer is full of keys.
+priv layer EchoKb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 {
+        let n = keep_last(state, b)
+        // What the S75 Pro wants to hear before it goes on.
+        if b.len() == 65 && b[1] == 4 { let c = b.to_vec(); c[4] = 1; let _ = keep_last(state, c) }
+        n
+    }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { give_last(state, mut b) }
+    fn write(h: u64, b: [u8]) -> i32 { keep_last(state, b) }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 { if ms == 0 { 0 } else { give_last(state, mut b) } }
+    fn wait(ms: i64) {}
+    fn tell(what: Told) { overhear(state, what) }
+}
+
+priv layer EchoMouse(state: u64): MousePort {
+    fn feature(h: u64, b: [u8]) -> i32 { keep_last(state, b) }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { give_last(state, mut b) }
+    fn write(h: u64, b: [u8]) -> i32 { keep_last(state, b) }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 { if ms == 0 { 0 } else { give_last(state, mut b) } }
+    fn wait(ms: i64) {}
+    fn tell(what: Told) { overhear(state, what) }
+}
+
+/// All that the drivers tell while keys and macros with `key` in them are written.
+priv fn told_about(key: u64) -> Vec<str> {
+    let state = std.hot.box_new<Overheard>(Overheard {})
+    let args = "{\"matrix_index\":1,\"entry\":[0,0,$key,0],\"macro_slot\":0,\"macro_id\":1,\"macro_data\":{\"mode\":0,\"times\":1,\"steps\":[[$key,1,10],[$key,0,10]]}}"
+    provide { EchoKb(state) } {
+        for d in demo_devices().devices {
+            if d.kind != "keyboard" { continue }
+            for op in ["KbSetKeyBinding", "KbSetFnKeyBinding", "KbWriteMacro"] {
+                for wireless in [false, true] {
+                    let real = d.clone()
+                    real.n.insert("is_dongle", if wireless { 1 } else { 0 })
+                    let next = real.clone()
+                    if !apply_command(mut next, op, args) { continue }
+                    let _ = match txt(d, "proto") {
+                        "Yc3121" | "Ry5088" => ry_send(1, mut real, mut next, op, 1, args)
+                        "Ek308" => ek_send(1, mut real, mut next, op, 1)
+                        "AulaS75Pro" => s75_send(1, mut real, mut next, op, 1, args)
+                        "Plain" | "RoyalKludge" | "Zuoya" => false
+                        _ => sino_send(1, mut real, next, op, 1, args)
+                    }
+                }
+            }
+        }
+        let table = Vec.filled<u8>(512, key.to_u8())
+        let _ = s75_session(1, 0x11, 0, table, true)
+        let _ = ek_write(1, 0x11, table)
+        for wireless in [false, true] {
+            let l = SinoLink { h: 1, dongle: wireless, rid: 6, mchose: false, slow: false }
+            let _ = sino_table(mut l, 3, 0, 504)
+            if wireless { let _ = sino_air_write(mut l, 1, 0, table[..504], .Bytes) } else { let _ = sino_cable_write(l, 3, 0, 504, table[..504]) }
+        }
+        let l = SinoLink { h: 1, dongle: false, rid: 6, mchose: false, slow: false }
+        let _ = sino_put_macros(l, Vec.filled<u8>(1024, key.to_u8()))
+        let _ = sino_macro_page(l, 0)
+    }
+    provide { EchoMouse(state) } {
+        let k = key.to_u8()
+        let _ = compx_store(1, 0x60, [k, k, k])
+        let _ = bit_call(1, 0, 7, 3, 3, [k, k, k])
+        let _ = hidpp(LogiLink { h: 1, slot: 1, long: true }, 8, 7, [k, k, k, k], 100)
+        let _ = shark_r(1, 2, 3, 4, 3, [k, k, k])
+        let report = Vec.filled<u8>(shark_length(8), k)
+        report[0] = 8
+        let _ = shark_put(1, 1, report, false, false)
+        let _ = bloody_ask(1, Device {}, 12, [k, k])
+    }
+    let o = std.hot.box_take<Overheard>(state)
+    let out = o.told.clone()
+    std.hot.box_put<Overheard>(state, move o)
+    std.hot.box_drop<Overheard>(state)
+    move out
+}
+
+test "what the drivers tell is the same whatever key it is about" {
+    let one = told_about(20)
+    // The keys and macros of the S75 Pro, the Akko and the AULA F series, a mouse, and a reason in words.
+    for said in ["command 17", "command 21", "command 19", "command 139", "command 133", "command 3", "command 2055", "state 0", "the macro cannot be read back"] { assert one.contains(said) }
+    for key in [4u64, 44, 101] { assert told_about(key) == one }
 }

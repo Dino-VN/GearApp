@@ -19,9 +19,15 @@ pub shareable extern service InstanceSys {
     fn gone(pid: u64) -> i32 = "gearapp_instance_gone";
 }
 
+/// See native/common/instance_lock.c.
+pub shareable extern service LockSys {
+    fn lock(path: [u8]) -> i32 = "gearapp_instance_lock";
+    fn unlock(fd: i32) = "gearapp_instance_unlock";
+}
+
 /// `raw < 0`: the lock could not be taken, run unguarded (as the Rust fallback does).
 /// Plain data so it can live in the app state; call `release` exactly once.
-pub struct Guard { priv raw: i32, priv path: str, priv token: str, priv contents: str }
+pub struct Guard { priv raw: i32, priv path: str, priv token: str, priv contents: str, priv lock: i32 = -2 }
 
 pub enum Acquired { Primary { guard: Guard }, AlreadyRunning }
 
@@ -45,20 +51,27 @@ fn made(dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-pub fn acquire(show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys } {
+pub fn acquire(show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     acquire_in(runtime_dir(), show_existing, wait_for_previous)
 }
 
-pub fn acquire_in(dir: str, show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys } {
+pub fn acquire_in(dir: str, show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     let deadline = std.sys.Clock.now() + if wait_for_previous { RELAUNCH_WAIT_NS } else { 0 }
     let verb = if show_existing { "SHOW" } else { "PING" }
     match std.os.target() {
         .Windows => acquire_tcp(std.path.join(dir, "instance.port"), verb, deadline)
-        _ => acquire_unix(std.path.join(dir, "instance.sock"), verb, deadline)
+        _ => {
+            // The system takes no longer path for a socket; macOS allows 103 bytes.
+            let path = std.path.join(dir, "instance.sock")
+            if path.len() > 100 { path = "/tmp/gearapp-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(path)))[..24]}.sock" }
+            acquire_unix(path, verb, deadline)
+        }
     }
 }
 
-fn acquire_unix(path: str, verb: str, deadline: u64) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Who holds the lock decides alone: two launches at the same moment both find nobody at the socket.
+fn acquire_unix(path: str, verb: str, deadline: u64) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, LockSys } {
+    let patience = std.sys.Clock.now() + BUSY_WAIT_NS
     loop {
         if (try std.sys.Unix.connect(path)) is .Ok(fd) {
             defer std.sys.Net.close_quiet(move fd)
@@ -66,11 +79,24 @@ fn acquire_unix(path: str, verb: str, deadline: u64) -> Acquired needs { std.sys
             let _ = ask(fd, "$verb\n")
             return .AlreadyRunning
         }
+        let lock = LockSys.lock("$path.lock")
+        if lock == -1 {
+            // It is just starting, or about to end.
+            if std.sys.Clock.now() < std.num.max(patience, deadline) { pause(50); continue }
+            return .AlreadyRunning
+        }
+        // A version without the lock may have come first.
+        if (try std.sys.Unix.connect(path)) is .Ok(fd) {
+            std.sys.Net.close_quiet(move fd)
+            LockSys.unlock(lock)
+            continue
+        }
         // Missing or stale: replace it.
         std.sys.Fs.remove(path) ?? ()
         if (try listen_unix(path)) is .Ok(raw) {
-            return .Primary { guard: Guard { raw, path: path.clone(), token: "", contents: "" } }
+            return .Primary { guard: Guard { raw, path: path.clone(), token: "", contents: "", lock } }
         }
+        LockSys.unlock(lock)
         if std.sys.Clock.now() < deadline { pause(60); continue }
         // Lost a simultaneous launch, or the directory is not writable.
         if (try std.sys.Unix.connect(path)) is .Ok(fd) {
@@ -178,10 +204,11 @@ pub fn Guard.drain(g: Guard) -> bool needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// Must run before `gearapp.process.relaunch`, and on every normal exit.
-pub fn Guard.release(mut g: Guard) needs { std.sys.Fs, std.sys.Net, InstanceSys } {
+pub fn Guard.release(mut g: Guard) needs { std.sys.Fs, std.sys.Net, InstanceSys, LockSys } {
     if std.os.target() is .Windows { InstanceSys.release() }
     if g.raw < 0 { return }
     std.sys.Net.close_quiet(std.os.from_raw(g.raw))
     g.raw = -1
     if g.contents.is_empty() || (std.sys.Fs.read_text(g.path) ?? "") == g.contents { std.sys.Fs.remove(g.path) ?? () }
+    if g.lock >= 0 { LockSys.unlock(g.lock); g.lock = -2 }
 }

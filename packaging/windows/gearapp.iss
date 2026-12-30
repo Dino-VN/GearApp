@@ -6,6 +6,11 @@
   #define MyAppVersion "2.0.0"
 #endif
 
+; The program to install, built and signed by build-setup.ps1.
+#ifndef Program
+  #define Program "..\..\dist\windows\gearapp.exe"
+#endif
+
 ; build-setup.ps1 -Trial: another app to Windows, so it can be tried beside an installed GearApp.
 #ifdef Trial
   #define MyAppName "GearApp Trial"
@@ -60,7 +65,7 @@ Name: "startup"; Description: "Launch GearApp automatically at Windows startup (
 #endif
 
 [Files]
-Source: "..\..\dist\windows\gearapp.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Program}"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 
 ; What installers before 2.0.0 put beside gearapp.exe is inside it now.
 [InstallDelete]

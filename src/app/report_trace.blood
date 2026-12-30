@@ -5,12 +5,14 @@ namespace gearapp
 @derive(Eq)
 struct TraceFrame { name: str, module: str = "", file: str = "", line: u64 = 0, addr: str = "", own: bool = false }
 
-/// The steps of the app itself: `kind` is "device", "command", "screen" or "update". `at` in seconds, 0 until it is written down.
-/// Only names, never what is in a command.
+/// The steps of the app itself: `kind` is "device", "command", "screen", "update", "app" or "shown" (an error). `at` in ms since 1970, 0 until it is written down.
+/// `data`: the value of a plain setting, see `told_args`, the reason of a failure, or the screen before.
 @derive(Eq)
-struct Step { at: u64 = 0, kind: str, text: str }
+struct Step { at: u64 = 0, kind: str, text: str, data: str = "" }
 
 const STEPS_KEPT: u64 = 40
+/// Sentry cuts the middle out of a longer one.
+const FRAMES_MOST: u64 = 50
 const NOTE_STEP: str = "gearapp step: "
 
 fn words_of(line: str) -> Vec<str> {
@@ -76,6 +78,28 @@ fn stack_frame(line: str) -> Option<TraceFrame> {
     .None
 }
 
+/// The calls of a run that is over, "  gearapp+0x12", with the names this run still knows: "1   gearapp   0x12 draw_page + 120". The
+/// handler of a crash has only the numbers, as looking up a name there can wait for ever. `same`: that run was this version on this
+/// system; another one has other functions at these places.
+fn named_calls(log: str, same: bool) -> str needs { ReportSys } {
+    if !same || !log.contains("+0x") { return log.clone() }
+    let out = ""
+    let n: u64 = 0
+    for line in log.lines() {
+        let place = line.trim()
+        let at = if line.starts_with("  ") && !place.contains(" ") { std.text.find(place, "+0x") ?? 0 } else { 0u64 }
+        if at == 0 { out.push("$line\n"); continue }
+        let b = Vec.filled<u8>(512, 0)
+        let count = ReportSys.name(std.bytes.of_str(place), mut b)
+        out.push(named_call(n, place, at, if count <= 0 { "" } else { std.text.from_utf8_lossy(b[..std.num.min(count.to_u64(), 512)]) }))
+        n += 1
+    }
+    move out
+}
+
+/// `at`: where the offset begins in "gearapp+0x12".
+fn named_call(n: u64, place: str, at: u64, name: str) -> str { if name.is_empty() { "  $place\n" } else { "$n   ${place[..at]}   ${place[(at + 1)..]} $name\n" } }
+
 /// The calls of a crash or hang, the last one first. Those of the part that writes them down are left out.
 fn trace_frames(log: str) -> Vec<TraceFrame> {
     let out: Vec<TraceFrame> = []
@@ -88,7 +112,7 @@ fn trace_frames(log: str) -> Vec<TraceFrame> {
             continue
         }
         if line.contains("gearapp crash: 0x") { fault = text_between("$line ", " at ", " "); continue }
-        if stack_frame(line) is .Some(f) { if out.len() < 64 && !(f.name is "on_crash" | "on_hang" | "_sigtramp") { out.push(move f) } }
+        if stack_frame(line) is .Some(f) { if out.len() < FRAMES_MOST && !(f.name is "on_crash" | "on_hang" | "_sigtramp") { out.push(move f) } }
     }
     // On Windows the stack begins in the handler; the fault is where the first line says.
     if !fault.is_empty() {
@@ -127,58 +151,112 @@ fn json_texts(parts: [(str, str)]) -> str {
     json_object(out)
 }
 
-/// Sentry wants the oldest call first.
+/// Sentry wants the oldest call first. An `instruction_addr` would have to be one in memory; these are places in a file.
 fn frames_json(frames: Vec<TraceFrame>) -> str {
     let out: Vec<str> = []
     for i in 0..frames.len() {
         let f = frames[frames.len() - 1 - i].clone()
         let parts: Vec<(str, str)> = [("function", json_text(f.name)), ("in_app", "${f.own}")]
         if !f.module.is_empty() { parts.push(("package", json_text(f.module))) }
-        if !f.addr.is_empty() { parts.push(("instruction_addr", json_text(f.addr))) }
+        if !f.addr.is_empty() { parts.push(("vars", json_texts([("place", f.addr)]))) }
         if !f.file.is_empty() { parts.push(("filename", json_text(f.file))); parts.push(("lineno", "${f.line}")) }
         out.push(json_object(parts))
     }
     "[${std.text.join(out, ",")}]"
 }
 
-fn exception_json(kind: ReportKind, text: str, log: str) -> str {
-    let parts: Vec<(str, str)> = [("type", json_text(fault_type(kind, text))), ("value", json_text(text)), ("mechanism", "{\"type\":\"generic\",\"handled\":${!(kind is .Crash | .Hang)}}")]
+fn exception_json(kind: ReportKind, text: str, log: str, why: str) -> str {
+    let parts: Vec<(str, str)> = [("type", json_text(fault_type(kind, text))), ("value", json_text(if why.is_empty() { text } else { "$text: $why" })), ("mechanism", "{\"type\":\"auto.gearapp.${kind_name(kind)}\",\"handled\":${!(kind is .Crash | .Hang)}}")]
     let frames = if kind is .Crash | .Hang { trace_frames(log) } else { [] }
     if !frames.is_empty() { parts.push(("stacktrace", "{\"frames\":${frames_json(frames)}}")) }
     "{\"values\":[${json_object(parts)}]}"
 }
 
-fn steps_json(steps: Vec<Step>, home: str) -> str {
-    let list = [json_object([("timestamp", "${s.at}"), ("category", json_text(s.kind)), ("level", if s.text.starts_with("refused ") || s.text.starts_with("failed") { "\"error\"" } else { "\"info\"" }), ("message", json_text(without_home(s.text, home)))]) for s in steps]
-    "{\"values\":[${std.text.join(list, ",")}]}"
+/// One entry of the log that Sentry shows above a fault. `data`: names with ready JSON.
+fn crumb_json(at: u64, kind: str, category: str, level: str, message: str, data: [(str, str)]) -> str {
+    let rest = "${at % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    let parts: Vec<(str, str)> = [("timestamp", "${at / 1000}.$rest"), ("type", json_text(kind)), ("category", json_text(category)), ("level", json_text(level)), ("message", json_text(message))]
+    if !data.is_empty() { parts.push(("data", json_object(data))) }
+    json_object(parts)
 }
 
-fn step_line(s: Step) -> str { "$NOTE_STEP${s.at} ${s.kind} ${s.text.replace("\n", " ")}\n" }
+/// The value a command was sent with, as it is; one that was shortened is only a text.
+fn args_json(args: str) -> str { if (try std.json.Value.parse(args)) is .Ok(_) { args.clone() } else { json_text(args) } }
+
+fn step_crumb(s: Step, home: str) -> str {
+    let text = without_home(s.text, home)
+    let more = without_home(s.data, home)
+    let value: Vec<(str, str)> = []
+    if !more.is_empty() { if s.kind == "command" { value.push(("value", args_json(more))) } else { value.push(("reason", json_text(more))) } }
+    match s.kind {
+        "screen" => crumb_json(s.at, "navigation", "navigation", "info", "Opened $text", [("from", json_text(more)), ("to", json_text(text))])
+        "command" => crumb_json(s.at, "user", "device.command", "info", text, value)
+        "shown" => crumb_json(s.at, "error", "ui.message", "warning", text, [])
+        "device" if text.starts_with("refused ") => crumb_json(s.at, "error", "device.command", "error", text, value)
+        "device" => crumb_json(s.at, "info", "device.connection", "info", text, [])
+        "update" if text.starts_with("failed") => crumb_json(s.at, "error", "app.update", "error", text, [])
+        "update" => crumb_json(s.at, "info", "app.update", "info", text, [])
+        _ => crumb_json(s.at, "info", "app.lifecycle", "info", text, [])
+    }
+}
+
+/// The steps and what was said to the device, in the order it happened.
+fn crumbs_json(steps: Vec<Step>, calls: Vec<UsbCall>, home: str) -> str {
+    let all: Vec<(u64, str)> = []
+    let i: u64 = 0
+    for s in steps {
+        while i < calls.len() && calls[i].at < s.at { all.push((calls[i].at, usb_crumb(calls[i], home))); i += 1 }
+        all.push((s.at, step_crumb(s, home)))
+    }
+    while i < calls.len() { all.push((calls[i].at, usb_crumb(calls[i], home))); i += 1 }
+    "{\"values\":[${std.text.join([json.clone() for (_, json) in all], ",")}]}"
+}
+
+const STEP_DATA: str = " | "
+
+fn step_line(s: Step) -> str { "$NOTE_STEP${s.at} ${s.kind} ${"${s.text}${if s.data.is_empty() { "" } else { "$STEP_DATA${s.data}" }}".replace("\n", " ")}\n" }
 
 /// The last steps the crashed run left behind.
 fn steps_of(log: str) -> Vec<Step> {
     let out: Vec<Step> = []
     for line in log.lines() {
         if !line.starts_with(NOTE_STEP) { continue }
-        let w = words_of(line[NOTE_STEP.len()..])
-        if w.len() < 3 || !plain_number(w[0]) || w[0].len() > 12 { continue }
-        let at: u64 = 0
-        for c in w[0].chars() { at = at * 10 + (c - '0').to_u64() }
-        out.push(Step { at, kind: w[1].clone(), text: std.text.join(w.slice(2, w.len()), " ") })
+        // "<ms> <kind> <text>". The text stays as it is: a path with two spaces is still a path.
+        let rest = line[NOTE_STEP.len()..].clone()
+        let first = std.text.find(rest, " ") ?? continue
+        let number = rest[..first].clone()
+        if !plain_number(number) || number.is_empty() || number.len() > 15 { continue }
+        let at = std.num.parse_u64(number) ?? continue
+        // Up to 2.3.5 these were seconds.
+        if at < 100_000_000_000 { at *= 1000 }
+        rest = rest[(first + 1)..].clone()
+        let second = std.text.find(rest, " ") ?? continue
+        let kind = rest[..second].clone()
+        let text = rest[(second + 1)..].clone()
+        let cut = std.text.find(text, STEP_DATA) ?? text.len()
+        let data = if cut == text.len() { "" } else { text[(cut + STEP_DATA.len())..].clone() }
+        let step = Step { at, kind, text: text[..cut].clone(), data }
+        // One that went on is there again with its last value.
+        if !out.is_empty() { let last = out[out.len() - 1].clone(); if last.kind == step.kind && last.text == step.text { out[out.len() - 1] = move step; continue } }
+        out.push(move step)
     }
     if out.len() > STEPS_KEPT { out.slice(out.len() - STEPS_KEPT, out.len()) } else { out }
 }
 
-/// What a refused command asked for, only where that is a plain setting: what a key does is nobody's business.
-fn told_args(op: str, args: str) -> str {
-    if op is "SetPollingRate" | "SetStageDpi" | "SetStages" | "SetActiveDpiStage" | "SetStageColor" | "SetLod" | "SetSleep" | "SetDebounceMs" | "SetMotionSync" | "SetAngleSnapping" | "SetRippleControl" | "SetSensorMode" | "SetLongRange" | "SetProfile" | "SetMouseLed" | "SetMouseLight" | "SetDpiLed" | "KbSetRgb" | "KbSetSideRgb" | "KbSetOptions" | "KbSetSleepTime" | "KbSetRkSleep" | "KbSetAulaDebounce" | "KbSetAulaExtras" | "KbSetLowLatency" { shortened(args, 300) } else { "" }
+/// Whether a command sets something plain, so that its value may be told: what a key, a macro or the knob does is nobody's business.
+fn plain_op(op: str) -> bool {
+    op is "SetPollingRate" | "SetStageDpi" | "SetStages" | "SetActiveDpiStage" | "SetStageColor" | "SetLod" | "SetSleep" | "SetDebounceMs" | "SetMotionSync" | "SetAngleSnapping" | "SetRippleControl" | "SetSensorMode" | "SetLongRange" | "SetProfile" | "SetMouseLed" | "SetMouseLight" | "SetDpiLed" | "KbSetRgb" | "KbSetSideRgb" | "KbSetSleepTime" | "KbSetRkSleep" | "KbSetAulaDebounce" | "KbSetLowLatency"
 }
 
-/// Remembers a step. The same again right after, as from a slider, is one step.
-fn Core.step(mut core: Core, kind: str, text: str) {
+/// What a command asked for, only where that is a plain setting.
+fn told_args(op: str, args: str) -> str { if plain_op(op) && args != "{}" { shortened(args, 300) } else { "" } }
+
+/// Remembers a step. The same again right after, as from a slider, is one step with the last value.
+fn Core.step(mut core: Core, kind: str, text: str, data: str = "") {
     if !core.reports_on { return }
-    if !core.steps.is_empty() { let last = core.steps[core.steps.len() - 1].clone(); if last.kind == kind && last.text == text { return } }
-    core.steps.push(Step { kind: kind.clone(), text: text.clone() })
+    if !core.steps.is_empty() { let last = core.steps[core.steps.len() - 1].clone(); if last.kind == kind && last.text == text { if last.data != data { core.steps[core.steps.len() - 1] = Step { kind: kind.clone(), text: text.clone(), data: data.clone() } }; return } }
+    core.steps.push(Step { kind: kind.clone(), text: text.clone(), data: data.clone() })
     if core.steps.len() > STEPS_KEPT { core.steps = core.steps.slice(core.steps.len() - STEPS_KEPT, core.steps.len()) }
 }
 
@@ -190,21 +268,54 @@ fn screen_name(s: State) -> str {
     "no device"
 }
 
-/// Gives the new steps their time and leaves them for the report of a crash.
+/// The file of the notes begins again after this many bytes, so that a slider moved all day does not fill the disk.
+const NOTES_MOST: u64 = 200_000
+
+/// Leaves a line for the report of a crash.
+fn Core.leave(mut core: Core, line: str) needs { ReportSys } {
+    core.told_size += line.len()
+    ReportSys.note(std.bytes.of_str(line))
+}
+
+/// What still counts of the notes, without the first ones.
+fn Core.last_notes(core: Core) -> str {
+    let out = if core.noted.is_empty() { "" } else { "$NOTE_DEVICES${core.noted}\n" }
+    out.push(core.told_state.clone())
+    for step in core.steps { if step.at != 0 { out.push(step_line(step)) } }
+    move out
+}
+
+fn Core.leave_again(mut core: Core) needs { ReportSys } {
+    core.told_size = 0
+    if ReportSys.fresh() != 0 { core.leave("${first_notes()}${core.last_notes()}") }
+}
+
+/// Gives the new steps their time and leaves them for the report of a crash, with the state of the app when that changed.
 fn Core.note_steps(mut core: Core, s: State) needs { ReportSys, std.sys.Clock } {
     if !core.reports_on { return }
     let screen = screen_name(s)
-    if screen != core.screen { core.step("screen", screen); core.screen = move screen }
+    if screen != core.screen { core.step("screen", screen, core.screen); core.screen = move screen }
     for r in core.outbox {
         if r.op == DESCRIBE_USB { continue }
         let name = ""
         for d in core.real.devices { if d.id == r.id { name = " to ${d.name}" } }
-        core.step("command", "${r.op}$name")
+        core.step("command", "${r.op}$name", told_args(r.op, r.args))
     }
+    if s.message != core.told_message {
+        if s.message_error && !s.message.is_empty() { core.step("shown", s.message) }
+        core.told_message = s.message.clone()
+    }
+    // Once a second is enough, and this runs with every picture.
+    if core.state_at != now_s() {
+        core.state_at = now_s()
+        let state = state_line(app_state(core, s))
+        if state != core.told_state { core.leave(state); core.told_state = move state }
+    }
+    if core.told_size > NOTES_MOST { core.leave_again() }
     for i in 0..core.steps.len() {
         if core.steps[i].at != 0 { continue }
-        core.steps[i].at = now_s()
-        ReportSys.note(std.bytes.of_str(step_line(core.steps[i])))
+        core.steps[i].at = now_ms()
+        core.leave(step_line(core.steps[i]))
     }
 }
 

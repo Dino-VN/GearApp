@@ -7,13 +7,15 @@ namespace gearapp
 /// 255 packets one write can have on the air.
 const SINO_MACRO_TABLE: u64 = 4096
 const SINO_MACRO_BYTES: u64 = 3500
+/// The receiver tells the number of a packet, and of a fault, in seven bits.
+const SINO_AIR_BYTES: u64 = 1778
 /// The S75 Pro counts records of eight bytes, and one for the head of each macro.
 const S75_MACRO_RECORDS: u64 = 337
 
 fn table_macros(d: Device) -> bool { txt(d, "proto").starts_with("Aula") && flag(d, "supports_macros") }
 
 /// How many presses and releases a table has room for when nothing else is in it.
-fn table_space(d: Device) -> u64 { if txt(d, "proto") == "AulaS75Pro" { S75_MACRO_RECORDS } else { (SINO_MACRO_BYTES - 16 * 4) / 4 } }
+fn table_space(d: Device) -> u64 { if txt(d, "proto") == "AulaS75Pro" { S75_MACRO_RECORDS } else { ((if flag(d, "is_dongle") { SINO_AIR_BYTES } else { SINO_MACRO_BYTES }) - 16 * 4 - 5) / 4 } }
 
 /// What a macro takes of that: one for the head on the S75 Pro, on the F series two for its name.
 fn table_need(d: Device, m: Macro) -> u64 { m.played().len() + if txt(d, "proto") == "AulaS75Pro" { 1 } else { 2 } }
@@ -28,6 +30,12 @@ fn table_bind_entry(d: Device, m: Macro, slot: u64) -> str {
         _ => (if s75 && times == 1 { 0u64 } else { 1 }, times)
     }
     "[9,$mode,$slot,$count]"
+}
+
+/// The other way round: how a macro plays, from the number in the entry of a key.
+fn table_mode(d: Device, mode: u64) -> u64 {
+    if txt(d, "proto") == "AulaS75Pro" { return if mode == 2 { PLAY_TOGGLE } else if mode == 3 { PLAY_HOLD } else { PLAY_TIMES } }
+    if mode == 4 { PLAY_TOGGLE } else if mode == 2 { PLAY_HOLD } else { PLAY_TIMES }
 }
 
 /// The 16 places after a `KbWriteMacro`: what this run of the app wrote counts more than what it remembers.
@@ -83,34 +91,56 @@ fn sino_macro_table(places: Vec<Macro>) -> Vec<u8> {
     move out
 }
 
-fn sino_write_macros(mut l: SinoLink, next: Device, args: str) -> bool needs { KbPort } {
+/// `d` is the keyboard before it, with what its places hold.
+fn sino_write_macros(mut l: SinoLink, d: Device, next: Device, args: str) -> bool needs { KbPort } {
     let places = table_places(next, args)
     if places.is_empty() { return false }
     let table = sino_macro_table(places)
     if l.dongle { return sino_air_write(mut l, 3, 0, table, .Bytes) }
     let used = (table.len() + 511) / 512
     while table.len() < SINO_MACRO_TABLE { table.push(0) }
+    let first = sino_macro_page(l, 0)
     if !sino_put_macros(l, table) { return false }
     // Whether it can be read is not known for every model. Where the first page comes back as it was
-    // written, a later one that does not shows that the memory is smaller than that.
+    // written, a later one that does not shows that the memory is smaller than that. And a table that is still the one of before
+    // shows that nothing was written.
     let whole = true
     for page in 0..used {
+        let want = table[(page * 512)..(page * 512 + 512)]
         let r = sino_macro_page(l, page)
-        let same = r.len() == 512
-        if same { for i in 0..512u64 { if r[i] != table[page * 512 + i] { same = false } } }
-        if !same { if page == 0 { return true }; whole = false; break }
+        // It may still be busy with it.
+        if page == 0 && r != want && sino_is_table(r) { KbPort.wait(150); r = sino_macro_page(l, page) }
+        let same = r == want
+        // An answer that is no table at all: this one cannot be read.
+        if !same { if page == 0 && !sino_is_table(r) && !sino_is_table(first) { return true }; whole = false; break }
     }
     if whole { return true }
-    let slot = arg(std.json.Value.parse(args) ?? return false, "macro_slot")
-    places[slot] = Macro {}
+    // What was in this place comes back: a key may still play it.
+    let a = std.json.Value.parse(args) ?? return false
+    let slot = arg(a, "macro_slot")
+    let kept = if d.n.contains("macro_ids.$slot") { txt(d, "macros.$slot") } else { arg_json(a, "macro_before") }
+    let old = macro_of(kept) ?? Macro {}
+    places[slot] = if steps_ok(old.steps) { old } else { Macro {} }
     let before = sino_macro_table(places)
     while before.len() < SINO_MACRO_TABLE { before.push(0) }
     let _ = sino_put_macros(l, before)
+    KbPort.tell(.Fault("the macros read back are others"))
     false
+}
+
+/// Whether a first page begins with the places of 16 macros, as `sino_macro_table` makes them.
+fn sino_is_table(page: [u8]) -> bool {
+    if page.len() < 64 { return false }
+    for i in 0..16u64 {
+        let (at, size) = (ry_le(page, i * 4), ry_le(page, i * 4 + 2))
+        if at < 64 || size < 5 || at + size > SINO_MACRO_TABLE { return false }
+    }
+    true
 }
 
 fn sino_put_macros(l: SinoLink, table: [u8]) -> bool needs { KbPort } {
     let total = table.len() / 512
+    KbPort.tell(.Command(5))
     for page in 0..total {
         let packet = sino_report(l.rid, 5, 0, 512, table[(page * 512)..(page * 512 + 512)])
         packet[4] = total.to_u8()
@@ -133,6 +163,7 @@ fn sino_macro_page(l: SinoLink, page: u64) -> Vec<u8> needs { KbPort } {
     ask[4] = (SINO_MACRO_TABLE / 512).to_u8()
     ask[5] = page.to_u8()
     KbPort.wait(20)
+    KbPort.tell(.Command(0x85))
     if KbPort.feature(l.h, ask) <= 0 { return [] }
     KbPort.wait(25)
     let r = Vec.filled<u8>(520, 0)
@@ -140,6 +171,7 @@ fn sino_macro_page(l: SinoLink, page: u64) -> Vec<u8> needs { KbPort } {
     let count = KbPort.get_feature(l.h, mut r)
     let at = if r[0] == l.rid { 1u64 } else { 0 }
     if count < (519 + at).to_i32() || r[at] != 0x85 { return [] }
+    KbPort.tell(.State(0))
     r.slice(at + 7, at + 519)
 }
 
@@ -183,7 +215,9 @@ fn s75_write_macros(h: u64, dongle: bool, next: Device, args: str) -> bool needs
         // The last frame states what was left over of the table.
         let length = if i + 1 == count { size % 28 } else { 28 }
         let frame = s75_frame(9, length.to_u8(), i.to_u8(), table[(i * 28)..(i * 28 + 28)])
-        if !s75_exchange(h, frame, 300).is_empty() { heard = true }
+        let (sent, answer) = s75_talk(h, frame, 300)
+        if !sent { KbPort.tell(.Fault("part ${i + 1} of $count was not sent")); return false }
+        if !answer.is_empty() { heard = true }
         KbPort.wait(2)
     }
     heard

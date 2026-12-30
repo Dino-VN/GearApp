@@ -29,6 +29,8 @@ struct ModelLibrary {
     /// The model and hash asked for last.
     asked: str = ""
     failed: bool = false
+    /// The model that failed, or "list".
+    trouble: str = ""
     /// Why the last try failed, until one works.
     why: str = ""
     /// Whether the list was asked for and did not come yet.
@@ -135,10 +137,10 @@ fn get_model(e: ModelEntry, dir: str) -> ModelNews needs { std.sys.Fs, std.sys.P
             }
         }
     }
-    // Better the one of before than none.
+    // Better the one of before than none; without a hash it is asked for again.
     for f in std.sys.Fs.list(dir) ?? [] {
         let old = std.path.join(dir, f.name)
-        if copy_of(f.name, e.slug) && signed_model(std.sys.Fs.read(old) ?? [], e.slug) { return .Ready { slug: e.slug.clone(), sha256: e.sha256.clone(), path: old } }
+        if copy_of(f.name, e.slug) && signed_model(std.sys.Fs.read(old) ?? [], e.slug) { return .Ready { slug: e.slug.clone(), sha256: "", path: old } }
     }
     .Failed { slug: e.slug.clone(), why: std.text.join(reasons, ", ") }
 }
@@ -185,8 +187,9 @@ const MODEL_MISSES: u64 = 3
 
 fn model_failed(mut s: State, what: str, why: str) {
     s.library.misses += 1
-    if s.library.misses == MODEL_MISSES { if model_fault(what, why) is .Some(fault) { s.faults.push(fault) } }
+    if s.library.misses == MODEL_MISSES { if model_fault(what, why) is .Some(fault) { fault.detail = look_facts(s); s.faults.push(fault) } }
     s.library.failed = true
+    s.library.trouble = what.clone()
     s.library.why = why.clone()
     s.library.retry_at = s.now_ms + MODEL_RETRY
 }
@@ -195,7 +198,7 @@ fn model_failed(mut s: State, what: str, why: str) {
 fn want_model(mut s: State) {
     if s.hidden || s.settings || !s.prefs.show_3d_models { return }
     let .Some(index) = selected_mouse(s) else { return }
-    if s.library.failed {
+    if s.library.failed && (s.library.trouble == "list" || s.library.trouble == slug_for(s.library.index, s.snapshot.devices[index].name)) {
         if s.now_ms < s.library.retry_at { return }
         s.library.failed = false
         s.library.asked = ""
@@ -240,6 +243,11 @@ fn take_model(mut s: State, move news: ModelNews) {
             s.library.misses = 0
             // Loaded again at the next turn.
             if before.path != path && s.model.slug == slug { s.model.slug = "" }
+            if sha256.is_empty() {
+                s.library.failed = true
+                s.library.trouble = slug.clone()
+                s.library.retry_at = s.now_ms + MODEL_RETRY
+            }
             s.library.kept.insert(slug, KeptModel { sha256, path })
         }
     }

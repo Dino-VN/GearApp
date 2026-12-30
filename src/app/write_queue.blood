@@ -6,8 +6,27 @@ namespace gearapp
 const MS: u64 = 1_000_000
 const WRITE_SHIELD: u64 = 1_400_000_000
 
+const ANY_PROFILE: u64 = 999999
+
+/// `profile`: the one it was made for. The device may be in another one by the time its turn comes. `who`: the model it was made
+/// for, as another one may be on the same receiver by then.
 @derive(std.Json, Eq)
-struct Request { id: str, op: str, args: str }
+struct Request { id: str, op: str, args: str, profile: u64 = 999999, who: str = "" }
+
+/// What a device says it is; empty while it does not.
+fn maker_mark(d: Device) -> str {
+    if txt(d, "usb_kind") == "Shark" { return if flag(d, "unread") { "" } else { "Shark:${d.name}" } }
+    if d.kind == "mouse" { return if num(d, "mouse_id") == 0 { "" } else { "${txt(d, "usb_kind")}:${num(d, "mouse_id")}" } }
+    if num(d, "firmware_device_id") == 0 { "" } else { "${txt(d, "proto")}:${num(d, "firmware_device_id")}" }
+}
+
+/// Notes the model and the present profile of the device in a request.
+fn stamp_profile(devices: Vec<Device>, mut request: Request) {
+    if request.op is "RefreshDevice" | "SyncDeviceOnOpen" | "PollStatus" { return }
+    for d in devices { if d.id == request.id { request.who = maker_mark(d) } }
+    if request.op is "SetProfile" | "KbFactoryReset" | "KbCalibrateStart" | "KbSetMagnetismReport" { return }
+    for d in devices { if d.id == request.id { request.profile = num(d, "profile_index") } }
+}
 
 fn parse_request(raw: str) -> Request { std.json.decode<Request>(raw) ?? Request { id: "", op: "", args: "" } }
 
@@ -73,8 +92,11 @@ fn WriteQueue.enqueue(mut q: WriteQueue, move request: Request, now: u64) -> Vec
     let id = request.id.clone()
     if request.op is "RefreshDevice" | "SetProfile" | "SetStages" | "KbFactoryReset" {
         // Edits made before a profile switch belong to the old profile, and those before other stages to the old ones.
-        let once = request.op is "SetProfile" | "SetStages"
         let same = "$id|${request.op}|"
+        // The same switch again replaces the one that waits, unless something waits behind it.
+        let last = ""
+        for w in q.pending { if w.request.id == id { last = w.key.clone() } }
+        let once = request.op is "SetProfile" | "SetStages" && last == same
         out = q.take_due(now, .Some(id.clone()), if once { same.clone() } else { "" })
         q.sent.retain { w => w.request.id != id || (once && w.key == same) }
     }
@@ -92,11 +114,14 @@ fn WriteQueue.enqueue(mut q: WriteQueue, move request: Request, now: u64) -> Vec
 fn WriteQueue.take_due(mut q: WriteQueue, now: u64, device: Option<str>, keep: str) -> Vec<Request> {
     let out: Vec<Request> = []
     let later: Vec<QueuedWrite> = []
+    // Behind a switch of the profile nothing of this device goes first.
+    let barred: Vec<str> = []
     for w in std.mem.take(mut q.pending) {
         let due = match device {
             .Some(id) => w.request.id == id && w.key != keep
-            .None => now >= w.at
+            .None => now >= w.at && !barred.contains(w.request.id)
         }
+        if !due && w.request.op is "SetProfile" | "SetStages" { barred.push(w.request.id.clone()) }
         if !due { later.push(w.clone()); continue }
         out.push(w.request.clone())
         q.sent.retain { old => old.key != w.key }
@@ -128,8 +153,15 @@ fn WriteQueue.protect(mut q: WriteQueue, mut devices: Vec<Device>, now: u64) {
     let open: Vec<QueuedWrite> = []
     for w in std.mem.take(mut q.sent) { if now < w.at && !shows(devices, w.request) { open.push(w.clone()) } }
     q.sent = move open
-    for w in q.sent { apply_to(mut devices, w.request) }
-    for w in q.pending { apply_to(mut devices, w.request) }
+    for w in q.sent { if in_profile(devices, w.request) { apply_to(mut devices, w.request) } }
+    for w in q.pending { if in_profile(devices, w.request) { apply_to(mut devices, w.request) } }
+}
+
+/// Whether the device is in the profile the request is for. The one it is in may have changed with a button of its own.
+fn in_profile(devices: Vec<Device>, request: Request) -> bool {
+    if request.profile == ANY_PROFILE { return true }
+    for d in devices { if d.id == request.id { return num(d, "profile_index") == request.profile } }
+    true
 }
 
 fn apply_to(mut devices: Vec<Device>, request: Request) -> bool {
@@ -150,6 +182,13 @@ fn shows(devices: Vec<Device>, request: Request) -> bool {
     true
 }
 
+/// Whether the device is on its way to another profile, so that what is shown may still be of the old one.
+fn WriteQueue.switching(q: WriteQueue, id: str, now: u64) -> bool {
+    for w in q.pending { if w.request.id == id && w.request.op == "SetProfile" { return true } }
+    for w in q.sent { if w.request.id == id && w.request.op == "SetProfile" && now < w.at { return true } }
+    false
+}
+
 fn WriteQueue.touches_dpi(q: WriteQueue, id: str) -> bool {
     for w in q.pending { if w.request.id == id && is_dpi_op(w.request.op) { return true } }
     for w in q.sent { if w.request.id == id && is_dpi_op(w.request.op) { return true } }
@@ -157,6 +196,20 @@ fn WriteQueue.touches_dpi(q: WriteQueue, id: str) -> bool {
 }
 
 fn is_dpi_op(op: str) -> bool { op is "SetActiveDpiStage" | "SetStageDpi" | "SetStages" | "SetProfile" }
+
+/// The device refused a write. Later edits stay, unless they were made for what it refused to switch to.
+fn WriteQueue.refuse(mut q: WriteQueue, id: str, op: str, args: str) {
+    if op == "SetStages" {
+        q.pending.retain { w => w.request.id != id || !(is_dpi_op(w.request.op) || w.request.op == "SetStageColor") || w.request.op == "SetProfile" }
+        q.sent.retain { w => w.request.id != id || !(is_dpi_op(w.request.op) || w.request.op == "SetStageColor") || w.request.op == "SetProfile" }
+    }
+    if op == "SetProfile" {
+        let target = arg(std.json.Value.parse(args) ?? .Null, "profile")
+        q.pending.retain { w => w.request.id != id || w.request.profile != target }
+        q.sent.retain { w => w.request.id != id || w.request.profile != target }
+    }
+    q.sent.retain { w => !same_write(w.request, id, op, args) }
+}
 
 fn WriteQueue.forget(mut q: WriteQueue, id: str) {
     q.pending.retain { w => w.request.id != id }

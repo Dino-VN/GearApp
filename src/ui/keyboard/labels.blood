@@ -131,7 +131,7 @@ fn kb_fn_layer(s: State, d: Device) -> bool { flag(d, "supports_fn_layer") && pi
 
 // The factory entry of a slot in the shown layer.
 fn kb_factory(d: Device, slot: u64, layer: bool) -> str {
-    let entry = if layer { "" } else { default_entry(d, slot) }
+    let entry = if layer { txt(d, "factory_fn.$slot") } else { default_entry(d, slot) }
     if entry.is_empty() { NO_KEY_ENTRY } else { entry }
 }
 
@@ -140,12 +140,18 @@ fn kb_bound(d: Device, slot: u64, layer: bool) -> str {
     if entry.is_empty() { kb_factory(d, slot, layer) } else { entry }
 }
 
+/// Whether somebody gave the key another function. Only some keyboards tell what their Fn layer had when new: on the
+/// others a function no plain key has is taken for one of these.
+fn kb_differs(d: Device, slot: u64, layer: bool) -> bool {
+    let entry = kb_bound(d, slot, layer)
+    if entry == kb_factory(d, slot, layer) { return false }
+    !layer || kb_sino(d) || !(is_builtin_fn(entry) || entry_bytes(entry)[0] is 2 | 3 | 10)
+}
+
 // Slots whose binding differs from the factory one.
 fn kb_changed(d: Device, layer: bool) -> Vec<u64> {
     let out: Vec<u64> = []
-    let slots = kb_slots(d)
-    if txt(d, "proto") == "AulaF75" { slots.push(84) }
-    for slot in slots { if kb_bound(d, slot, layer) != kb_factory(d, slot, layer) { out.push(slot) } }
+    for slot in kb_controls(d) { if kb_free(d, slot) && kb_differs(d, slot, layer) { out.push(slot) } }
     out
 }
 

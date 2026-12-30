@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# Publishes a version, from Git Bash on Windows:
+# Publishes a version, from Linux or Git Bash on Windows:
 #   bash scripts/release.sh 2.3.2 whats-new.md "what changed, for the commit"
 # whats-new.md has the news below <!-- vi --> and <!-- en -->, see src/app/whats_new.blood; the Vietnamese part also
 # becomes the text of the release. Commit the changes first: this only commits the version.
-# Tests, pushes, then builds for Windows here while GitHub builds for macOS. The release stays a draft until every file
-# is up and has the right checksum. After a failure, start it again: what is done is not done twice.
-# With DRAFT=1 it stops at the draft, to look at it and at the pictures of macOS; the same command without it publishes.
-#   BLOOD_DEV, BLOOD_REL: `blood` with the C libraries, for tests and for a release (see packaging/windows/build-setup.ps1)
+# Tests, pushes, then GitHub builds, signs and starts it for Windows and macOS, all from this commit. The release stays a
+# draft until every file is up and has the right checksum. After a failure, start it again: what is done is not done twice.
+# With DRAFT=1 it stops at the draft, to look at it and at the pictures; the same command without it publishes.
+#   BLOOD: another command than `blood` for the tests here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:?version}"; NEWS="$(realpath "${2:?whats-new.md}")"; TITLE="${3:?what changed}"
-DEV="${BLOOD_DEV:-$HOME/blood-setup/blood-dev.cmd}"
-REL="${BLOOD_REL:-$HOME/blood-setup/blood-rel.cmd}"
-INNO="${ISCC:-$HOME/blood-setup/inno/ISCC.exe}"
 TAG="v$VERSION"
 say() { echo "[$(date +%T)] $*"; }
 fail() { echo "STOPPED: $*" >&2; exit 1; }
@@ -44,40 +41,56 @@ grep -qF "CURRENT_VERSION: str = \"$VERSION\"" src/app/updater.blood || fail "sr
 SHA="$(git rev-parse HEAD)"
 WORK="$PWD/dist/$TAG"
 mkdir -p "$WORK"
+# Two at a time would mix their files in one draft.
+mkdir "$WORK/running" 2>/dev/null || fail "$TAG is being published already; if not, remove $WORK/running"
+trap 'rmdir "$WORK/running"' EXIT
 
 if [ "$(cat "$WORK/tested" 2>/dev/null)" != "$SHA" ]; then
   say "check and tests"
-  blood check
-  BLOOD="$DEV" bash scripts/test-all.sh || fail "tests"
+  "${BLOOD:-blood}" check
+  bash scripts/test-all.sh || fail "tests"
   echo "$SHA" >"$WORK/tested"
 fi
 
 git push -q origin "$SHA:refs/heads/v2"
-# The newest run of a workflow for this commit that did not fail.
-run_of() { gh run list --workflow "$1" --commit "$SHA" ${2:+--event "$2"} --json databaseId,status,conclusion -q '[.[] | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty'; }
-if [ -z "$(run_of macos.yml workflow_dispatch)" ]; then gh workflow run macos.yml --ref v2; fi
-
-if [ "$(cat "$WORK/built" 2>/dev/null)" != "$SHA" ]; then
-  say "Windows build"
-  powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-setup.ps1 -Blood "$(cygpath -w "$REL")" -Iscc "$(cygpath -w "$INNO")" >"$WORK/windows.log" 2>&1 || { tail -30 "$WORK/windows.log"; fail "Windows build"; }
-  echo "$SHA" >"$WORK/built"
-fi
+# The newest run of a workflow for this commit that did not fail. GitHub keeps the files of a run for some time only: one
+# that ended without all of those named after the workflow is of no use.
+run_of() {
+  local flow="$1" found id state names name; shift
+  found="$(gh run list --workflow "$flow" --commit "$SHA" --json databaseId,status,conclusion,event -q "[.[] | select((.status != \"completed\" or .conclusion == \"success\") and (\"$flow\" == \"ci.yml\" or .event == \"workflow_dispatch\"))][0] | select(.) | \"\(.databaseId) \(.status)\"")"
+  read -r id state <<<"$found" || true
+  [ -n "$id" ] || return 0
+  if [ "$state" = completed ]; then
+    names="$(gh api "repos/{owner}/{repo}/actions/runs/$id/artifacts?per_page=100" -q '.artifacts[] | select(.expired | not) | .name')"
+    for name in "$@"; do grep -qxF "$name" <<<"$names" || return 0; done
+  fi
+  echo "$id"
+}
+MAC=(macos.yml GearApp-macos-arm64 GearApp-macos-x64); WINDOWS=(windows.yml GearApp-windows-x64)
+[ -n "$(run_of "${MAC[@]}")" ] || gh workflow run macos.yml --ref v2
+[ -n "$(run_of "${WINDOWS[@]}")" ] || gh workflow run windows.yml --ref v2
 
 finish() {
   local id="" i
-  for i in $(seq 12); do id="$(run_of "$@")"; [ -z "$id" ] || break; sleep 5; done
+  for i in $(seq 24); do
+    id="$(run_of "$@")"; [ -z "$id" ] || break
+    # A push starts it, but not one of a commit that is already there.
+    if [ "$i" = 12 ] && [ "$1" = ci.yml ]; then gh workflow run ci.yml --ref v2 >&2; fi
+    sleep 5
+  done
   [ -n "$id" ] || fail "no run of $1 for $SHA, or it failed"
   say "waiting for $1, run $id" >&2
   gh run watch "$id" --exit-status --interval 20 >/dev/null || fail "$1: gh run view $id --log-failed"
   echo "$id"
 }
 finish ci.yml >/dev/null
-mac="$(finish macos.yml workflow_dispatch)"
+mac="$(finish "${MAC[@]}")"
+windows="$(finish "${WINDOWS[@]}")"
 
 UP="$(mktemp -d)"; BACK="$(mktemp -d)"
-trap 'rm -rf "$UP" "$BACK"' EXIT
+trap 'rm -rf "$UP" "$BACK"; rmdir "$WORK/running"' EXIT
 for arch in arm64 x64; do gh run download "$mac" -n "GearApp-macos-$arch" -D "$UP"; done
-cp "dist/GearApp-$VERSION-windows-x64-setup.exe" dist/GearApp-windows-x64.zip "$UP"
+gh run download "$windows" -n GearApp-windows-x64 -D "$UP"
 FILES=("GearApp-$VERSION-macos-arm64.dmg" "GearApp-$VERSION-macos-x64.dmg" "GearApp-$VERSION-windows-x64-setup.exe" GearApp-macos-arm64.tar.gz GearApp-macos-x64.tar.gz GearApp-windows-x64.zip)
 (cd "$UP" && sha256sum -b "${FILES[@]}" >SHA256SUMS.txt)
 cp "$NEWS" "$UP/whats-new.md"
@@ -99,9 +112,15 @@ if [ -z "$draft" ]; then gh release create "$TAG" --draft --target "$SHA" --titl
 else gh release edit "$TAG" --target "$SHA" --notes-file "$WORK/notes.md"; fi
 gh release upload "$TAG" "$UP"/* --clobber
 gh release download "$TAG" -D "$BACK"
-(cd "$BACK" && sha256sum --quiet -c SHA256SUMS.txt) || fail "a file came back different; $TAG is still a draft"
-[ "$(ls "$BACK" | wc -l)" = 8 ] || fail "$TAG has not 8 files; it is still a draft"
-if [ -n "${DRAFT:-}" ]; then say "draft ready; pictures: gh run download $mac -p 'pictures-*' -D <folder>"; exit; fi
+# Compared with the files here and not with the checksums that came back: those may be of another build.
+[ "$(ls "$UP" | wc -l)" = 8 ] || fail "not 8 files to publish; $TAG is still a draft"
+diff -rq "$UP" "$BACK" || fail "$TAG has other files than these; it is still a draft"
+[ "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$SHA" ] || fail "$TAG is for another commit; it is still a draft"
+if [ -n "${DRAFT:-}" ]; then say "draft ready; pictures: gh run download <$mac or $windows> -p 'pictures-*' -D <folder>"; exit; fi
 gh release edit "$TAG" --draft=false --latest
+# Another computer could have put its own files there since they were compared.
+there="$(gh release view "$TAG" --json assets -q '.assets[] | "\(.digest) \(.name)"' | sort)"
+here="$(cd "$UP" && sha256sum * | sed 's/^\([0-9a-f]*\) [ *]/sha256:\1 /' | sort)"
+[ "$there" = "$here" ] || { gh release edit "$TAG" --draft=true; fail "the files of $TAG were changed meanwhile; it is a draft again"; }
 [ "$(gh api "repos/{owner}/{repo}/releases/latest" -q .tag_name)" = "$TAG" ] || fail "$TAG is out, but GitHub does not call it the latest"
 say "$(gh release view "$TAG" --json url -q .url)"

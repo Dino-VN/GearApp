@@ -66,7 +66,13 @@ fn para<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink:
 }
 
 
-fn is_english(s: State) -> bool { s.prefs.language == "en" }
+/// A custom language falls back to English, like the texts with a key.
+fn is_english(s: State) -> bool { english_code(s.prefs.language) }
+
+fn english_code(language: str) -> bool {
+    let code = std.text.lower(language.trim())
+    !(code.is_empty() || code == "vi" || code.starts_with("vi-") || code.starts_with("vi_"))
+}
 
 // Short interface text which has no locale key in the Rust app (`tr_pair`).
 fn tr(s: State, vi: str, en: str) -> str { if is_english(s) { en.clone() } else { vi.clone() } }

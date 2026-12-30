@@ -11,10 +11,28 @@ fn unit_of(s: State, id: str) -> str { s.prefs.device_keys.lookup(id) ?? id }
 /// What the device itself says it is, the same on every link. Empty while it sleeps or cannot tell.
 fn unit_key(d: Device) -> str {
     if !d.online { return "" }
-    if d.kind == "mouse" { return "mouse:${mouse_merge_key(d)}" }
+    if d.kind == "mouse" {
+        // BitMouse and COMPX give the same numbers to different models.
+        let key = mouse_merge_key(d)
+        return if txt(d, "usb_kind") == "BitMouse" && key.starts_with("id:") { "mouse:bit:${key[3..]}" } else { "mouse:$key" }
+    }
     let id = num(d, "firmware_device_id")
     if id == 0 && txt(d, "proto") != "AulaS75Pro" { return "" }
     "keyboard:${if kb_sino(d) { "sino" } else { "${num(d, "vendor_id")}" }}:$id"
+}
+
+/// Whether a unit was made from the number of a mouse, not from its name.
+fn numbered(unit: str) -> bool { unit.starts_with("mouse:id:") || unit.starts_with("mouse:bit:") }
+
+/// Whether what is kept under `known` belongs to `unit`: a BitMouse had the key of a COMPX until 2.3.5. Where both have a model of this
+/// number nobody can tell whose it is, and a macro of the other one must not get into this one.
+fn was_unit(known: str, unit: str) -> bool {
+    if !unit.starts_with("mouse:bit:") || !known.starts_with("mouse:id:") { return false }
+    // Without the "#2" of the second one of a model.
+    let (old, new) = (known[9..].clone(), unit[10..].clone())
+    let number = old[..(std.text.find(old, "#") ?? old.len())].clone()
+    let id = std.num.parse_u64(number) ?? return false
+    new[..(std.text.find(new, "#") ?? new.len())] == number && compx_model(id / 256, id % 256).name.is_empty()
 }
 
 /// Where `d`, which has just gone, is in `devices` now. `before` is the list it was in. Empty when it is really gone.
@@ -59,7 +77,10 @@ fn hand_over_all(mut s: State, old: str, unit: str) {
     let links = false
     for l in s.macros.links { if l.device == old { links = true } }
     if !links { return }
-    s.macros.links.retain { l => l.device != unit }
+    // Place by place: what each of them knows of other places both counts.
+    let mine: Vec<u64> = []
+    for l in s.macros.links { if l.device == old { mine.push(l.slot) } }
+    s.macros.links.retain { l => l.device != unit || !mine.contains(l.slot) }
     for i in 0..s.macros.links.len() { if s.macros.links[i].device == old { s.macros.links[i].device = unit.clone() } }
     s.effects.push(.SaveMacros)
 }
@@ -82,7 +103,7 @@ fn pick_unit(devices: Vec<Device>, d: Device, known: str, heir: str) -> str {
     let key = unit_key(d)
     let pasts: Vec<str> = [heir.clone(), known.clone()]
     // Mice tell their number late; until then the number they had counts.
-    if key.starts_with("mouse:name:") { for past in pasts { if past.starts_with("mouse:id:") { return past.clone() } } }
+    if key.starts_with("mouse:name:") { for past in pasts { if numbered(past) { return past.clone() } } }
     for past in pasts {
         if past.is_empty() || !(key.is_empty() || past == key || past.starts_with("$key#")) { continue }
         if !unit_taken(devices, d, past) { return past.clone() }
@@ -94,15 +115,21 @@ fn pick_unit(devices: Vec<Device>, d: Device, known: str, heir: str) -> str {
     move unit
 }
 
+/// Whether a device only told now what it is, and is no other one with the same id.
+fn named_late(old: Device, d: Device) -> bool {
+    let (was, now) = (unit_id(old), unit_id(d))
+    was == old.id || (was.starts_with("mouse:name:") && numbered(now))
+}
+
 /// Gives every device its unit. `heirs`: the units of devices that changed their link, by their new id.
 fn name_units(mut s: State, mut devices: Vec<Device>, before: Vec<Device>, heirs: Map<str, str>) {
-    // Those that were here keep theirs; newcomers take what is left.
-    for settled in [true, false] {
+    // Those that were here keep theirs, then come those that are known; newcomers take what is left.
+    for turn in 0..3u64 {
         for i in 0..devices.len() {
             let id = devices[i].id.clone()
-            if has_device(before, id) != settled { continue }
             let known = s.prefs.device_keys.get(id) ?? ""
             let heir = heirs.get(id) ?? ""
+            if turn != if has_device(before, id) { 0u64 } else if !(known.is_empty() && heir.is_empty()) { 1 } else { 2 } { continue }
             let unit = pick_unit(devices, devices[i], known, heir)
             if unit.is_empty() { continue }
             devices[i].t.insert("unit", unit.clone())
@@ -110,7 +137,7 @@ fn name_units(mut s: State, mut devices: Vec<Device>, before: Vec<Device>, heirs
             s.prefs.device_keys.insert(id.clone(), unit.clone())
             s.effects.push(.SavePrefs)
             // Kept under its id while it did not tell what it is, or under its name before its number.
-            if known.starts_with("mouse:name:") { hand_over_all(mut s, known, unit) }
+            if known.starts_with("mouse:name:") || was_unit(known, unit) { hand_over_all(mut s, known, unit) }
             hand_over_all(mut s, id, unit)
         }
     }

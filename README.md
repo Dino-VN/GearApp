@@ -144,9 +144,9 @@ Nếu thiết bị của bạn chưa có trong danh sách hoặc không được
 
 GearApp tự gửi báo cáo tới [Sentry](https://sentry.io) (máy chủ ở EU) khi app bị đóng do lỗi hoặc bị treo, cập nhật không được, thiết bị từ chối lệnh hay không được nhận, không đọc hoặc lưu được cài đặt, hoặc không tải được mô hình 3D. Tắt tại Cài đặt > Báo lỗi > **Tự gửi báo cáo lỗi**. Bạn cũng có thể tự viết và gửi báo cáo ở đó.
 
-- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối. Kèm theo là tình trạng của app (trang đang mở, đã chạy bao lâu, ngôn ngữ, trạng thái cập nhật) và tên tối đa 40 thao tác gần nhất, như "SetPollingRate to ATK A9". Báo cáo về cập nhật có thêm nơi đặt app. Báo cáo về lệnh bị từ chối có thêm các thiết lập của thiết bị đó, như DPI, và giá trị vừa đặt; với lệnh về phím và macro thì chỉ có tên lệnh. Nếu một chuột hoặc bàn phím thuộc hãng GearApp hỗ trợ mà không được nhận, app gửi tên, mã USB, các cổng giao tiếp và độ dài các gói tin của nó, mỗi mẫu một lần.
-- Khi tự viết báo cáo, bạn chọn loại lỗi để gửi kèm thông tin của loại đó. Ví dụ, **Không nhận thiết bị** gửi tên và mã của các chuột, bàn phím đang nối với máy. App ghi rõ gửi kèm gì ở dưới ô viết.
-- Báo cáo không có nội dung macro, phím bạn gõ hay số sê-ri. Tên thư mục người dùng được bỏ khỏi đường dẫn.
+- Báo cáo gồm lỗi, phiên bản GearApp, hệ điều hành, tên card đồ họa (với máy Mac là kiểu máy và chip), cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối. Kèm theo là tình trạng của app (trang đang mở, đã chạy bao lâu, ngôn ngữ, các cài đặt chung, trạng thái cập nhật, mã các báo cáo trong ngày), các thông báo lỗi app vừa hiện và tối đa 40 thao tác gần nhất, như "SetPollingRate to ATK A9" cùng giá trị vừa đặt. Báo cáo về cập nhật có thêm nơi đặt app. Báo cáo về lệnh bị từ chối có thêm các thiết lập của thiết bị đó, như DPI, và diễn biến gửi lệnh qua USB: mã lệnh, độ dài, thời gian và mã trạng thái thiết bị trả về, không có nội dung gói tin. Lệnh về phím, núm xoay và macro chỉ có tên lệnh, không có giá trị. Nếu một chuột hoặc bàn phím thuộc hãng GearApp hỗ trợ mà không được nhận, app gửi tên, mã USB, các cổng giao tiếp, bản mô tả gói tin (HID descriptor) của nó và diễn biến lần tìm gần nhất, mỗi mẫu một lần.
+- Khi tự viết báo cáo, bạn chọn loại lỗi để gửi kèm thông tin của loại đó. Ví dụ, **Không nhận thiết bị** gửi tên và mã của các chuột, bàn phím đang nối với máy. **Thiết bị chạy sai** gửi các thiết lập của thiết bị đang kết nối và lệnh nó từ chối gần nhất, nếu có. App ghi rõ gửi kèm gì ở dưới ô viết.
+- Báo cáo không có nội dung macro, chức năng gán cho phím, phím bạn gõ hay số sê-ri. Tên thư mục người dùng được bỏ khỏi đường dẫn.
 - Mỗi báo cáo có một mã, xem lại ở cùng trang. Khi mở issue, hãy ghi kèm mã này.
 
 ## Xem thử không cần thiết bị
@@ -155,7 +155,7 @@ Vào Cài đặt > Chung và bật **Chế độ Demo**. GearApp hiện các thi
 
 ## Dành cho người phát triển
 
-GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.25 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
+GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.26 và nằm ở nhánh `v2`. Bản Rust cũ (0.4.8 trở về trước) nằm ở nhánh `v1`.
 
 Cần có Blood, clang, `hidapi` và `libsodium`. Thêm `--demo` để chạy với thiết bị mẫu, không cần phần cứng.
 
@@ -175,7 +175,7 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 - `src/ui`: giao diện
 - `native`: phần C và Objective-C, chia theo `windows` (taskbar, thanh tiêu đề, lần mở đầu tiên), `macos` (menu bar) và `common` (dùng chung)
 - `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1) và [macOS](packaging/macos/build-dmg.sh)
-- `scripts/release.sh`: kiểm tra, build và phát hành một phiên bản bằng một lệnh
+- `scripts/release.sh`: kiểm tra rồi phát hành một phiên bản bằng một lệnh; GitHub build và ký bản Windows, macOS
 
 ## Giấy phép
 

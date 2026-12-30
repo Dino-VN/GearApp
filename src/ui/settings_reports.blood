@@ -12,17 +12,21 @@ fn settings_reports(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
             v.field("field", tr(s, "Mô tả lỗi", "What went wrong"), s.report_text, ui.FieldSpec { h: px(36.0), style: st }) { move next => .ReportText { text: move next } }
             if !s.report_text.trim().is_empty() && !s.reporting { v.key(.Enter, ui.Mods {}, .Run { effect: .SendReport }) }
             if s.reporting { say(mut v, "busy", tr(s, "Đang gửi…", "Sending…"), 12.5, F_REG, p.sub) }
-            else if s.report_text.trim().is_empty() { btn(mut v, "wait", tr(s, "Gửi", "Send"), p, .Hug, 36.0, .Run { effect: .SendReport }) }
+            else if s.report_text.trim().is_empty() || s.report_text.len() > REPORT_TEXT_MOST { btn(mut v, "wait", tr(s, "Gửi", "Send"), p, .Hug, 36.0, .Run { effect: .SendReport }) }
             else { btn_primary(mut v, "send", tr(s, "Gửi", "Send"), p, .Run { effect: .SendReport }) }
         }
+        if s.report_text.len() > REPORT_TEXT_MOST {
+            let over = s.report_text.len() - REPORT_TEXT_MOST
+            para(mut v, "long", tr(s, "Mô tả quá dài. Hãy bớt khoảng $over ký tự rồi gửi.", "The description is too long. Take out about $over characters, then send it."), 12.0, F_MED, p.danger, w, 17.0)
+        }
         para(mut v, "topic-with", topic_note(s, s.report_topic), 12.0, F_REG, p.sub, w, 17.0)
-        para(mut v, "with", tr(s, "Báo cáo nào cũng có phiên bản GearApp, hệ điều hành, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối, tình trạng của app (như trang đang mở) và tên các thao tác gần nhất.", "Every report has the versions of GearApp and your system, the names, connection, USB IDs and firmware of the connected devices, how the app was doing (such as the open page) and the names of its last steps."), 12.0, F_REG, p.mut_text, w, 17.0)
+        para(mut v, "with", tr(s, "Báo cáo nào cũng có phiên bản GearApp, hệ điều hành, card đồ họa, cùng tên, kiểu kết nối, mã USB và firmware của các thiết bị đang kết nối, tình trạng và cài đặt chung của app, các thao tác gần nhất cùng giá trị vừa đặt (trừ phím và macro), thông báo lỗi đã hiện và mã các báo cáo trong ngày.", "Every report has the versions of GearApp and your system, the graphics card, the names, connection, USB IDs and firmware of the connected devices, the state and general settings of the app, its last steps with the values set (not for keys and macros), the errors it showed and the codes of the reports of that day."), 12.0, F_REG, p.mut_text, w, 17.0)
     }
     pref_group(mut v, "own", tr(s, "Tự động", "Automatic"), false, p) { mut v =>
-        pref_row(mut v, "send", PrefRow { label: tr(s, "Tự gửi báo cáo lỗi", "Send error reports"), hint: tr(s, "Khi app bị đóng do lỗi hoặc bị treo, cập nhật hỏng, thiết bị từ chối lệnh hay không được nhận, lỗi đọc, lưu cài đặt hoặc tải mô hình 3D.", "When the app closes by itself or stops answering, an update or a 3D model fails, a device refuses a command or is not found, or settings are not read or saved.") }, p) { mut v =>
+        pref_row(mut v, "send", PrefRow { label: tr(s, "Tự gửi báo cáo lỗi", "Send error reports"), hint: tr(s, "Khi app bị đóng do lỗi hoặc bị treo, cập nhật hỏng, thiết bị từ chối lệnh hay không được nhận, lỗi đọc, lưu cài đặt hoặc tải mô hình 3D.", "When the app closes by itself or stops answering, an update or a 3D model fails, a device refuses a command or is not found, or settings are not read or saved."), hint_w: w - 70.0 }, p) { mut v =>
             pref_switch(s, mut v, .SendReports, true, p)
         }
-        para(mut v, "never", tr(s, "Khi thiết bị từ chối lệnh, báo cáo có thêm các thiết lập của nó, như DPI. Không gửi nội dung macro, phím bạn gõ hay số sê-ri thiết bị.", "When a device refuses a command, its settings such as DPI go along. Never sends what is in your macros, what you type or serial numbers."), 12.0, F_REG, p.mut_text, w, 17.0)
+        para(mut v, "never", tr(s, "Khi thiết bị từ chối lệnh, báo cáo có thêm các thiết lập của nó, như DPI, và diễn biến gửi lệnh đó qua USB, không có nội dung gói tin. Khi một thiết bị không được nhận, báo cáo có các cổng USB của nó, bản mô tả gói tin và diễn biến lần tìm gần nhất. Không gửi nội dung macro, chức năng của phím, phím bạn gõ hay số sê-ri thiết bị.", "When a device refuses a command, its settings such as DPI go along, and how sending that command over USB went, without what is in the packets. When a device is not found, the report has its USB interfaces, the description of its packets and how the last search went. Never sends what is in your macros, what your keys do, what you type or serial numbers."), 12.0, F_REG, p.mut_text, w, 17.0)
     }
     if s.prefs.sent_reports.is_empty() { return }
     pref_group(mut v, "sent", tr(s, "Báo cáo gần đây", "Recent reports"), false, p) { mut v =>

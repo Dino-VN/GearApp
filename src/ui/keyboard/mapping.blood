@@ -34,6 +34,17 @@ fn action_groups(s: State, d: Device, cat: u64) -> Vec<(str, Vec<(str, str)>)> {
     move out
 }
 
+/// The groups with only what the chosen key of this keyboard can take.
+fn fitting_groups(s: State, d: Device, cat: u64, slot: u64, layer: bool) -> Vec<(str, Vec<(str, str)>)> {
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    for (title, list) in action_groups(s, d, cat) {
+        let fit: Vec<(str, str)> = []
+        for (name, entry) in list { if kb_takes(d, slot, layer, entry) { fit.push((name.clone(), entry.clone())) } }
+        if !fit.is_empty() { out.push((title.clone(), move fit)) }
+    }
+    move out
+}
+
 fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let layer = kb_fn_layer(s, d)
     let changed = kb_changed(d, layer)
@@ -65,24 +76,28 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let now = kb_bound(d, first, layer)
     let mixed = false
     for slot in s.kb_sel { if kb_bound(d, slot, layer) != now { mixed = true } }
-    let own = now == kb_factory(d, first, layer)
+    let own = !kb_differs(d, first, layer)
     let e = entry_bytes(now)
     let is_key = e[0] == 0 && e[2] != 0 && e[3] == 0
     let value = if mixed { tr(s, "Nhiều chức năng", "Several functions") } else if now == NO_KEY_ENTRY { if layer { tr(s, "Mặc định của máy", "Keyboard default") } else { tr(s, "Đã tắt", "Off") } } else { key_does(s, d, now, "") }
     let (state, tint) = if mixed { (tr(s, "Chọn một chức năng để gán cho tất cả", "Choose one function for all of them"), p.sub) }
+        else if layer && now != NO_KEY_ENTRY && (own || is_builtin_fn(now)) { (tr(s, "Phím tắt Fn có sẵn trong bàn phím", "Fn shortcut built into the keyboard"), p.charge) }
         else if own { (tr(s, "Mặc định", "Default"), p.sub) }
-        else if layer && is_builtin_fn(now) { (tr(s, "Phím tắt Fn có sẵn trong bàn phím", "Fn shortcut built into the keyboard"), p.charge) }
         else if now == NO_KEY_ENTRY { (tr(s, "Phím này không làm gì", "This key does nothing"), p.danger) }
         else { (tr(s, "Đã đổi", "Changed"), p.accent) }
     let title = if s.kb_sel.len() == 1 { kb_name(d, first) } else { "${s.kb_sel.len()} ${tr(s, "phím", "keys")}" }
     let proto = txt(d, "proto")
-    let cats: Vec<u64> = [0, 1]
-    let names: Vec<str> = [tr(s, "Bàn phím", "Keyboard"), "Media"]
-    if flag(d, "has_hall_effect") || proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" || proto == "Ek308" {
+    let cats: Vec<u64> = [0]
+    let names: Vec<str> = [tr(s, "Bàn phím", "Keyboard")]
+    if !fitting_groups(s, d, 1, first, layer).is_empty() {
+        cats.push(1)
+        names.push("Media")
+    }
+    if (flag(d, "has_hall_effect") || kb_sino(d) || proto == "Ek308") && !fitting_groups(s, d, 2, first, layer).is_empty() {
         cats.push(2)
         names.push(tr(s, "Chuột", "Mouse"))
     }
-    if !kb_actions(proto).is_empty() {
+    if !fitting_groups(s, d, 3, first, layer).is_empty() {
         cats.push(3)
         names.push(tr(s, "Chức năng", "Functions"))
     }
@@ -99,14 +114,14 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         if cats[at] == 0 {
             let mods = if is_key && !mixed { e[1] } else { 0 }
             let sel = if mixed { 0 } else if now == kb_entry(0) { PAD_FN } else if is_key { e[2] } else { 0 }
-            key_pad(mut v, "pad", w, sel, true, p) { code => kb_send(.Bind { entry: if code == PAD_FN { kb_entry(0) } else { kb_entry(code, mods) } }) }
+            key_pad(mut v, "pad", w, sel, kb_takes(d, first, layer, kb_entry(0)), p) { code => kb_send(.Bind { entry: if code == PAD_FN { kb_entry(0) } else { kb_entry(code, mods) } }) }
             mods_row(s, mut v, w, mods, is_key || mixed, p) { bit => kb_send(.HoldWith { bit }) }
             capture_button(s, mut v, pick(s, "record") == 1, p, kb_pick("record", if pick(s, "record") == 1 { 0 } else { 1 }), kb_pick("record", 0)) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
             shortcut_row(s, mut v, w, mods, sel, p) { mods, code => kb_send(.Bind { entry: kb_entry(code, mods) }) }
         } else if cats[at] == CAT_MACRO {
             macro_choices(s, d, if mixed { .None } else if macro_entry(now) is .Some((slot, _)) { .Some(slot) } else { .None }, w, p, mut v)
         } else {
-            let groups = action_groups(s, d, cats[at])
+            let groups = fitting_groups(s, d, cats[at], first, layer)
             for g in 0..groups.len() {
                 let list = groups[g].1.clone()
                 let labels: Vec<str> = []

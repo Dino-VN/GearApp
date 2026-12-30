@@ -88,6 +88,7 @@ static void look_at_pin(float x, float y) {
 }
 
 static void toggle_pin(int i) {
+    if (i < 0 || i >= g_panel.count) return;
     g_panel.items[i].hidden = !g_panel.items[i].hidden;
     g_panel.settle = GetTickCount64() + 600;
     g_panel.moved = true;
@@ -163,9 +164,11 @@ static void let_go(bool keep) {
         toggle_pin(i);
         return;
     }
-    int device = g_panel.items[i].device, before = i + 1 < g_panel.count ? g_panel.items[i + 1].device : g_panel.items[i - 1].device + 1;
+    if (g_panel.count < 2 || i >= g_panel.count) return;
+    bool last = i + 1 >= g_panel.count;
+    int device = g_panel.items[i].device, other = g_panel.items[last ? i - 1 : i + 1].device;
     g_panel.settle = GetTickCount64() + 600;
-    strip_tell((POINT){ 0, 0 }, WM_MOVE, device | before << 8);
+    strip_tell((POINT){ 0, 0 }, last ? STRIP_AFTER : WM_MOVE, device | other << 8);
 }
 
 static void go(bool open) {
@@ -446,9 +449,14 @@ void panel_toggle(RECT from, RECT bar) {
 
 void panel_show(const StripItem *items, int count, const StripText *text, bool light, bool calm, int dpi) {
     if (dpi != g_panel.dpi) drop_fonts();
-    if (g_panel.hwnd && (g_panel.dragging || GetTickCount64() < g_panel.settle)) return;
     bool other = count != g_panel.count;
+    if (g_panel.hwnd && !other && (g_panel.dragging || GetTickCount64() < g_panel.settle)) return;
     if (other) {
+        // A press or a drag was about the list of before.
+        if (g_panel.hwnd) let_go(false);
+        if (g_panel.hwnd && GetCapture() == g_panel.hwnd) ReleaseCapture();
+        g_panel.pressed = g_panel.over_pin = false;
+        g_panel.settle = 0;
         g_panel.hover = g_panel.held = -1;
         ZeroMemory(g_panel.lit, sizeof g_panel.lit);
     }

@@ -49,12 +49,15 @@ const TRAY_OPEN: u64 = 1
 const TRAY_RESCAN: u64 = 2
 const TRAY_QUIT: u64 = 4
 const TRAY_SETTINGS: u64 = 8
-/// Times the place of a chosen device in the menu, counted from 1.
+/// Times the number of a chosen device plus 1.
 const TRAY_DEVICE: u64 = 256
-/// A device was dragged: from the place in the byte at bit 16 to before the one in the byte at bit 24.
+/// A device was dragged: the one with the number in the byte at bit 16 to before that in the byte at bit 24, or with `TRAY_AFTER` behind it.
 const TRAY_MOVED: u64 = 4294967296
 /// The device in the byte at bit 16 goes behind the "more" button of the taskbar, or into the hidden part of the panel on macOS, or comes back.
 const TRAY_PINNED: u64 = 8589934592
+const TRAY_AFTER: u64 = 17179869184
+/// The numbers fit into a byte.
+const TRAY_MOST: u64 = 250
 
 /// The battery as the menu shows it: a sleeping device keeps its last level.
 fn tray_battery(d: Device) -> str { if d.n.contains("battery") { "${num(d, "battery")}" } else { "" } }
@@ -92,17 +95,25 @@ fn arranged(s: State) -> Vec<Device> {
     out
 }
 
-/// Moves a device of the menu in front of another one, both by their place.
-fn arrange_device(mut s: State, from: u64, before: u64) {
-    let count = s.tray_ids.len()
-    if from >= count || before > count || before == from || before == from + 1 { return }
+/// The unit of a connected device by its number there.
+fn tray_unit(s: State, number: u64) -> Option<str> {
+    if number >= s.tray_ids.len() { return .None }
+    for d in s.snapshot.devices { if d.id == s.tray_ids[number] { return .Some(unit_id(d)) } }
+    .None
+}
+
+/// Moves a device in front of another one or behind it, both by their number.
+fn arrange_device(mut s: State, from: u64, other: u64, after: bool) {
+    let .Some(unit) = tray_unit(s, from) else { return }
+    let .Some(place) = tray_unit(s, other) else { return }
+    if unit == place { return }
     let order: Vec<str> = []
-    let unit = unit_of(s, s.tray_ids[from])
-    for i in 0..count + 1 {
-        if i == before { order.push(unit.clone()) }
-        if i == count { continue }
-        let other = unit_of(s, s.tray_ids[i])
-        if other != unit && !order.contains(other) { order.push(move other) }
+    for d in arranged(s) {
+        let one = unit_id(d)
+        if one == unit || order.contains(one) { continue }
+        if one == place && !after { order.push(unit.clone()) }
+        order.push(one.clone())
+        if one == place && after { order.push(unit.clone()) }
     }
     // Devices that are not connected now keep their order behind these.
     for id in s.prefs.device_order { if !order.contains(id) { order.push(id.clone()) } }
@@ -122,32 +133,35 @@ fn tray_text(s: State) -> str {
     let lines: Vec<str> = []
     for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar"), tr(s, "Đã ẩn", "Hidden"), tr(s, "Ẩn", "Hide"), tr(s, "Hiện lại", "Show again")] { lines.push(line.replace("\n", " ")) }
     for d in arranged(s) {
+        let number = place_of(s.tray_ids, d.id) ?? continue
         let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(unit_id(d)) { 8 } else { 0 })
-        let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d)]
+        let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d).replace("\t", " "), "$number"]
         lines.push(std.text.join(line, "\t").replace("\n", " "))
     }
     std.text.join(lines, "\n")
 }
 
 /// Carries out what was chosen in the menu. Returns whether the app must quit.
-fn tray_actions(mut s: State, actions: u64) -> bool {
-    if actions & TRAY_MOVED != 0 { arrange_device(mut s, actions >> 16 & 255, actions >> 24 & 255) }
-    if actions & TRAY_PINNED != 0 && (actions >> 16 & 255) < s.tray_ids.len() {
-        let id = unit_of(s, s.tray_ids[actions >> 16 & 255])
+fn tray_actions(mut s: State, chosen: u64) -> bool {
+    let actions = chosen
+    if actions & TRAY_MOVED != 0 { arrange_device(mut s, actions >> 16 & 255, actions >> 24 & 255, actions & TRAY_AFTER != 0) }
+    if actions & TRAY_PINNED != 0 && tray_unit(s, actions >> 16 & 255) is .Some(id) {
         let kept: Vec<str> = [k.clone() for k in s.prefs.strip_hidden if k != id]
         if kept.len() == s.prefs.strip_hidden.len() { kept.push(move id) }
         s.prefs.strip_hidden = move kept
         s.effects.push(.SavePrefs)
     }
     if actions & TRAY_RESCAN != 0 { s.queue.push(command("", "RescanAll", "{}")) }
-    let chosen = actions / TRAY_DEVICE & 255
-    if chosen > 0 && chosen <= s.tray_ids.len() {
-        let id = s.tray_ids[chosen - 1].clone()
+    let place = actions / TRAY_DEVICE & 255
+    if place > 0 && place <= s.tray_ids.len() {
+        let id = s.tray_ids[place - 1].clone()
         // It may have been unplugged while the menu was open.
         for d in s.snapshot.devices { if d.id == id { open_device(mut s, id); break } }
         bring_up(mut s)
     }
     if actions & TRAY_SETTINGS != 0 {
+        stop_live(mut s)
+        stop_recording(mut s)
         s.settings = true
         s.tour = 0
         bring_up(mut s)
@@ -162,16 +176,30 @@ fn bring_up(mut s: State) {
     s.window_ops.push(WIN_FRONT)
 }
 
-/// Returns the entries chosen since the last turn and brings the icon up to date. The devices of a
-/// choice are those of the menu it was made in, so `s.tray_ids` changes only once it is carried out.
+/// Returns the entries chosen since the last turn and brings the icon up to date.
 fn run_tray(mut s: State) -> u64 needs { TraySys } {
     if std.os.target() is .Windows || std.os.target() is .MacOs {
         let chosen = TraySys.take()
         if chosen != 0 { return chosen }
+        number_devices(mut s)
         s.tray = TraySys.update(tray_text(s)) == 1
-        s.tray_ids = [d.id.clone() for d in arranged(s)]
     }
     0
+}
+
+fn place_of(list: [str], id: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i] == id { return .Some(i) } }
+    .None
+}
+
+/// Gives each new device a number. One that is gone keeps its own until there are no more.
+fn number_devices(mut s: State) {
+    let here: Vec<str> = [d.id.clone() for d in s.snapshot.devices]
+    for id in here {
+        if s.tray_ids.contains(id) { continue }
+        if s.tray_ids.len() < TRAY_MOST { s.tray_ids.push(id.clone()); continue }
+        for i in 0..s.tray_ids.len() { if !here.contains(s.tray_ids[i]) { s.tray_ids[i] = id.clone(); break } }
+    }
 }
 
 fn close_tray() needs { TraySys } { if std.os.target() is .Windows || std.os.target() is .MacOs { TraySys.remove() } }

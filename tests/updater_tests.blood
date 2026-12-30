@@ -188,3 +188,25 @@ test "only an app that was never installed is offered a place in Applications" {
         assert wants_move(app, home, writable) == wanted
     }
 }
+
+test "a second update does not delete the only version that works" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-back")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let dir = t.path().clone()
+        let (app, fresh) = ("$dir/GearApp.app", "$dir/fresh/GearApp.app")
+        // What an update leaves when something took the place of the app and the old one could not go back.
+        std.sys.Fs.make_dir_all(app)?
+        for place in ["$app.old", fresh.clone()] {
+            std.sys.Fs.make_dir_all("$place/Contents/MacOS")?
+            assert run_ok(["/bin/cp", "/usr/bin/true", "$place/Contents/MacOS/gearapp"]) is .Some(_)
+        }
+        let why = ""
+        let .Err(e) = try replace_app_bundle(app, fresh, "--probe", mut why) else { assert false; return }
+        assert e.message == LOST_PLACE && e.detail.contains("$app.old") && std.sys.Fs.exists("$app.old/Contents/MacOS/gearapp")?
+        // Out of the way it is replaced, and what is left of before goes.
+        std.sys.Fs.remove_tree(app)?
+        assert replace_app_bundle(app, fresh, "--probe", mut why)? && std.sys.Fs.exists("$app/Contents/MacOS/gearapp")? && !std.sys.Fs.exists("$app.old")?
+    }
+}

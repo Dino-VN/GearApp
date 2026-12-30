@@ -15,6 +15,8 @@ struct FakeBloody {
     rate: u8 = 1
     // Refuses the flash writes after this many.
     room: u64 = 9999
+    // How many bytes of the custom settings arrive.
+    whole: i32 = 64
     // Every command that changes something, in order.
     log: Vec<Vec<u8>> = []
 }
@@ -87,6 +89,7 @@ priv fn fake_bloody(mut m: FakeBloody, q: [u8]) -> i32 {
 priv layer BloodyPort(state: u64): MousePort {
     fn write(h: u64, b: [u8]) -> i32 { -1 }
     fn wait(ms: i64) {}
+    fn tell(what: Told) {}
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
         let m = std.hot.box_take<FakeBloody>(state)
         let word = m.reports.remove(0) ?? []
@@ -103,8 +106,9 @@ priv layer BloodyPort(state: u64): MousePort {
     fn get_feature(h: u64, mut b: [u8]) -> i32 {
         let m = std.hot.box_take<FakeBloody>(state)
         for i in 0..std.num.min(b.len(), m.answer.len()) { b[i] = m.answer[i] }
+        let count = if m.answer[1] == 2 && mbe(m.answer, 3) >= 0x2400 { m.whole } else { 64 }
         std.hot.box_put<FakeBloody>(state, move m)
-        64
+        count
     }
 }
 
@@ -332,4 +336,32 @@ test "Bloody writes that break off leave the factory settings, and the mouse out
         assert !bloody_probe(1, mut other) && a60_log(state).is_empty()
     }
     let _gone = std.hot.box_take<FakeBloody>(state)
+}
+
+test "Bloody settings that arrive cut short are not replaced" {
+    let sensor = "Bc3332"
+    assert bloody_decode(sensor, 64, 0, false) == 50 && bloody_decode(sensor, 64, 0, true) == 0
+    let kept = bloody_from_factory(sensor, a60_factory())
+    bloody_put_stage(mut kept, sensor, 0, 700)
+    bloody_seal(mut kept)
+    for whole in [40i32, -1] {
+        let m = FakeBloody {}
+        for i in 0..32u64 { m.words[0x199c + i] = a60_factory()[i] }
+        for i in 0..kept.len() { m.words[0x2400 + i] = kept[i] }
+        let state = std.hot.box_new<FakeBloody>(move m)
+        provide { BloodyPort(state) } {
+            let d = bloody_found()
+            assert mouse_usb_probe(1, mut d) && num(d, "dpi_0") == 700
+            m = std.hot.box_take<FakeBloody>(state)
+            m.whole = whole
+            std.hot.box_put<FakeBloody>(state, move m)
+            assert !mouse_usb_send(1, mut d, "SetStageDpi", r#"{"stage_index":1,"dpi":1500}"#)
+            assert at_rest(state)
+            m = std.hot.box_take<FakeBloody>(state)
+            assert m.words.slice(0x2400, 0x2480) == kept
+            for q in m.log { assert q[1] != 0x2f }
+            std.hot.box_put<FakeBloody>(state, move m)
+        }
+        std.hot.box_drop<FakeBloody>(state)
+    }
 }

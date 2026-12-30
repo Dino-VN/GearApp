@@ -82,18 +82,17 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             kb_hint(mut v, "t", tr(s, "Mức thấp phản hồi nhanh hơn. Tăng lên nếu một lần bấm bị nhận thành hai (~1–5 ms).", "Lower levels respond faster. Raise it if single presses register twice (~1–5 ms)."), 11.5, w, p)
         }
     }
-    kb_group(mut v, "options", p) { mut v =>
+    let options = kb_options_of(d)
+    if !options.is_empty() { kb_group(mut v, "options", p) { mut v =>
         kb_title(mut v, tr(s, "Tùy chọn hệ thống", "System options"), p)
-        toggle_row(mut v, "win", tr(s, "Khóa phím Windows", "Win key lock"), "", .None, flag(d, "win_key_lock"), w, p, kb_option(d, "win_key_lock"))
-        if proto != "Zuoya" && proto != "Ek308" { toggle_row(mut v, "mac", tr(s, "Chế độ macOS", "macOS mode"), "", .None, flag(d, "mac_mode"), w, p, kb_option(d, "mac_mode")) }
+        if options.contains("win_key_lock") { toggle_row(mut v, "win", tr(s, "Khóa phím Windows", "Win key lock"), "", .None, flag(d, "win_key_lock"), w, p, kb_option(d, "win_key_lock")) }
+        if options.contains("mac_mode") { toggle_row(mut v, "mac", tr(s, "Chế độ macOS", "macOS mode"), "", .None, flag(d, "mac_mode"), w, p, kb_option(d, "mac_mode")) }
         if d.n.contains("mchose_low_latency") {
             let on = flag(d, "mchose_low_latency")
             toggle_row(mut v, "latency", tr(s, "Chế độ độ trễ thấp", "Low-latency mode"), "", .None, on, w, p, write(d, "KbSetLowLatency", "{\"enabled\":${!on}}"))
         }
-        if hall {
-            toggle_row(mut v, "wasd", tr(s, "Đảo WASD ↔ Mũi tên", "Swap WASD ↔ Arrows"), "", .None, flag(d, "wasd_arrow_swap"), w, p, kb_option(d, "wasd_arrow_swap"))
-            toggle_row(mut v, "anti", tr(s, "Chống chạm nhầm", "Anti-mistouch"), "", .None, flag(d, "anti_mistouch"), w, p, kb_option(d, "anti_mistouch"))
-        }
+        if options.contains("wasd_arrow_swap") { toggle_row(mut v, "wasd", tr(s, "Đảo WASD ↔ Mũi tên", "Swap WASD ↔ Arrows"), "", .None, flag(d, "wasd_arrow_swap"), w, p, kb_option(d, "wasd_arrow_swap")) }
+        if options.contains("anti_mistouch") { toggle_row(mut v, "anti", tr(s, "Chống chạm nhầm", "Anti-mistouch"), "", .None, flag(d, "anti_mistouch"), w, p, kb_option(d, "anti_mistouch")) }
         if flag(d, "supports_rt_stabilizer") {
             let now = num(d, "rt_stabilizer")
             v.col("stable", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -104,7 +103,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 segments_fill(mut v, "o", w, ["0", "25", "50", "75", "100", "125"], if now % 25 == 0 { now / 25 } else { 6 }, p) { i => kb_option(d, "rt_stabilizer", i * 25) }
             }
         }
-    }
+    } }
     if d.n.contains("aula_knob_mode") {
         let bar = num(d, "aula_side_bar_mode", 1)
         kb_group(mut v, "knob", p) { mut v =>
@@ -131,6 +130,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             }
         }
     }
+    if !hall && !kb_resets(d) { return }
     kb_group(mut v, "care", p) { mut v =>
         kb_title(mut v, tr(s, "Bảo trì", "Maintenance"), p)
         if hall {

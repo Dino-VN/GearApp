@@ -26,6 +26,7 @@ fn compx_packet(cmd: u8, addr: u64, len: u8, data: [u8]) -> Vec<u8> {
 fn compx_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> needs { MousePort } {
     let reply = Vec.filled<u8>(65, 0)
     for _attempt in 0..attempts {
+        MousePort.tell(.Command(packet[1].to_u64()))
         if MousePort.write(h, packet) != 17 { continue }
         let left = timeout
         for _read in 0..32u64 {
@@ -41,6 +42,8 @@ fn compx_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> nee
             if count < 16 || (count > 16 && start == 0) || (count == 16 && reply[0] == 0x0d) { continue }
             if reply[start] != packet[1] { continue }
             if packet[1] == 8 && mbe(reply, start + 2) != mbe(packet, 3) { continue }
+            // Only whether it worked: the rest of the byte is not checked to be a state.
+            MousePort.tell(.State(mflag(reply[start + 1] != 0)))
             return reply.slice(start, start + 16)
         }
     }
@@ -62,7 +65,11 @@ fn compx_query(h: u64, cmd: u8) -> Vec<u8> needs { MousePort } {
     compx_accept(compx_frame(h, compx_packet(cmd, 0, 0, []), 200, 3))
 }
 
-fn compx_read(h: u64, addr: u64, len: u8) -> Vec<u8> needs { MousePort } { compx(h, 8, addr, len, []) }
+/// The bytes that were asked for and not what else is in the frame.
+fn compx_read(h: u64, addr: u64, len: u8) -> Vec<u8> needs { MousePort } {
+    let r = compx(h, 8, addr, len, [])
+    if r.is_empty() { [] } else { r.slice(0, len.to_u64()) }
+}
 
 fn compx_store(h: u64, addr: u64, data: [u8]) -> bool needs { MousePort } {
     !compx(h, 7, addr, mbyte(data.len()), data).is_empty()
@@ -101,6 +108,7 @@ fn compx_identify(mut d: Device, id: u64) {
         // Unlisted models keep their USB name; ATK Hub assumes both features for them.
         spec = UsbModel { name: d.name.clone(), sensor: "Paw3950Ultra", led: true, far: true }
     }
+    if num(d, "mouse_id") != id { d.n.insert("profile_told", 0) }
     d.n.insert("mouse_id", id)
     mouse_set_model(mut d, spec)
 }
@@ -144,7 +152,7 @@ fn compx_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     }
     compx_read_battery(h, mut d)
     // Without its settings it counts as asleep, and the next poll tries again.
-    if !compx_read_profile(h, mut d) { mouse_set_sleeping(mut d) }
+    if !compx_read_profile(h, mut d, compx_profile(h)) { mouse_set_sleeping(mut d) }
     true
 }
 
@@ -156,11 +164,28 @@ fn compx_read_battery(h: u64, mut d: Device) needs { MousePort } {
     if mbe(r, 2) > 0 { d.n.insert("voltage_mv", mbe(r, 2)) } else { let _none = d.n.remove("voltage_mv") }
 }
 
-// Everything the active onboard profile owns. `false` when the DPI stages could not be read.
-fn compx_read_profile(h: u64, mut d: Device) -> bool needs { MousePort } {
-    let profile = compx_query(h, 14)
-    if !profile.is_empty() { d.n.insert("profile_index", std.num.min(mval(profile, 0), 3)) }
+/// The profile in use, nothing when the mouse does not tell.
+fn compx_profile(h: u64) -> Option<u64> needs { MousePort } {
+    let r = compx_query(h, 14)
+    if r.is_empty() { .None } else { .Some(std.num.min(mval(r, 0), 3)) }
+}
+
+/// Whether the mouse still uses the profile that is shown: its buttons can change it at any time, and an edit goes to the one in use.
+fn compx_same_profile(h: u64, d: Device) -> bool needs { MousePort } {
+    let same = match compx_profile(h) { .Some(now) => now == num(d, "profile_index"), .None => flag(d, "profile_silent") }
+    if !same { MousePort.tell(.Fault("the mouse has another profile now")) }
+    same
+}
+
+// Everything the active onboard profile owns, `profile` as the mouse just told it. `false` when the DPI stages could not be read,
+// or when it went on to another profile meanwhile.
+fn compx_read_profile(h: u64, mut d: Device, profile: Option<u64>) -> bool needs { MousePort } {
+    // A mouse may have none at all and say nothing.
+    if profile is .Some(index) { d.n.insert("profile_index", index); d.n.insert("profile_told", 1); d.n.insert("profile_silent", 0) }
+    // One that told it before only did not get through now, and may be in any.
+    else if flag(d, "profile_told") { return false } else { d.n.insert("profile_silent", 1) }
     if !compx_read_report(h, mut d) || !compx_read_stages(h, mut d) { return false }
+    if compx_profile(h) is .Some(now) { if profile != .Some(now) { return false } }
     let motion = compx_read(h, 169, 10)
     if !motion.is_empty() {
         d.n.insert("debounce_ms", mval(motion, 0))
@@ -207,8 +232,10 @@ fn compx_read_report(h: u64, mut d: Device) -> bool needs { MousePort } {
 fn compx_read_stages(h: u64, mut d: Device) -> bool needs { MousePort } {
     let sensor = txt(d, "sensor_kind")
     let count = num(d, "dpi_count")
+    d.n.insert("colors_unread", 0)
     for pair in 0..(count + 1) / 2 {
         let colors = compx_read(h, 44 + pair * 8, 8)
+        if colors.is_empty() { d.n.insert("colors_unread", 1) }
         let values: Vec<u8> = if sensor == "Paw3955Master" { [] } else { compx_read(h, 12 + pair * 8, 8) }
         if sensor != "Paw3955Master" && values.is_empty() { return false }
         for side in 0..2u64 {
@@ -414,7 +441,8 @@ fn compx_set_stage_color(h: u64, k: u64, color: Vec<u8>) -> bool needs { MousePo
 }
 
 /// Writes all stages; those that were there before keep their records as they are.
-fn compx_set_stages(h: u64, sensor: str, a: MouseArgs) -> bool needs { MousePort } {
+/// `own`: the colors of the present stages were never read, so those of the mouse stay.
+fn compx_set_stages(h: u64, sensor: str, a: MouseArgs, own: bool) -> bool needs { MousePort } {
     let report = compx_read(h, 0, 10)
     if report.is_empty() { return false }
     let n = a.stages.len()
@@ -452,7 +480,7 @@ fn compx_set_stages(h: u64, sensor: str, a: MouseArgs) -> bool needs { MousePort
             else if wide { compx_encode_3955(a.stages[k]) }
             else { compx_encode_stage(sensor, a.stages[k], a.stages[k]) }
         for i in 0..size { new_records[k * size + i] = record[i] }
-        let rgb = color_bytes(a.colors[k])
+        let rgb = if own && from < count { colors.slice(from * 4, from * 4 + 3) } else { color_bytes(a.colors[k]) }
         for i in 0..3u64 { new_colors[k * 4 + i] = rgb[i] }
         new_colors[k * 4 + 3] = compx_crc(rgb)
     }
@@ -500,13 +528,14 @@ fn compx_set_sleep(h: u64, enabled: bool, secs: u64) -> bool needs { MousePort }
 
 fn compx_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     if compx_id(h) != num(d, "mouse_id") { return false }
+    if op != "SetProfile" && !compx_same_profile(h, d) { return false }
     let on = mflag(a.enabled)
     match op {
         "SetPollingRate" => compx_replace_byte(h, 0, 10, 0, compx_rate_code(a.hz))
         "SetActiveDpiStage" => compx_replace_byte(h, 0, 10, 4, a.stage_index)
         "SetStageDpi" => compx_set_stage_dpi(h, txt(d, "sensor_kind"), a.stage_index, a.dpi)
         "SetStageColor" => compx_set_stage_color(h, a.stage_index, a.color)
-        "SetStages" => compx_set_stages(h, txt(d, "sensor_kind"), a)
+        "SetStages" => compx_set_stages(h, txt(d, "sensor_kind"), a, flag(d, "colors_unread"))
         "SetLod" => compx_store(h, 10, [mbyte(a.level), compx_crc([mbyte(a.level)])])
         "SetDebounceMs" => compx_replace_byte(h, 169, 10, 0, std.num.min(a.ms, 20))
         "SetMotionSync" => compx_replace_byte(h, 169, 10, 2, on)
@@ -535,9 +564,11 @@ fn compx_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
         return true
     }
     compx_read_battery(h, mut d)
-    let profile = compx_query(h, 14)
-    if !profile.is_empty() && std.num.min(mval(profile, 0), 3) != num(d, "profile_index") {
-        let _read = compx_read_profile(h, mut d)
+    let profile = compx_profile(h)
+    if profile is .Some(_) && (profile != .Some(num(d, "profile_index")) || flag(d, "profile_silent")) {
+        // Half of a new profile must not be shown over the old one, or the next edit would write the old one into it.
+        let before = d.clone()
+        if !compx_read_profile(h, mut d, profile) { d = move before; mouse_set_sleeping(mut d) }
     } else {
         let _read = compx_read_report(h, mut d)
     }

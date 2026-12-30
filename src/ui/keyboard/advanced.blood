@@ -295,4 +295,7 @@ fn capture_key(mut v: ui.View<Msg>) {
     }
 }
 
-fn mods_hid(m: ui.Mods) -> u64 { if m.shift { 225 } else if m.ctrl { 224 } else if m.opt { 226 } else if m.cmd { 227 } else { 0 } }
+fn mods_hid(m: ui.Mods) -> u64 {
+    let held = hid_mods(m)
+    if held & 2 != 0 { 225 } else if held & 1 != 0 { 224 } else if held & 4 != 0 { 226 } else if held & 8 != 0 { 227 } else { 0 }
+}

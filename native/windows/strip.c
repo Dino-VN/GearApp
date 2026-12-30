@@ -358,11 +358,12 @@ static void let_go(bool keep) {
     arrange();
     if (!keep || put_away) return;
     // The app keeps the order: it moves this device in front of the one now after it.
-    int device = g_now.slots[i].item.device, before = device;
-    if (i + 1 < g_now.count && !g_now.slots[i + 1].leaving && !g_now.slots[i + 1].item.more) before = g_now.slots[i + 1].item.device;
-    else if (i > 0 && !g_now.slots[i - 1].item.more) before = g_now.slots[i - 1].item.device + 1;
+    int device = g_now.slots[i].item.device, other = device;
+    WORD event = WM_MOVE;
+    if (i + 1 < g_now.count && !g_now.slots[i + 1].leaving && !g_now.slots[i + 1].item.more) other = g_now.slots[i + 1].item.device;
+    else if (i > 0 && !g_now.slots[i - 1].item.more) { other = g_now.slots[i - 1].item.device; event = STRIP_AFTER; }
     g_now.settle = GetTickCount64() + 600;
-    strip_tell((POINT){ 0, 0 }, WM_MOVE, device | before << 8);
+    strip_tell((POINT){ 0, 0 }, event, device | other << 8);
 }
 
 static LRESULT CALLBACK strip_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -622,6 +623,16 @@ static void refresh(void) {
     g_now.dpi = dpi;
     int gap = room.known ? (int)room.gap_to - (int)room.gap_from - px(12) : 0;
     // Without room for one device there, it stays beside the clock.
+    // A drag, or the order it left, was about the devices of before.
+    static int before;
+    if (given != before) {
+        before = given;
+        if (g_now.dragging) {
+            let_go(false);
+            if (g_now.hwnd && GetCapture() == g_now.hwnd) ReleaseCapture();
+        }
+        g_now.settle = 0;
+    }
     bool left = side == STRIP_LEFT && gap >= px(72), turned = !first && left != g_now.left;
     LONG end = n.left - room.weather;
     float anchor = left ? (float)(room.gap_from + px(6)) : (float)end;

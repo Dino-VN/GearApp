@@ -101,12 +101,45 @@ pub fn setup_marked() -> bool needs { std.sys.Env, std.sys.Fs } {
     std.sys.Fs.exists(setup_mark(dir)) ?? false
 }
 
+/// What a file holds: `""` when there is none, `.None` when it is there but cannot be read.
+pub fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(raw) => .Some(std.text.from_utf8_lossy(raw))
+        .Err(e) => if e.kind is .NotFound { .Some("") } else { .None }
+    }
+}
+
 pub fn AppSettings.load() -> AppSettings needs { std.sys.Env, std.sys.Fs } {
-    let .Some(path) = settings_path() else { return AppSettings {} }
-    let raw = std.sys.Fs.read_text(path) ?? ""
+    let (s, _) = AppSettings.open()
+    move s
+}
+
+/// The settings and whether their file could be used, both from the same look at it: it may open a moment later.
+pub fn AppSettings.open() -> (AppSettings, FileState) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = settings_path() else { return (AppSettings {}, .Fine) }
+    // Nobody knows whether the reports were switched off.
+    let .Some(raw) = read_file(path) else { return (AppSettings { send_reports: false, setup_done: true }, .Unread) }
     let s = AppSettings.parse(raw)
     if setup_marked() { s.setup_done = true }
-    move s
+    if (try std.json.decode<AppSettings>(raw)) is .Ok(_) || !(std.sys.Fs.exists(path) ?? true) { return (move s, .Fine) }
+    // Who had switched the reports off did not switch them on by losing the file, or the part of it that says so.
+    s.send_reports = wants_reports(raw)
+    let kept = raw.trim().is_empty() || keep_copy(path, raw)
+    (move s, .Damaged { raw, kept })
+}
+
+/// What a damaged file still says for sure about the reports.
+fn wants_reports(raw: str) -> bool {
+    let all = std.json.Value.parse(raw) ?? return false
+    all.get_view("send_reports") is .Some(v) && v.encode() == "true"
+}
+
+/// Whether the app may send reports on its own, as the settings in this file say now.
+pub fn may_report(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return true }
+    let .Some(raw) = read_file(path) else { return false }
+    let s = std.json.decode<AppSettings>(raw) ?? return raw.is_empty() || wants_reports(raw)
+    s.send_reports
 }
 
 /// Any decode error yields the full default, like `serde_json::from_str(..).unwrap_or_default()`.
@@ -114,26 +147,40 @@ pub fn AppSettings.parse(raw: str) -> AppSettings {
     std.json.decode<AppSettings>(raw) ?? AppSettings {}
 }
 
-/// The text of a file that is there but cannot be understood, kept beside it as the next save replaces it. Empty when all is well.
-pub fn damaged_settings() -> str needs { std.sys.Env, std.sys.Fs } {
-    let .Some(path) = settings_path() else { return "" }
-    let raw = std.sys.Fs.read_text(path) ?? ""
-    if raw.trim().is_empty() || (try std.json.decode<AppSettings>(raw)) is .Ok(_) { return "" }
-    std.sys.Fs.write_atomic("$path.bak", raw) ?? ()
-    move raw
+/// Whether a file could be used. `Damaged`: `raw` cannot be understood, `kept` when a copy of it is beside it now.
+pub enum FileState { Fine, Unread, Damaged { raw: str, kept: bool } }
+
+/// Puts a copy beside a file, as the next save replaces it.
+pub fn keep_copy(path: str, raw: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_atomic("$path.bak", raw)) is .Ok(_) && (std.sys.Fs.read_text("$path.bak") ?? "") == raw
 }
 
 pub fn AppSettings.to_pretty(s: AppSettings) -> str fails { std.json.Bad } {
     std.json.format_pretty(std.json.encode(s))?
 }
 
+fn write_over(fd: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.sys.Fs.write_at(fd, at, bytes[at..])?
+        if n == 0 { break }
+        at += n
+    }
+}
+
 /// Where nothing new may be made in the folder, the file itself may still be open to writing, as version 1 did it.
 fn write_settings(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     try { std.sys.Fs.write_atomic(path, text)? } catch {
         std.sys.IoError { kind: .Denied, .. } => {
-            // Every other way of writing a file makes a new one beside it first.
-            let fd = std.sys.Fs.open(path, .Truncate)?
-            let done = try std.sys.Fs.write_all(fd, text)
+            // Every other way of writing a file makes a new one beside it first. It is written over and not emptied: a full
+            // disk has at least the room of the old text, and a file that is too long still ends in blanks.
+            let old = std.sys.Fs.read(path)?
+            let new = text.clone()
+            while new.len() < old.len() { new.push(" ") }
+            let fd = std.sys.Fs.open(path, .ReadWrite)?
+            let done = try write_over(fd, new)
+            if done is .Err(_) { let _ = try write_over(fd, std.text.from_utf8_lossy(old)); let _ = try std.sys.Fs.truncate(fd, old.len()) }
             std.sys.close_quiet(move fd)
             if done is .Err(e) { fail e }
         },

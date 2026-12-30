@@ -60,6 +60,8 @@ fn kb_usb_probe(h:u64,mut d:Device,demos:Snapshot,known:bool=false)->bool needs 
         let model = match pid { 0x57 => "RK84", 0xf3 => "RK84 Pro RGB", 0x10d => "RK84 RGB Wired", 0xf4 => "RK84 RGB ISO", _ => "RK84 RGB" }
         if !kb_template(mut d,demos,"RoyalKludge","Royal Kludge $model") { return false }
         d.status = "Write only"
+        // It takes its keys only as whole layers, and what is on them cannot be read: writing one would lose the others.
+        for key in ["supports_keymap","supports_fn_layer"] { d.n.insert(key.clone(),0) }
         d.n.insert("rk_sleep_code",5)
         d.n.insert("rgb.speed",3)
         d.n.insert("rgb.brightness",5)
@@ -89,6 +91,10 @@ fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Cl
     let next = d.clone()
     if !poll && !apply_command(mut next,op,args) { return false }
     let slot = try { std.json.Cursor.new(args).field("matrix_index")?.as_u64()? } catch { std.json.Bad { .. } => 255u64 }
+    if op is "KbSetKeyBinding" | "KbSetFnKeyBinding" {
+        let layer = op == "KbSetFnKeyBinding"
+        if !kb_takes(d,slot,layer,txt(next,if layer { "fn_keymap.$slot" } else { "keymap.$slot" })) { return false }
+    }
     match txt(d,"proto") {
         "Plain" => plain_send(op)
         "RoyalKludge" => rk_send(h,next,op)
@@ -97,6 +103,32 @@ fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Cl
         "Ek308" => provide { KbPort.Hid } { ek_send(h,mut d,mut next,op,slot) }
         "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot,args) }
         _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot,args) }
+    }
+}
+
+/// Whether this keyboard can give a key such a function. What it does not know it would take for "off" or for the printed one.
+fn kb_takes(d: Device, slot: u64, layer: bool, entry: str) -> bool {
+    if !kb_free(d, slot) { return false }
+    let e: Vec<u8> = []
+    for x in entry_bytes(entry) { if x > 255 { return false }; e.push(x.to_u8()) }
+    if e.len() != 4 { return false }
+    let off = e[0] == 0 && e[1] == 0 && e[2] == 0
+    if txt(d, "proto") == "Zuoya" { return e[0] == 0 && e[1] <= 15 && e[3] == 0 }
+    if txt(d, "proto") is "AulaS75Pro" | "Ek308" { return off || (!layer && entry == default_entry(d, slot)) || s75_encode_key(e) != [0u8, 0, 0, 0] }
+    if kb_sino(d) { return !sino_wire(sino_model(num(d, "psd")), slot, e).is_empty() }
+    true
+}
+
+/// Whether the key can have another function at all.
+fn kb_free(d: Device, slot: u64) -> bool {
+    match txt(d, "proto") {
+        "Zuoya" => slot < 90
+        "AulaS75Pro" | "Ek308" => slot < 128 && slot != 96
+        _ => {
+            if !kb_sino(d) { return true }
+            let spec = sino_model(num(d, "psd"))
+            slot < spec.slots && !spec.locked.contains(slot)
+        }
     }
 }
 

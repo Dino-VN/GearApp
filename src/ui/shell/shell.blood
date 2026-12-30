@@ -81,7 +81,7 @@ fn draw(win: u8, s: State, mut v: ui.View<Msg>) {
     if win == 1 { intro_view(s, mut v); return }
     let p = pal(s)
     let bg = v.style(ui.Style { bg: .Some(p.paper) })
-    let has_banner = !s.settings && banner_shown(s)
+    let has_banner = if s.settings { failure_shown(s) } else { banner_shown(s) }
     // Overlays are the last children of this stack, so they paint above the page.
     v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v =>
         // The page makes room for the banner little by little.

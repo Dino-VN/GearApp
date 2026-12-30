@@ -30,11 +30,13 @@ fn s75_command(h: u64, op: u8, count: u8, flag: u8) -> bool needs { KbPort } {
     let packet: Vec<u8> = [4, op, flag, 0, 0, 0, 0, 0, count]
     for _ in 0..2u64 {
         KbPort.wait(35)
+        KbPort.tell(.Command(op.to_u64()))
         if !s75_feature(h, packet) { return false }
         if op == 0xf0 { return true }
         KbPort.wait(35)
         let r = s75_answer(h)
         if r.is_empty() { return false }
+        if r[0] == 4 && r[1] == op && r[3] is 1 | 255 { KbPort.tell(.State(if r[3] == 1 { 0 } else { 255 })) }
         // Busy: once more.
         if r[1] == op && r[3] == 255 { continue }
         return op == 2 || r[3] == 1
@@ -50,7 +52,11 @@ fn s75_session(h: u64, op: u8, flag: u8, data: [u8], apply: bool, begin: u8 = 0x
         KbPort.wait(35)
         let sent = false
         for _ in 0..3u64 { if !sent { sent = s75_feature(h, data[(i * 64)..(i * 64 + 64)]); if !sent { KbPort.wait(35) } } }
-        if !sent { let _ = s75_command(h, 2, 0, 0); return false }
+        if !sent {
+            let _ = s75_command(h, 2, 0, 0)
+            KbPort.tell(.Fault("part ${i + 1} of $count was not sent"))
+            return false
+        }
     }
     s75_command(h, 2, 0, 0) && (!apply || s75_command(h, 0xf0, 0, 0))
 }
@@ -69,26 +75,33 @@ fn s75_frame(cmd: u8, length: u8, index: u8, data: [u8]) -> Vec<u8> {
 
 /// The answer to a frame, `[]` when none came in time.
 fn s75_exchange(h: u64, frame: [u8], ms: i32) -> Vec<u8> needs { KbPort } {
+    let (_, answer) = s75_talk(h, frame, ms)
+    move answer
+}
+
+/// Whether the receiver took the frame, and the answer to it.
+fn s75_talk(h: u64, frame: [u8], ms: i32) -> (bool, Vec<u8>) needs { KbPort } {
     let b = Vec.filled<u8>(64, 0)
     for _ in 0..64u64 { if KbPort.read(h, mut b, 0) <= 0 { break } }
     let out: Vec<u8> = [0]
     for x in frame { out.push(x) }
+    KbPort.tell(.Command(frame[0].to_u64()))
     if KbPort.write(h, out) <= 0 {
         KbPort.wait(10)
-        if KbPort.write(h, out) <= 0 { return [] }
+        if KbPort.write(h, out) <= 0 { return (false, []) }
     }
     let left = ms
     for _ in 0..200u64 {
         if left <= 0 { break }
         let step = std.num.min(left, 50i32)
         let count = KbPort.read(h, mut b, step)
-        if count < 0 { return [] }
+        if count < 0 { return (true, []) }
         if count == 0 { left -= step; continue }
         if count < 32 { continue }
         let at = if count > 32 && b[0] == 0 && b[1] == frame[0] { 1u64 } else { 0 }
-        if b[at] == frame[0] && b[at + 1] == frame[1] && b[at + 2] == frame[2] { return b.slice(at, at + 32) }
+        if b[at] == frame[0] && b[at + 1] == frame[1] && b[at + 2] == frame[2] { KbPort.tell(.State(0)); return (true, b.slice(at, at + 32)) }
     }
-    []
+    (true, [])
 }
 
 // ---- both
@@ -112,10 +125,22 @@ fn s75_long(h: u64, dongle: bool, op: u8, cmd: u8, data: [u8]) -> bool needs { K
     if !dongle { return s75_session(h, op, 0, b, true) }
     for i in 0..21u64 {
         let part = b[(i * 28)..std.num.min(i * 28 + 28, 576)]
-        let _ = s75_exchange(h, s75_frame(cmd, part.len().to_u8(), i.to_u8(), part), 300)
+        let (sent, _) = s75_talk(h, s75_frame(cmd, part.len().to_u8(), i.to_u8(), part), 300)
+        if !sent { KbPort.tell(.Fault("part ${i + 1} of 21 was not sent")); return false }
         KbPort.wait(2)
     }
-    true
+    // So whether there is still a keyboard behind it has to be asked.
+    let linked = s75_level(h) > 0
+    if !linked { KbPort.tell(.Fault("the keyboard is gone")) }
+    linked
+}
+
+/// The charge as the receiver tells it, 0 when no keyboard is there.
+fn s75_level(h: u64) -> u64 needs { KbPort } {
+    let r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250)
+    // One lost answer does not mean that it sleeps.
+    if r.is_empty() { KbPort.wait(60); r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250) }
+    if r.is_empty() { 0 } else { r[3].to_u64() }
 }
 
 fn s75_lighting(d: Device) -> Vec<u8> {
@@ -200,12 +225,10 @@ fn s75_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
 }
 
 fn s75_awake(h: u64, mut d: Device) needs { KbPort } {
-    let r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250)
-    // One lost answer does not mean that it sleeps.
-    if r.is_empty() { KbPort.wait(60); r = s75_exchange(h, s75_frame(0x20, 1, 0, [0]), 250) }
-    d.online = !r.is_empty() && r[3] > 0
+    let level = s75_level(h)
+    d.online = level > 0
     d.status = if d.online { "Connected" } else { "Sleeping" }
-    if d.online { d.n.insert("battery", std.num.min(r[3].to_u64(), 100)) }
+    if d.online { d.n.insert("battery", std.num.min(level, 100)) }
 }
 
 fn s75_load(h: u64, mut d: Device) -> bool needs { KbPort } {

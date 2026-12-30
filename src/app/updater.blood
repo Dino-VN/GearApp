@@ -8,6 +8,8 @@ pub const CURRENT_VERSION: str = "2.3.5"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// Shown as it is, and translated like a label.
 pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
+/// The old one could not be put back.
+pub const LOST_PLACE: str = "Cập nhật chưa xong và bản cũ đang mang tên khác. Hãy tải bản mới rồi kéo GearApp vào thư mục Applications."
 pub const NO_PLACE: str = "Không ghi được bản mới. Hãy tải bản mới rồi kéo GearApp vào thư mục Applications."
 /// Neither the folder of the app nor the app itself takes files from this account, and nobody was there to be asked for the password.
 pub const NEEDS_PASSWORD: str = "needs the password of an administrator"
@@ -261,7 +263,12 @@ pub fn replace_running_binary(exe: str, fresh: str, probe: str) needs { std.sys.
             fail UpdateError { message: "Failed backing up current gearapp.exe" }
         }
         if (try std.sys.Fs.rename(staged, exe)) is .Err(_) {
-            std.sys.Fs.rename(backup, exe) ?? ()
+            if (try std.sys.Fs.rename(backup, exe)) is .Err(_) {
+                // Something held the file for a moment.
+                if (try std.sys.Fs.rename(staged, exe)) is .Ok(_) { return }
+                // Without its old name back, the new one stays as well: either can be renamed by hand.
+                fail UpdateError { message: "Failed installing new gearapp.exe", detail: "$exe is missing now, the old one is $backup" }
+            }
             std.sys.Fs.remove(staged) ?? ()
             fail UpdateError { message: "Failed installing new gearapp.exe" }
         }
@@ -434,6 +441,7 @@ fn replace_contents(app: str, fresh: str, probe: str, mut why: str) -> bool need
         std.sys.Fs.remove_tree(staged) ?? ()
         fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
     }
+    // `now` works, see above, so what an earlier update moved away is not needed.
     std.sys.Fs.remove_tree(backup) ?? ()
     if (try std.sys.Fs.rename(now, backup)) is .Err(_) {
         why = "$why$now: cannot be renamed\n"
@@ -442,7 +450,7 @@ fn replace_contents(app: str, fresh: str, probe: str, mut why: str) -> bool need
     }
     if (try std.sys.Fs.rename(staged, now)) is .Err(_) {
         why = "$why$now: the new one cannot take its name\n"
-        std.sys.Fs.rename(backup, now) ?? ()
+        if (try std.sys.Fs.rename(backup, now)) is .Err(_) { fail UpdateError { message: LOST_PLACE, detail: "$now is missing now, the old one is $backup, the new one $staged" } }
         std.sys.Fs.remove_tree(staged) ?? ()
         return false
     }
@@ -469,8 +477,13 @@ fn replace_app_bundle(app: str, fresh: str, probe: str, mut why: str) -> bool ne
         std.sys.Fs.remove_tree(staged) ?? ()
         fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
     }
-    std.sys.Fs.remove_tree(backup) ?? ()
     let had = std.sys.Fs.exists(app) ?? false
+    if std.sys.Fs.exists("$app/Contents/MacOS/gearapp") ?? false { std.sys.Fs.remove_tree(backup) ?? () }
+    else if had && (std.sys.Fs.exists(backup) ?? false) {
+        // An earlier update could not put it back: it may be the only one that works.
+        std.sys.Fs.remove_tree(staged) ?? ()
+        fail UpdateError { message: LOST_PLACE, detail: "$app does not work, the old one is $backup" }
+    }
     if had && (try std.sys.Fs.rename(app, backup)) is .Err(_) {
         why = "$why$app: cannot be renamed\n"
         std.sys.Fs.remove_tree(staged) ?? ()
@@ -478,7 +491,7 @@ fn replace_app_bundle(app: str, fresh: str, probe: str, mut why: str) -> bool ne
     }
     if (try std.sys.Fs.rename(staged, app)) is .Err(_) {
         why = "$why$app: the new one cannot take its name\n"
-        if had { std.sys.Fs.rename(backup, app) ?? () }
+        if had && (try std.sys.Fs.rename(backup, app)) is .Err(_) { fail UpdateError { message: LOST_PLACE, detail: "$app is missing now, the old one is $backup, the new one $staged" } }
         std.sys.Fs.remove_tree(staged) ?? ()
         return false
     }

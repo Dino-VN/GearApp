@@ -140,17 +140,17 @@ test "switch simulator follows actuation and Rapid Trigger" {
     d.n.insert("keys.14.rt_release_um10", 20)
     let k = kb_magnet(d, 14)
     let l = Lab {}
-    l.move_to(0.9, k, 4.0, false)
+    l.move_to(0.9, k, 4.0, false, 0)
     assert !l.active
-    l.move_to(3.0, k, 4.0, false)
+    l.move_to(3.0, k, 4.0, false, 0)
     assert l.active
-    l.move_to(2.9, k, 4.0, false)
+    l.move_to(2.9, k, 4.0, false, 0)
     assert l.active
-    l.move_to(2.8, k, 4.0, false)
+    l.move_to(2.8, k, 4.0, false, 0)
     assert !l.active && l.triggered
-    l.move_to(3.0, k, 4.0, false)
+    l.move_to(3.0, k, 4.0, false, 0)
     assert l.active
-    l.move_to(0.0, k, 4.0, true)
+    l.move_to(0.0, k, 4.0, true, 0)
     assert !l.active && !l.triggered
 }
 

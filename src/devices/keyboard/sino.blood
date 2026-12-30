@@ -69,6 +69,7 @@ fn sino_open(h: u64, d: Device) -> SinoLink {
 fn sino_cable_read(l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Vec<u8> needs { KbPort } {
     for turn in 0..tries {
         if turn > 0 { KbPort.wait(40) }
+        KbPort.tell(.Command(cmd.to_u64()))
         if KbPort.feature(l.h, sino_report(l.rid, cmd, sub, size, [])) <= 0 { continue }
         KbPort.wait(25)
         let r = Vec.filled<u8>(520, 0)
@@ -76,6 +77,8 @@ fn sino_cable_read(l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Vec<
         let count = KbPort.get_feature(l.h, mut r)
         // Some systems leave the report ID out.
         let at = if r[0] == l.rid { 1u64 } else { 0 }
+        // Only whether it worked: the rest of the byte is not checked to be a state.
+        if at == 1 && r[at] == cmd { KbPort.tell(.State(if r[at + 4] == 0 { 0 } else { 1 })) }
         if count >= (7 + at + size).to_i32() && r[at] == cmd && r[at + 4] == 0 && (cmd != 0x83 || r[at + 1] == sub) { return r.slice(at + 7, at + 7 + size) }
     }
     []
@@ -86,6 +89,7 @@ fn sino_cable_write(l: SinoLink, cmd: u8, sub: u8, size: u64, data: [u8]) -> boo
     let packet = sino_report(l.rid, cmd, sub, size, data)
     if packet.is_empty() { return false }
     if !l.mchose { KbPort.wait(20) }
+    KbPort.tell(.Command(cmd.to_u64()))
     for turn in 0..(if l.slow { 4u64 } else { 3 }) {
         if turn > 0 { KbPort.wait(if l.slow { 100 * turn.to_i64() } else { 70 }) }
         if KbPort.feature(l.h, packet) > 0 { KbPort.wait(65); return true }
@@ -114,7 +118,11 @@ fn sino_next(mut l: SinoLink, ms: i32) -> Vec<u8> needs { KbPort } {
     []
 }
 
+/// The third byte counts the packets, or says what was wrong.
+fn sino_state(r: [u8]) -> Told { .State(if r[2] < 128 { 0 } else if r[2] < 144 { r[2].to_u64() } else { 255 }) }
+
 fn sino_push(mut l: SinoLink, packet: [u8]) -> bool needs { KbPort } {
+    KbPort.tell(.Command(packet[1].to_u64()))
     if KbPort.write(l.h, packet) > 0 { return true }
     // A receiver that was just plugged in or is busy can refuse a packet.
     KbPort.wait(30)
@@ -130,6 +138,7 @@ fn sino_query(mut l: SinoLink, cmd: u8, ms: i32) -> Vec<u8> needs { KbPort } {
         let r = sino_next(mut l, ms)
         if r.is_empty() { return [] }
         if r[1] != cmd { continue }
+        KbPort.tell(sino_state(r))
         return if r[2] >= 128 { [] } else { move r }
     }
     []
@@ -147,6 +156,7 @@ fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Ve
             let r = sino_next(mut l, 650)
             if r.is_empty() { break }
             if r[1] != cmd { continue }
+            KbPort.tell(sino_state(r))
             if r[2] >= 128 { break }
             let total = r[2].to_u64()
             let index = (r[3] % 128).to_u64()
@@ -178,6 +188,7 @@ fn sino_air_write(mut l: SinoLink, cmd: u8, sub: u8, data: [u8], style: SinoLen)
                 let r = sino_next(mut l, 1500)
                 if r.is_empty() { break }
                 if r[1] != cmd || (r[3] % 128).to_u64() != index { continue }
+                KbPort.tell(sino_state(r))
                 taken = r[2] < 128
                 break
             }
@@ -234,6 +245,12 @@ fn sino_read_mac_fn(mut l: SinoLink, spec: SinoModel, windows: [u8]) -> Vec<u8> 
     if l.mchose { return [] }
     let table = sino_read_keys(mut l, spec, SINO_MAC_FN)
     if table.len() != windows.len() || table == windows { [] } else { move table }
+}
+
+/// The key as the keyboard takes it, `[]` for a function it does not have: written, that would turn the key off.
+fn sino_wire(spec: SinoModel, slot: u64, entry: [u8]) -> Vec<u8> {
+    let wire = sino_encode_key(spec, slot, entry)
+    if wire == [0u8, 0, 0, 0] && !(entry[0] == 0 && entry[1] == 0 && entry[2] == 0) { [] } else { move wire }
 }
 
 fn sino_put_colors(mut l: SinoLink, spec: SinoModel, d: Device) -> bool needs { KbPort } {
@@ -400,6 +417,16 @@ fn sino_defaults(mut d: Device, model: SinoModel) {
         _ => if model.proto == "AulaF75" { [(84, "[3,0,226,0]")] } else { [] }
     }
     for (slot, entry) in special { d.t.insert("factory.$slot", entry.clone()) }
+    // What Fn does with these keys from the factory, so that it is not taken for a change of the user.
+    for item in sino_factory_fn(model.name).split(" ") {
+        let part = item.split(":")
+        if part.len() != 2 { continue }
+        let slot = std.num.parse_u64(part[0]) ?? continue
+        let wire = sino_hex(part[1])
+        if wire.len() != 4 { continue }
+        let e = sino_decode_key(model, slot, wire)
+        d.t.insert("factory_fn.$slot", "[${e[0]},${e[1]},${e[2]},${e[3]}]")
+    }
 }
 
 /// What the receiver reported on the side.
@@ -559,7 +586,7 @@ fn sino_send(h: u64, mut d: Device, next: Device, op: str, slot: u64, args: str)
     if op == "KbFactoryReset" { return sino_reset(mut l, mut d, spec) }
     let sent = match op {
         "KbSetKeyBinding" | "KbSetFnKeyBinding" => sino_bind(mut l, next, spec, op == "KbSetFnKeyBinding", slot)
-        "KbWriteMacro" => table_macros(d) && sino_write_macros(mut l, next, args)
+        "KbWriteMacro" => table_macros(d) && sino_write_macros(mut l, d, next, args)
         "KbSetRgb" | "KbSetPerKeyRgb" => sino_light(mut l, next, spec)
         // A single rate has nothing to write.
         "SetPollingRate" if next.rates.len() < 2 => return true
@@ -576,15 +603,22 @@ fn sino_bind(mut l: SinoLink, next: Device, spec: SinoModel, layer: bool, slot: 
     if slot >= spec.slots || slot >= 126 || spec.locked.contains(slot) { return false }
     let entry = kb_binding(next, slot, layer)
     if entry.len() != 4 { return false }
+    let wire = sino_wire(spec, slot, entry)
+    if wire.is_empty() { KbPort.tell(.Fault("the keyboard does not have this function")); return false }
     let sub: u8 = if layer { 1 } else { 0 }
     let table = sino_read_keys(mut l, spec, sub)
     if table.is_empty() { return false }
-    let wire = sino_encode_key(spec, slot, entry)
     // Both tables take the key, since the keyboard can change its system without the app.
     let mac = if layer { sino_read_mac_fn(mut l, spec, table) } else { [] }
     for i in 0..4u64 { table[slot * 4 + i] = wire[i] }
     if !sino_put_keys(mut l, spec, sub, table) { return false }
-    if mac.is_empty() { return true }
+    if mac.is_empty() {
+        if !layer { return true }
+        // Two tables that were alike look like one. Now that one has changed, the other tells whether it is there.
+        if l.wrote { KbPort.wait(500); l.wrote = false }
+        mac = sino_read_mac_fn(mut l, spec, table)
+        if mac.is_empty() { return true }
+    }
     for i in 0..4u64 { mac[slot * 4 + i] = wire[i] }
     sino_put_keys(mut l, spec, SINO_MAC_FN, mac)
 }

@@ -60,6 +60,14 @@ struct Lab {
     sim_at: u64 = 0
     live: bool = false
     hid: u64 = 0
+    /// The switched state of a Toggle key.
+    latched: bool = false
+    /// Which of the four DKS points was passed last, from 1.
+    point: u64 = 0
+    /// When the key became active, whether it is held past the time of a Mod-Tap key, and whether it was let go before.
+    since: u64 = 0
+    long: bool = false
+    tapped: bool = false
 }
 
 fn selected_device(s: State) -> Option<Device> {
@@ -71,6 +79,27 @@ fn kb_slots(d: Device) -> Vec<u64> {
     let out: Vec<u64> = []
     for row in d.rows { for cap in row { out.push(cap.slot) } }
     out
+}
+
+/// All that can get a function: the keys, and the knob of the F75, which is not among the rows.
+fn kb_controls(d: Device) -> Vec<u64> {
+    let out = kb_slots(d)
+    if txt(d, "proto") == "AulaF75" { out.push(84) }
+    move out
+}
+
+/// Whether the driver has a reset: these keyboards are only written to, or not at all.
+fn kb_resets(d: Device) -> bool { !(txt(d, "proto") is "RoyalKludge" | "Zuoya" | "Plain") }
+
+/// The settings of "System options" this keyboard keeps.
+fn kb_options_of(d: Device) -> Vec<str> {
+    match txt(d, "proto") {
+        "Zuoya" | "RoyalKludge" | "Plain" => []
+        "Ek308" => ["win_key_lock"]
+        "Ry5088" => ["mac_mode", "wasd_arrow_swap", "anti_mistouch"]
+        "Yc3121" => ["win_key_lock", "mac_mode", "wasd_arrow_swap"]
+        _ => ["win_key_lock", "mac_mode"]
+    }
 }
 
 fn kb_slots_of(d: Device, codes: [u64]) -> Vec<u64> {
@@ -317,14 +346,21 @@ fn lab_key(s: State, d: Device) -> KbMag { kb_magnet(d, if s.kb_sel.is_empty() {
 
 fn um(n: u64) -> f32 { n.to_f32() / 100.0 }
 
-fn Lab.move_to(mut l: Lab, raw: f32, k: KbMag, most: f32, done: bool) {
+// `now`: `State.now_ms`.
+fn Lab.move_to(mut l: Lab, raw: f32, k: KbMag, most: f32, done: bool, now: u64) {
     let x = std.f32.round(std.f32.clamp(raw, 0.0, most) * 100.0) / 100.0
     let act = std.f32.clamp(um(k.actuation_um10), 0.1, most)
     let up = std.f32.max(um(k.rt_release_um10), 0.01)
     let down = std.f32.max(um(k.rt_press_um10), 0.01)
     let t = if x <= um(k.top_deadzone_um10) { 0.0 } else if x >= most - um(k.bottom_deadzone_um10) { most } else { x }
+    let was = l.active
+    let deeper = x > l.depth
     if !k.rapid_trigger {
-        l.active = t >= act
+        // The way up is measured from the bottom.
+        let line = if k.release_um10 != k.actuation_um10 { most - um(k.release_um10) } else { act }
+        if l.active {
+            if t < act && line >= act || (!deeper && x < l.depth && t < line) || t <= 0.0001 { l.active = false }
+        } else if t >= act && (l.depth < act || (deeper && t >= line)) { l.active = true }
         l.triggered = l.active
         l.extreme = t
     } else if t <= 0.0001 {
@@ -350,9 +386,28 @@ fn Lab.move_to(mut l: Lab, raw: f32, k: KbMag, most: f32, done: bool) {
             l.extreme = t
         }
     }
+    let deep = std.f32.clamp(um(k.dks_travel_um10), act, most)
+    if t >= deep { l.point = 2 }
+    else if t >= act { if deeper && (l.point == 0 || l.point == 4) { l.point = 1 } else if !deeper && l.point == 2 { l.point = 3 } }
+    else if l.point != 0 { l.point = 4 }
+    if l.active && !was {
+        l.latched = !l.latched
+        l.since = now
+        l.long = false
+        l.tapped = false
+    }
+    if was { l.wait(k, now) }
+    if was && !l.active { l.tapped = !l.long }
     l.prev = l.depth
     l.depth = x
     l.done = done
+}
+
+/// Time passes on a held Mod-Tap key. Returns whether it changed something.
+fn Lab.wait(mut l: Lab, k: KbMag, now: u64) -> bool {
+    if l.long || minus(now, l.since) < k.mt_time_ms { return false }
+    l.long = true
+    true
 }
 
 fn lab_reset(mut s: State) { s.lab = Lab { live: s.lab.live } }
@@ -370,20 +425,21 @@ fn lab_script(k: KbMag, most: f32, ms: f32) -> Option<f32> {
 
 // Advances the scripted press and follows the hardware sensor. Returns whether something moved.
 fn lab_turn(mut s: State) -> bool {
-    if s.lab.sim_at == 0 && !s.lab.live { return false }
+    if s.lab.sim_at == 0 && !s.lab.live && !s.lab.active { return false }
     let .Some(d) = selected_device(s) else { return false }
     let k = lab_key(s, d)
     let most = lab_max(d)
     if s.lab.sim_at > 0 {
         let at = lab_script(k, most, (s.now_ms - s.lab.sim_at).to_f32())
-        s.lab.move_to(at ?? 0.0, k, most, at is .None)
+        s.lab.move_to(at ?? 0.0, k, most, at is .None, s.now_ms)
         if at is .None { s.lab.sim_at = 0 }
         return true
     }
-    if s.demo || !flag(d, "sensor_attached") { return false }
+    let grew = k.mode == 3 && s.lab.active && s.lab.wait(k, s.now_ms)
+    if !s.lab.live || s.demo || !flag(d, "sensor_attached") { return grew }
     let depth = um(num(d, "travel_um10"))
-    if std.f32.abs(depth - s.lab.depth) < 0.004 { return false }
-    s.lab.move_to(depth, k, most, false)
+    if std.f32.abs(depth - s.lab.depth) < 0.004 { return grew }
+    s.lab.move_to(depth, k, most, false, s.now_ms)
     true
 }
 
@@ -409,7 +465,7 @@ fn lab_press(mut s: State, d: Device, hid: u64) {
     // Without a travel sensor a key is either up or fully down.
     if s.demo || !flag(d, "sensor_attached") {
         s.lab.sim_at = 0
-        s.lab.move_to(lab_max(d), lab_key(s, d), lab_max(d), false)
+        s.lab.move_to(lab_max(d), lab_key(s, d), lab_max(d), false, s.now_ms)
     }
 }
 
@@ -473,7 +529,9 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
         }
         .Bind { entry } => {
             s.picks.insert("record", 0)
-            for slot in s.kb_sel { out.push(kb_bind(d, slot, kb_fn_layer(s, d), entry)) }
+            let layer = kb_fn_layer(s, d)
+            for slot in s.kb_sel { if kb_takes(d, slot, layer, entry) { out.push(kb_bind(d, slot, layer, entry)) } }
+            if out.len() < s.kb_sel.len() { show_toast(mut s, if out.is_empty() { tr(s, "Bàn phím này không gán được chức năng đó.", "This keyboard cannot give a key that function.") } else { tr(s, "Một số phím không đổi được nên giữ nguyên.", "Some of these keys cannot be changed and stay as they are.") }) }
         }
         .HoldWith { bit } => if some {
             let layer = kb_fn_layer(s, d)
@@ -481,7 +539,8 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
             for slot in s.kb_sel {
                 let e = entry_bytes(kb_bound(d, slot, layer))
                 if e[0] != 0 || e[2] == 0 || (e[1] & bit != 0) == on { continue }
-                out.push(kb_bind(d, slot, layer, "[0,${e[1] ^ bit},${e[2]},${e[3]}]"))
+                let entry = "[0,${e[1] ^ bit},${e[2]},${e[3]}]"
+                if kb_takes(d, slot, layer, entry) { out.push(kb_bind(d, slot, layer, entry)) }
             }
         }
         .Light => {
@@ -497,7 +556,7 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
         }
         .Restore { slots, all } => {
             let layer = kb_fn_layer(s, d)
-            for slot in slots { out.push(kb_bind(d, slot, layer, kb_factory(d, slot, layer))) }
+            for slot in slots { if kb_differs(d, slot, layer) { out.push(kb_bind(d, slot, layer, kb_factory(d, slot, layer))) } }
         }
         .PaintKey { slot } => {
             s.pulse_slot = slot
@@ -529,7 +588,7 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
         .LiveKey { hid } => if s.lab.live { lab_press(mut s, d, hid) }
         .LiveUp => if s.lab.hid != 0 {
             s.lab.hid = 0
-            if s.demo || !flag(d, "sensor_attached") { s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true) }
+            if s.demo || !flag(d, "sensor_attached") { s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true, s.now_ms) }
         }
         .LabDown { y } => if is_wired(d) {
             s.lab.sim_at = 0
@@ -538,15 +597,16 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
             s.lab.from_depth = s.lab.depth
         }
         .LabMove { y, h } => if s.lab.held {
-            s.lab.move_to(s.lab.from_depth + (y - s.lab.from_y) * lab_max(d) * 1.3 / std.f32.max(h, 40.0), lab_key(s, d), lab_max(d), false)
+            s.lab.move_to(s.lab.from_depth + (y - s.lab.from_y) * lab_max(d) * 1.3 / std.f32.max(h, 40.0), lab_key(s, d), lab_max(d), false, s.now_ms)
         }
         .LabUp { y } => if s.lab.held {
             s.lab.held = false
             if std.f32.abs(y - s.lab.from_y) < 3.0 {
-                lab_reset(mut s)
+                // A Toggle key stays on until the next press.
+                s.lab = Lab { live: s.lab.live, latched: s.lab.latched }
                 s.lab.sim_at = std.num.max(s.now_ms, 1)
             } else {
-                s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true)
+                s.lab.move_to(0.0, lab_key(s, d), lab_max(d), true, s.now_ms)
             }
         }
     }

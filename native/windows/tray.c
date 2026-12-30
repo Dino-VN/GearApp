@@ -23,11 +23,13 @@
 enum { ACT_OPEN = 1, ACT_RESCAN = 2, ACT_QUIT = 4, ACT_SETTINGS = 8, ACT_UNPIN = 16, ACT_DEVICE = 0x100 };
 #define ACT_MOVE (1ull << 32)
 #define ACT_PIN  (1ull << 33)
+#define ACT_AFTER (1ull << 34)
 enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABEL_HIDDEN, LABEL_HIDE, LABEL_SHOW, LABELS };
 
 typedef struct {
     bool    keyboard, selected, online, charging, hidden;
     int     battery;  // -1 when unknown
+    int     number;   // What the app calls it, for as long as it runs.
     wchar_t name[MAX_LABEL], detail[MAX_LABEL];
 } Device;
 
@@ -276,21 +278,24 @@ static void add_row(HMENU menu, RowKind kind, UINT id, wchar_t glyph, const wcha
 }
 
 // A device takes the upper bits; only the last one chosen counts.
-static void choose_device(int i) { g_tray.actions = (g_tray.actions & ~0xff00ull) | ((uint64_t)(i + 1) << 8); }
+static void choose_device(int number) { g_tray.actions = (g_tray.actions & ~0xff00ull) | ((uint64_t)(number + 1) << 8); }
 
 static void add_device(HMENU menu, int i) {
     const Device *d = &g_tray.devices[i];
     wchar_t spoken[MAX_LABEL * 2 + 16];
     if (d->battery >= 0) wsprintfW(spoken, L"%s, %s, %d%%", d->name, d->detail, d->battery);
     else wsprintfW(spoken, L"%s, %s", d->name, d->detail);
-    add_row(menu, ROW_DEVICE, ACT_DEVICE + (UINT)i, d->keyboard ? 0xe765 : 0xe962, spoken, d);
+    add_row(menu, ROW_DEVICE, ACT_DEVICE + (UINT)d->number, d->keyboard ? 0xe765 : 0xe962, spoken, d);
 }
 
 // Takes a device from the taskbar or brings it back.
-static void pin_device(int i) { g_tray.actions = (g_tray.actions & 0xffff) | ACT_PIN | (uint64_t)(i | STRIP_PIN << 8) << 16; }
+static void pin_device(int number) { g_tray.actions = (g_tray.actions & 0xffff) | ACT_PIN | (uint64_t)number << 16; }
 
-// The menu of the app, or that of one device on the taskbar if `device` is not negative.
-static void show_menu(POINT at, int device) {
+// The menu of the app, or that of the device on the taskbar with this number.
+static void show_menu(POINT at, int number) {
+    int device = -1;
+    for (int i = 0; i < g_tray.device_count; i++) if (g_tray.devices[i].number == number) device = i;
+    if (number >= 0 && device < 0) return;  // Gone since it was drawn.
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     // Moved to the screen of the icon, the window knows its scale.
@@ -309,7 +314,7 @@ static void show_menu(POINT at, int device) {
     MENUINFO info = { .cbSize = sizeof info, .fMask = MIM_BACKGROUND | MIM_STYLE, .dwStyle = MNS_NOCHECK, .hbrBack = paper };
     SetMenuInfo(menu, &info);
 
-    if (device >= 0 && device < g_tray.device_count) {
+    if (device >= 0) {
         add_device(menu, device);
         add_row(menu, ROW_LINE, 0, 0, L"", NULL);
         add_row(menu, ROW_ACTION, ACT_UNPIN, 0xe77a, g_tray.labels[LABEL_UNPIN], NULL);
@@ -333,7 +338,7 @@ static void show_menu(POINT at, int device) {
     DeleteObject(paper);
     HFONT fonts[] = { g_menu.strong, g_menu.plain, g_menu.glyphs, g_menu.glyphs_small };
     for (int i = 0; i < 4; i++) DeleteObject(fonts[i]);
-    if (chosen == ACT_UNPIN) pin_device(device);
+    if (chosen == ACT_UNPIN) pin_device(number);
     else if (chosen >= ACT_DEVICE) choose_device(chosen - ACT_DEVICE);
     else if (chosen > 0) g_tray.actions |= (uint64_t)chosen;
 }
@@ -352,7 +357,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_STRIP) {
         if (LOWORD(lp) == WM_LBUTTONUP) choose_device(HIWORD(lp));
-        else if (LOWORD(lp) == WM_MOVE) g_tray.actions = (g_tray.actions & 0xffff) | (HIBYTE(HIWORD(lp)) == STRIP_PIN ? ACT_PIN : ACT_MOVE) | (uint64_t)HIWORD(lp) << 16;
+        else if (LOWORD(lp) == WM_MOVE || LOWORD(lp) == STRIP_AFTER) g_tray.actions = (g_tray.actions & 0xffff) | (HIBYTE(HIWORD(lp)) == STRIP_PIN ? ACT_PIN : LOWORD(lp) == STRIP_AFTER ? ACT_MOVE | ACT_AFTER : ACT_MOVE) | (uint64_t)HIWORD(lp) << 16;
         else if (LOWORD(lp) == WM_COMMAND) g_tray.actions |= HIWORD(lp) == PANEL_OPEN ? ACT_OPEN : HIWORD(lp) == PANEL_RESCAN ? ACT_RESCAN : ACT_SETTINGS;
         else show_menu((POINT){ GET_X_LPARAM(wp), GET_Y_LPARAM(wp) }, HIWORD(lp) - 1);
         return 0;
@@ -426,7 +431,7 @@ static void update_strip(void) {
         s->charging = d->charging;
         s->hidden = d->hidden;
         s->battery = d->battery;
-        s->device = i;
+        s->device = d->number;
         lstrcpynW(s->name, d->name, ARRAYSIZE(s->name));
         lstrcpynW(s->detail, d->detail, ARRAYSIZE(s->detail));
     }
@@ -441,8 +446,8 @@ static void update_strip(void) {
 
 // `text` holds one entry per line: theme (0 light, 1 dark), tooltip (its lines end with a carriage
 // return), the labels Open, Rescan, Settings and Quit, the note without devices, whether the taskbar
-// shows the batteries (1, and 2 more on its left side), a short Rescan, the name of the "more" button and the labels Unpin, Hidden, Hide and Show, the last three for macOS. Each further line is a device: kind (m or k), flags (1 selected, 2 awake, 4 charging, 8 only in the panel), battery or nothing, name and details,
-// with tabs in between. Creates the icon when there is none. Returns whether it is there; at login the
+// shows the batteries (1, and 2 more on its left side), a short Rescan, the name of the "more" button and the labels Unpin, Hidden, Hide and Show, the last three for macOS. Each further line is a device: kind (m or k), flags (1 selected, 2 awake, 4 charging, 8 only in the panel), battery or nothing, name,
+// details and its number, with tabs in between. Creates the icon when there is none. Returns whether it is there; at login the
 // taskbar may need a moment, so call again.
 int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
     if (!make_window()) return 0;
@@ -474,6 +479,8 @@ int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
             d->battery = part[0] ? min(whole(part), 100) : -1;
             field(text, &from, to, d->name);
             field(text, &from, to, d->detail);
+            field(text, &from, to, part);
+            d->number = whole(part);
         }
         from = to < len ? to + 1 : len;
     }
@@ -493,8 +500,8 @@ int32_t gearapp_tray_update(const uint8_t *text, uint64_t len) {
 }
 
 // What was chosen since the last call: 1 open, 2 rescan, 4 quit, 8 settings, added up, and 256 times
-// the place of the chosen device, counted from 1. Bit 32 stands for a device dragged to another place: from the place in
-// bits 16 to 23 to before the one in bits 24 to 31, both counted from 0.
+// the number of the chosen device plus 1. Bit 32 stands for a device dragged to another place: the one with the number in
+// bits 16 to 23 to before that in bits 24 to 31, or with bit 34 behind it. Bit 33: the first of them is hidden or comes back.
 uint64_t gearapp_tray_take(void) {
     uint64_t a = g_tray.actions;
     g_tray.actions = 0;

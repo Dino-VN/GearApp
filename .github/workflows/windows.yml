@@ -1,0 +1,88 @@
+name: Windows build
+# By hand, before a release: tests, builds and signs the installer and the archive of the updater, then installs and
+# starts them on another machine. Publishes nothing: the files are kept with the run.
+#   gh workflow run windows.yml --ref v2
+# On its own only the tests run, and only when the code for Windows or the version of Blood changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &files [native/windows/**, native/common/**, packaging/windows/**, package.lock, scripts/install-blood.sh, .github/workflows/windows.yml]
+  push:
+    branches: [v2]
+    paths: *files
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood and the C libraries
+        run: packaging\windows\ci-tools.ps1
+      - name: Check
+        run: blood check
+      - name: Test
+        shell: bash
+        run: bash scripts/test-all.sh
+
+  build:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood and the C libraries
+        run: packaging\windows\ci-tools.ps1 -Release
+      # Always the same certificate, see packaging/make-signing-cert.sh.
+      - name: Build, sign and package
+        shell: powershell
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+          P12: ${{ secrets.GEARAPP_SIGN_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.GEARAPP_SIGN_P12_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:P12) { throw 'no secret GEARAPP_SIGN_P12_BASE64' }
+          $key = "$env:USERPROFILE\gearapp-signing"
+          $null = New-Item -ItemType Directory -Force $key
+          try {
+            [IO.File]::WriteAllBytes("$key\gearapp.p12", [Convert]::FromBase64String($env:P12))
+            [IO.File]::WriteAllText("$key\password.txt", $env:P12_PASSWORD)
+            Remove-Item Env:P12, Env:P12_PASSWORD
+            packaging\windows\build-setup.ps1 -Iscc "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          } finally { Remove-Item -Recurse -Force $key }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GearApp-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/GearApp-*-windows-x64-setup.exe
+            dist/GearApp-windows-x64.zip
+
+  start:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GearApp-windows-x64
+          path: app
+      - name: Install and start the app
+        shell: powershell
+        run: packaging\windows\smoke.ps1 -Setup (Get-Item app\*-setup.exe).FullName -Zip app\GearApp-windows-x64.zip -Out shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-windows-${{ matrix.os }}
+          path: shots

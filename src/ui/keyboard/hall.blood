@@ -74,7 +74,9 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let lo = kb_travel_min(d)
     let hi = kb_travel_max(d)
     let free = true
-    for slot in s.kb_sel { if flag(d, "keys.$slot.rapid_trigger") { free = false } }
+    // As the switch works: it turns all of them on, and off only when all are.
+    let rapid = true
+    for slot in s.kb_sel { if flag(d, "keys.$slot.rapid_trigger") { free = false } else { rapid = false } }
     let apart = k.release_um10 != k.actuation_um10
     kb_group(mut v, "act", p) { mut v =>
         kb_head_pill(mut v, tr(s, "Điểm nhận", "Actuation"), kb_help(HELP_ACT), kb_scope(s, d), p)
@@ -99,10 +101,10 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 say(mut v, "t", "Rapid Trigger", 13.5, F_SEMI, p.ink)
                 btn_help(mut v, "h", p, help_msg(HELP_RT))
             }
-            toggle(mut v, "sw", k.rapid_trigger, p, kb_send(.Rapid))
+            toggle(mut v, "sw", rapid, p, kb_send(.Rapid))
         }
         kb_hint(mut v, "t", tr(s, "Nhấc nhẹ để nhả, nhấn lại ngay để lặp phím. Hữu ích khi đổi hướng trong game.", "Lift slightly to release, press again immediately to repeat."), 11.5, w, p)
-        if k.rapid_trigger {
+        if rapid {
             let floor = std.num.max(step, 10)
             toggle_row(mut v, "link", tr(s, "Dùng chung hai ngưỡng", "Link press & release"), "", .None, pick(s, "kb.unlinked") == 0, w, p, kb_send(.LinkRapid))
             kb_slider(mut v, "down", s, d, tr(s, "↓ Nhấn lại", "↓ Press again"), KbSlide { which: .RtPress, value: k.rt_press_um10, lo: floor, hi: 250, step }, w, p)

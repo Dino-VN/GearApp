@@ -71,6 +71,7 @@ fn shark_accept(id: u8, raw: [u8], count: u64) -> Vec<u8> {
 }
 
 fn shark_set(h: u64, b: [u8]) -> bool needs { MousePort } {
+    MousePort.tell(.Command(b[0].to_u64()))
     // Reading can stall the next write for a moment.
     for pause in [100i64, 300, 0] {
         if MousePort.feature(h, b) >= 0 { return true }
@@ -97,7 +98,7 @@ fn shark_ask(h: u64, id: u8, wired: bool) -> Vec<u8> needs { MousePort } {
                 let count = MousePort.get_feature(h, mut raw)
                 if count > 0 {
                     let b = shark_accept(id, raw, count.to_u64())
-                    if !b.is_empty() { return b }
+                    if !b.is_empty() { MousePort.tell(.State(0)); return b }
                 }
             }
             MousePort.wait(100)
@@ -119,36 +120,46 @@ fn shark_kept(d: Device, id: u8) -> Vec<u8> {
     move b
 }
 
+/// What the mouse says to a write of report `id`: 1 taken, 2 refused, 0 when this is about something else.
+fn shark_answer(r: [u8], count: i32, id: u8) -> u64 {
+    if count < 4 || r[0] != 3 || r[2] != 0x50 { return 0 }
+    // One that does not name the report may be about another: enough to doubt, not to be sure.
+    if count == 4 { return if r[3] == 0 { 0 } else { 2 } }
+    if r[4] != id { return 0 }
+    if r[3] == 0 { 1 } else { 2 }
+}
+
 @derive(Copy, Eq)
 enum SharkWrite { Failed, Confirmed, Compared }
 
 /// Writes one report. The mouse confirms it on the second interface `m`; without a confirmation
-/// (cables do not always send one) the report is read back and compared, but not on a mouse known as `mute`.
+/// (cables do not always send one) the report is read back and compared, sooner on a mouse known as `mute`.
 fn shark_put(h: u64, m: u64, b: Vec<u8>, wired: bool, mute: bool) -> SharkWrite needs { MousePort } {
     let end = if shark_sum_at(b[0]) > 0 { shark_sum_at(b[0]) } else { 5 }
     let reply = Vec.filled<u8>(64, 0)
+    let why = ""
     // The radio starts again for a new polling rate; a second write would interrupt that.
     for _try in 0..(if b[0] == SHARK_RATE { 1u64 } else { 3u64 }) {
         for _old in 0..64u64 { if m == 0 || MousePort.read(m, mut reply, 0) <= 0 { break } }
         if !shark_set(h, b) { return .Failed }
-        if mute { return .Compared }
-        let left = if m == 0 { 0u64 } else if wired { 4u64 } else { 12u64 }
+        // One that never confirms can still refuse.
+        let left = if m == 0 { 0u64 } else if wired || mute { 4u64 } else { 12u64 }
         let refused = false
         while left > 0 {
             let count = MousePort.read(m, mut reply, 60)
             if count < 0 { break }
-            if count < 4 || reply[0] != 3 || reply[2] != 0x50 { left -= 1; continue }
-            if reply[3] == 0 { return .Confirmed }
-            refused = true
+            match shark_answer(reply, count, b[0]) { 0 => { left -= 1; continue }, 1 => return .Confirmed, _ => refused = true }
             break
         }
-        if refused { continue }
+        if refused { why = "the mouse refused it"; continue }
         let now = shark_ask(h, b[0], wired)
-        if now.len() < end { continue }
+        if now.len() < end { why = "it cannot be read back"; continue }
         let same = true
         for i in 3..end { if now[i] != b[i] { same = false } }
         if same { return .Compared }
+        why = "what is read back is another value"
     }
+    MousePort.tell(.Fault(why))
     .Failed
 }
 
@@ -299,7 +310,8 @@ fn shark_identify(mut d: Device) {
     mouse_set_model(mut d, UsbModel { name, sensor, led: flag(d, "has_dpi_led"), far: false })
     d.t.insert("mouse_slots", slots)
     // X3 and X6 of the shared model byte keep different things in the same place.
-    d.n.insert("no_angle_snapping", mflag(layout == "linear" && !(model is 0x4d | 0x85)))
+    d.n.insert("no_angle_snapping", mflag(layout.is_empty() || (layout == "linear" && !(model is 0x4d | 0x85))))
+    if layout.is_empty() { d.n.insert("lod_count", 0) }
     d.n.insert("no_motion_sync", mflag(layout != "linear"))
     d.n.insert("no_ripple", mflag(layout.is_empty()))
     d.n.insert("no_led_brightness", mflag(layout == "linear"))
@@ -478,7 +490,7 @@ fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
     let on = mflag(a.enabled)
     let table = txt(d, "shark_layout") == "table"
     let model = num(d, "shark_model")
-    if b[0] == SHARK_DPI && shark_layout(model, b) != txt(d, "shark_layout") { return [] }
+    if b[0] == SHARK_DPI && (txt(d, "shark_layout").is_empty() || shark_layout(model, b) != txt(d, "shark_layout")) { return [] }
     let slot = shark_stage(mval(b, 5), a.stage_index)
     match op {
         "SetActiveDpiStage" => b[24] = mbyte(slot + 1)
@@ -560,7 +572,7 @@ fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs {
         if op == "SetButtonMacro" { request.bind.key = shark_macro_id(d, request.slot) }
         frame = shark_edit(d, op, request, move old)
     }
-    if frame.is_empty() || (op == "SetButtonMacro" && !shark_put_macro(h, d, request.slot, request.bind.data)) { return false }
+    if frame.is_empty() || (op == "SetButtonMacro" && !shark_put_macro(h, m, d, request.slot, request.bind.data)) { return false }
     match shark_put(h, m, frame, wired, num(d, "shark_mute") > 1) {
         .Failed => {
             // Read anew before the next edit.
@@ -568,7 +580,7 @@ fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs {
             return false
         }
         .Confirmed => d.n.insert("shark_mute", 0)
-        // Twice stored without a confirmation: this one never sends them.
+        // Twice stored without a confirmation: this one never sends them, so nobody waits long for it.
         .Compared => d.n.insert("shark_mute", num(d, "shark_mute") + 1)
     }
     if frame[0] != SHARK_RATE { shark_keep(mut d, frame) }

@@ -110,7 +110,8 @@ const DPI_LARGE: u64 = 9
 fn dpi_field(s: State, d: Device, key: str, stage: u64, current: u64, w: ui.Sizing, h: f32, size: f32, p: Palette, mut v: ui.View<Msg>) {
     let text = s.dpi_edit ?? "$current"
     let st = v.style(ui.Style { radius: 9.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.accent), color: .Some(p.ink), font: font(size, F_BOLD), text_align: .Some(.Center) })
-    v.field(key, tr(s, "Độ nhạy DPI", "DPI sensitivity"), text, ui.FieldSpec { w, h: px(h), style: st }) { move next => .DpiEdit { text: .Some(move next) } }
+    // It opens empty, with the present value behind, so that typing replaces it.
+    v.field(key, if text.is_empty() { "$current" } else { tr(s, "Độ nhạy DPI", "DPI sensitivity") }, text, ui.FieldSpec { w, h: px(h), style: st }) { move next => .DpiEdit { text: .Some(move next) } }
     let typed = std.num.parse_u64(text.trim()) ?? current
     v.key(.Enter, ui.Mods {}, .DpiCommit { id: d.id.clone(), stage, dpi: std.num.clamp(typed, num(d, "min_dpi"), num(d, "max_dpi")) })
     v.key(.Escape, ui.Mods {}, .Pick { key: "dpi-field", value: 0 })

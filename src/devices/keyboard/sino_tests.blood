@@ -38,6 +38,7 @@ struct FakeSino {
     pages: u64 = 8
     /// Macros cannot be read back.
     shy: bool = false
+    lose_pre: bool = false
 }
 
 priv fn fake_store(mut k: FakeSino, cmd: u8, sub: u8, move data: Vec<u8>) {
@@ -70,6 +71,7 @@ priv layer FakeSinoKb(state: u64): KbPort {
                 return 520
             }
             if k.shy { return -1 }
+            if k.lose_pre { k.lose_pre=false; return -1 }
             let r = Vec.filled<u8>(520, 0)
             for i in 0..8u64 { r[i] = b[i] }
             for i in 0..512u64 { r[8 + i] = k.macros[from + i] }
@@ -156,6 +158,7 @@ priv layer FakeSinoKb(state: u64): KbPort {
         r.len().to_i32()
     }
     fn wait(ms: i64) {}
+    fn tell(what: Told) {}
 }
 
 /// A byte pattern in everything the driver does not know, to see that it survives.
@@ -571,7 +574,7 @@ test "a keyboard on two links is listed once, and stays when it sleeps" {
 
 // ---- AULA S75 Pro
 
-struct FakeS75 { dongle: bool = false, awake: bool = true, silent: bool = false, frames: Vec<Vec<u8>> = [], reply: Vec<u8> = [], queue: Vec<Vec<u8>> = [], page: u64 = 9, colors: Vec<u8> = [] }
+struct FakeS75 { lost_data: bool = false, errors: u64 = 0, dongle: bool = false, awake: bool = true, silent: bool = false, frames: Vec<Vec<u8>> = [], reply: Vec<u8> = [], queue: Vec<Vec<u8>> = [], page: u64 = 9, colors: Vec<u8> = [] }
 
 priv fn fake_part(b: [u8], from: u64, to: u64) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -601,6 +604,7 @@ priv layer FakeS75Kb(state: u64): KbPort {
         let k = std.hot.box_take<FakeS75>(state)
         defer std.hot.box_put<FakeS75>(state, move k)
         if !k.dongle || b.len() != 33 || b[0] != 0 || b[32] != sino_sum(fake_part(b, 1, 33), 31) { return -1 }
+        if k.lost_data && (b[1] == 0x10 || (b[1] == 9 && b[3] > 0)) { k.errors += 1; return -1 }
         let f = fake_part(b, 1, 33)
         k.frames.push(f.clone())
         if f[0] == 0x20 { f[3] = if k.awake { 66 } else { 0 } }
@@ -616,6 +620,7 @@ priv layer FakeS75Kb(state: u64): KbPort {
         32
     }
     fn wait(ms: i64) {}
+    fn tell(what: Told) {}
 }
 
 priv fn s75_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
@@ -654,7 +659,7 @@ test "AULA S75 Pro on the receiver" {
         for i in 0..576u64 { assert keys[i] == 0 }
         assert s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[0,0,44,0]}"#)
         f = s75_sent(state)
-        assert f.len() == 21 && f[0][0] == 0x10 && f[0][1] == 28 && f[0][7..11] == [2u8, 0, 44, 0] && f[20][1] == 16 && f[20][2] == 20 && f[20][17] == 0xaa
+        assert f.len() == 22 && f[0][0] == 0x10 && f[0][1] == 28 && f[0][7..11] == [2u8, 0, 44, 0] && f[20][1] == 16 && f[20][2] == 20 && f[20][17] == 0xaa
         assert !s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":96,"entry":[0,0,44,0]}"#)
         assert s75_run(mut d, "KbSetOptions", r#"{"win_lock":true,"mac_mode":true,"wasd_swap":false,"anti_mistouch":false,"rt_stabilizer":0}"#)
         assert txt(d, "keymap.92") == "[0,0,226,0]" && txt(d, "keymap.95") == "[0,0,231,0]" && txt(d, "keymap.1") == "[0,0,44,0]"
@@ -735,6 +740,7 @@ priv layer FakeEkKb(state: u64): KbPort {
     fn write(h: u64, b: [u8]) -> i32 { -1 }
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 { -1 }
     fn wait(ms: i64) {}
+    fn tell(what: Told) {}
 }
 
 priv fn ek_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
@@ -914,4 +920,263 @@ test "macros of the AULA S75 Pro on both links" {
         }
         std.hot.box_drop<FakeS75>(state)
     }
+}
+
+test "an AULA macro that does not fit leaves the old one in its place" {
+    let k = fake_sino(0x0300000000cd, false)
+    k.pages = 1
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        let lib = MacroLibrary {}
+        assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, aula_macro(1)))
+        let m = Macro { id: 1, steps: [text_step("a long text that needs more than the five hundred and twelve bytes of a page")] }
+        let changes = macro_updates(lib, d, m)
+        assert !changes.is_empty() && !sino_run(mut d, "KbWriteMacro", parse_request(changes[0]).args)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.macros[2] == 29
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "on the air an AULA takes only macros whose packets can be counted" {
+    let d = Device {}
+    d.t.insert("proto", "AulaF75")
+    d.n.insert("supports_macros", 1)
+    let cable = table_space(d)
+    d.n.insert("is_dongle", 1)
+    assert cable == 857 && table_space(d) == 427
+    let places = Vec.filled<Macro>(16, Macro {})
+    for _ in 0..212u64 { for down in [true, false] { places[0].steps.push(MacroStep { key: 4, down, ms: 5 }) } }
+    assert table_need(d, places[0]) <= table_space(d) && sino_frames(3, 0, sino_macro_table(places), .Bytes).len() < 128
+}
+
+test "an S75 Pro that is gone does not take keys" {
+    let state = std.hot.box_new<FakeS75>(FakeS75 { dongle: true })
+    provide { FakeS75Kb(state) } {
+        let d = sino_unit(0x5ac, 0x24f, 0xff60, "2.4G Wireless Receiver")
+        assert s75_probe(1, mut d, demo_devices()) && d.online
+        assert s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[0,0,44,0]}"#)
+        let k = std.hot.box_take<FakeS75>(state)
+        k.dongle = false
+        std.hot.box_put<FakeS75>(state, move k)
+        assert !s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[0,0,45,0]}"#) && txt(d, "keymap.1") == "[0,0,44,0]"
+    }
+    std.hot.box_drop<FakeS75>(state)
+}
+
+test "two Fn tables that were alike both take a key" {
+    for dongle in [false, true] {
+        let k = fake_sino(0x0300000000a4, dongle)
+        k.block[27] = 2
+        k.mac_fn = k.keys[1].clone()
+        let state = std.hot.box_new<FakeSino>(move k)
+        provide { FakeSinoKb(state) } {
+            let d = if dongle { sino_unit(0x3554, 0xfa09, 0xff02, "2.4G Wireless Receiver") } else { sino_unit(0x258a, 0x10c, 0xff00, "") }
+            assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d) && flag(d, "mac_mode")
+            assert sino_run(mut d, "KbSetFnKeyBinding", r#"{"matrix_index":12,"entry":[3,0,205,0]}"#)
+            assert sino_load(1, mut d) && txt(d, "fn_keymap.12") == "[3,0,205,0]"
+        }
+        std.hot.box_drop<FakeSino>(state)
+    }
+}
+
+test "a function the keyboard does not have is refused and not written as off" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x0300000000cd, false))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        assert !sino_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[2,0,130,0]}"#)
+        assert sino_load(1, mut d) && txt(d, "keymap.9") == "[0,0,4,0]"
+        assert sino_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":9,"entry":[0,0,0,0]}"#)
+        assert !kb_takes(d, 9, false, "[2,0,130,0]") && kb_takes(d, 9, false, "[3,0,205,0]") && kb_takes(d, 9, false, "[0,0,0,0]")
+    }
+    std.hot.box_drop<FakeSino>(state)
+    for proto in ["AulaS75Pro", "Ek308"] {
+        let d = Device {}
+        assert kb_template(mut d, demo_devices(), proto, proto)
+        assert !kb_takes(d, 9, false, "[2,0,130,0]") && !kb_takes(d, 9, false, "[10,1,0,0]") && !kb_takes(d, 96, false, "[0,0,4,0]") && kb_takes(d, 9, false, "[0,0,4,0]")
+    }
+    let via = Device {}
+    assert kb_template(mut via, demo_devices(), "Zuoya", "GMK87") && !kb_takes(via, 9, false, "[3,0,205,0]") && !kb_takes(via, 105, false, "[0,0,4,0]")
+}
+
+test "the factory Fn shortcuts of a MCHOSE can be written back as they were" {
+    let spec = sino_model(0x03000000021c)
+    let d = Device {}
+    sino_defaults(mut d, spec)
+    let seen = 0u64
+    for item in sino_factory_fn(spec.name).split(" ") {
+        let part = item.split(":")
+        if part.len() != 2 { continue }
+        let slot = std.num.parse_u64(part[0]) ?? continue
+        let e: Vec<u8> = []
+        for x in entry_bytes(txt(d, "factory_fn.$slot")) { e.push(x.to_u8()) }
+        assert sino_wire(spec, slot, e) == sino_hex(part[1])
+        seen += 1
+    }
+    assert seen >= 25
+}
+
+test "an F75 gets its old macro back when the new one does not fit, also after it was plugged in again" {
+    let k = fake_sino(0x0300000000cd, false)
+    k.pages = 1
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        let lib = MacroLibrary {}
+        assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, aula_macro(1)))
+        lib.links[0].pending = false
+        assert sino_run(mut d, "KbSetKeyBinding", "{\"matrix_index\":9,\"entry\":${macro_bind_entry(d,aula_macro(1),0)}}")
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.macros[2] == 29
+        let before = k.keys[0].clone()
+        std.hot.box_put<FakeSino>(state, move k)
+        d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        assert !d.n.contains("macro_ids.0") && macro_held(lib,d,0) == .Some(macro_data(aula_macro(1)))
+        let m = Macro { id: 1, steps: [text_step("a long text that needs more than the five hundred and twelve bytes of a page")] }
+        let changes = macro_updates(lib, d, m)
+        assert !changes.is_empty() && !sino_run(mut d, "KbWriteMacro", parse_request(changes[0]).args)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.macros[2] == 29 && before == k.keys[0]
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "parts that the S75 receiver did not take are no success" {
+    let state = std.hot.box_new<FakeS75>(FakeS75 { dongle:true, lost_data:true })
+    provide { FakeS75Kb(state) } {
+        let d = sino_unit(0x5ac, 0x24f, 0xff60, "2.4G Wireless Receiver")
+        assert s75_probe(1, mut d, demo_devices()) && d.online
+        let _ = s75_sent(state)
+        let lib = MacroLibrary {}
+        assert !s75_run(mut d, "KbWriteMacro", give(mut lib, d, 1, aula_macro(1)))
+        let f = s75_sent(state)
+        assert f.len()==1 && f[0][0]==9 && f[0][2]==0
+        assert !s75_run(mut d, "KbSetKeyBinding", r#"{"matrix_index":1,"entry":[9,1,1,1]}"#)
+        f = s75_sent(state)
+        assert f.is_empty() && txt(d, "keymap.1") != "[9,1,1,1]"
+    }
+    std.hot.box_drop<FakeS75>(state)
+}
+
+test "an F75 that kept its old macros did not take the new ones" {
+    let k = fake_sino(0x0300000000cd, false)
+    let state = std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        let lib = MacroLibrary {}
+        assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, aula_macro(1)))
+        k = std.hot.box_take<FakeSino>(state)
+        let old = k.macros.clone()
+        k.pages = 0
+        std.hot.box_put<FakeSino>(state, move k)
+        let m = Macro {id:1,steps:tap_steps(0,4)}
+        assert !sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, m))
+        assert txt(d, "macros.0") != macro_data(m)
+        k = std.hot.box_take<FakeSino>(state)
+        assert k.macros==old && k.reply.len()==520 && k.reply[1]==0x85 && k.reply[10]==29
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "an F75 that shows a table which is not the new one did not take it" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x0300000000cd,false))
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a, 0x10c, 0xff00, "")
+        assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d)
+        let lib = MacroLibrary {}
+        assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, aula_macro(1)))
+        let k = std.hot.box_take<FakeSino>(state)
+        let old = k.macros.clone()
+        k.pages = 0
+        k.lose_pre = true
+        std.hot.box_put<FakeSino>(state, move k)
+        let m = Macro {id:1,steps:tap_steps(0,4)}
+        assert !sino_run(mut d, "KbWriteMacro", give(mut lib, d, 0, m))
+        assert txt(d, "macros.0") != macro_data(m)
+        k = std.hot.box_take<FakeSino>(state)
+        assert !k.lose_pre && k.macros==old
+        std.hot.box_put<FakeSino>(state, move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "a macro whose place is not known stops the table from being written on its own" {
+    let state = std.hot.box_new<FakeSino>(fake_sino(0x0300000000cd,false))
+    provide { FakeSinoKb(state) } {
+        let d=sino_unit(0x258a,0x10c,0xff00,"")
+        assert sino_probe(1,mut d, demo_devices()) && sino_load(1,mut d)
+        let lib=MacroLibrary { macros:[aula_macro(1)],last:1 }
+        assert sino_run(mut d, "KbWriteMacro",give(mut lib, d,3,aula_macro(1)))
+        lib.links[0].pending=false
+        assert sino_run(mut d, "KbSetKeyBinding","{\"matrix_index\":9,\"entry\":${macro_bind_entry(d,aula_macro(1),3)}}")
+        let k=std.hot.box_take<FakeSino>(state)
+        assert k.macros[2]==5 && k.macros[14]==29
+        let keys=k.keys[0].clone()
+        std.hot.box_put<FakeSino>(state,move k)
+        lib.macros[0].fixed=55
+        let broken=macros_text(lib).replace("\"slot\":3","\"slot\":\"3\"")
+        assert macros_broken(broken)
+        let s=State {macros:read_macros(broken)}
+        check_files(mut s, .Damaged { raw:broken,kept:true },.Fine)
+        assert s.macros.links.len() == 16 && s.macros.held.is_empty()
+        d=sino_unit(0x258a,0x10c,0xff00,"")
+        assert sino_probe(1,mut d, demo_devices()) && sino_load(1,mut d)
+        let c=Core {}
+        c.on_devices(mut s, Snapshot {devices:[d.clone()]},MS)
+        let _=c.turn(mut s, 400*MS)
+        assert c.outbox.is_empty()
+        k=std.hot.box_take<FakeSino>(state)
+        assert k.macros[2] == 5 && k.macros[14] == 29 && keys==k.keys[0]
+        std.hot.box_put<FakeSino>(state,move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
+}
+
+test "a second table does not carry the macro that was just refused" {
+    let k=fake_sino(0x0300000000cd,false)
+    k.pages=1
+    let state=std.hot.box_new<FakeSino>(move k)
+    provide { FakeSinoKb(state) } {
+        let d = sino_unit(0x258a,0x10c,0xff00,"")
+        assert sino_probe(1,mut d, demo_devices()) && sino_load(1,mut d)
+        let lib = MacroLibrary {macros:[aula_macro(1),aula_macro(2)],last:2}
+        assert sino_run(mut d, "KbWriteMacro",give(mut lib, d,0,aula_macro(1)))
+        lib.links[0].pending=false
+        assert sino_run(mut d, "KbWriteMacro",give(mut lib, d,1,aula_macro(2)))
+        lib.links[1].pending=false
+        assert sino_run(mut d, "KbSetKeyBinding","{\"matrix_index\":9,\"entry\":${macro_bind_entry(d,aula_macro(1),0)}}")
+        k=std.hot.box_take<FakeSino>(state)
+        let before=k.macros.clone()
+        assert k.macros[2]==29 && k.macros[6]==29
+        let keys=k.keys[0].clone()
+        std.hot.box_put<FakeSino>(state,move k)
+        let s=State {macros:read_macros(macros_text(lib))}
+        s.macros.macros[0].steps=[text_step("a long text that needs more than the five hundred and twelve bytes of a page")]
+        s.macros.macros[1].fixed=55
+        d=sino_unit(0x258a,0x10c,0xff00,"")
+        assert sino_probe(1,mut d, demo_devices()) && sino_load(1,mut d) && !d.n.contains("macro_ids.0")
+        let c=Core {}
+        c.on_devices(mut s, Snapshot {devices:[d.clone()]},MS)
+        let _=c.turn(mut s, 400*MS)
+        let batch=coalesce(c.outbox)
+        assert batch.len()==2 && batch[0].args.contains("\"macro_slot\":0") && batch[1].args.contains("\"macro_slot\":1")
+        assert !sino_run(mut d, "KbWriteMacro",batch[0].args)
+        k=std.hot.box_take<FakeSino>(state)
+        assert k.macros==before
+        std.hot.box_put<FakeSino>(state,move k)
+        assert sino_run(mut d, "KbWriteMacro", batch[1].args)
+        k=std.hot.box_take<FakeSino>(state)
+        assert keys==k.keys[0] && k.macros[2] == 29 && k.macros[6] == 29 && k.macros != before && ry_le(k.macros, 4) < 512
+        std.hot.box_put<FakeSino>(state,move k)
+    }
+    std.hot.box_drop<FakeSino>(state)
 }

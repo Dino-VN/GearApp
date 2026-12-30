@@ -10,10 +10,11 @@ fn ek_ask(h: u64, op: u8, count: u8, wait: i64 = 15) -> Vec<u8> needs { KbPort }
     let packet: Vec<u8> = [4, op, 0, 0, 0, 0, 0, 0, count]
     for _ in 0..5u64 {
         KbPort.wait(15)
+        KbPort.tell(.Command(op.to_u64()))
         if !s75_feature(h, packet) { continue }
         KbPort.wait(wait)
         let r = s75_answer(h)
-        if r.len() == 64 && r[3] == 1 { return r }
+        if r.len() == 64 && r[3] == 1 { KbPort.tell(.State(0)); return r }
     }
     []
 }
@@ -21,6 +22,7 @@ fn ek_ask(h: u64, op: u8, count: u8, wait: i64 = 15) -> Vec<u8> needs { KbPort }
 /// The four bytes after the end of a transfer; `0x100000000` when nothing came.
 fn ek_end(h: u64) -> u64 needs { KbPort } {
     KbPort.wait(15)
+    KbPort.tell(.Command(2))
     if !s75_feature(h, [4, 2]) { return 0x100000000 }
     KbPort.wait(15)
     let r = s75_answer(h)
@@ -50,17 +52,19 @@ fn ek_write(h: u64, op: u8, data: [u8]) -> bool needs { KbPort } {
     let count = data.len() / 64
     // The flash is cleared first, 512 bytes at a time.
     let clear = (data.len() + 511) / 512 * 35
-    if !ek_genuine(h) || ek_ask(h, op, count.to_u8(), clear.to_i64()).is_empty() { return false }
+    if !ek_genuine(h) { KbPort.tell(.Fault("does not prove to be this model")); return false }
+    if ek_ask(h, op, count.to_u8(), clear.to_i64()).is_empty() { return false }
     let sum = 0u64
     for x in data { sum += x.to_u64() }
     for i in 0..count {
         KbPort.wait(15)
         let sent = false
         for _ in 0..5u64 { if !sent { sent = s75_feature(h, data[(i * 64)..(i * 64 + 64)]); if !sent { KbPort.wait(15) } } }
-        if !sent { return false }
+        if !sent { KbPort.tell(.Fault("part ${i + 1} of $count was not sent")); return false }
     }
-    if ek_end(h) != sum { return false }
+    if ek_end(h) != sum { KbPort.tell(.Fault("the sum of what arrived is another one")); return false }
     KbPort.wait(15)
+    KbPort.tell(.Command(0xf0))
     s75_feature(h, [4, 0xf0])
 }
 

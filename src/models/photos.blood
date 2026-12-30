@@ -127,11 +127,13 @@ fn upload_photo(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHo
         s.photo.arrived = .None
         s.photo.stale = true
     }
-    if s.photo.rgba.is_empty() || s.photo.shown != s.photo.wanted || s.hidden || s.settings { return }
+    if s.photo.rgba.is_empty() || s.photo.shown != s.photo.wanted || s.hidden || s.settings || s.desk.open { return }
     let .Some(index) = selected_mouse(s) else { return }
     let d = s.snapshot.devices[index].clone()
     if shows_solid(s, d) { return }
     let glow = shown_glow(d, s.now_ms)
+    // Lights the photo does not show are no reason to draw it again.
+    if glow.kind != .Prints && !(glow.kind == .Dot && led_spot(mouse_series(d.name).id) is .Some(_)) { glow = MouseGlow {} }
     if !s.photo.stale && glow == s.photo.glow { return }
     let (w, h) = (s.photo.w.to_u64(), s.photo.h.to_u64())
     let at = led_spot(mouse_series(d.name).id)

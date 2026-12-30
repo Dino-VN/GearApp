@@ -136,6 +136,7 @@ priv layer FakeKb(state: u64): KbPort {
     fn write(h: u64, b: [u8]) -> i32 { -1 }
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 { -1 }
     fn wait(ms: i64) {}
+    fn tell(what: Told) {}
 }
 
 priv fn ry_writes(state: u64) -> Vec<Vec<u8>> {
@@ -499,4 +500,190 @@ test "macro waits survive the way to the keyboard and back" {
     assert ry_macro_text([1, 0, 0xf9, 10, 1, 1, 0, 0, 0, 0]) == "?"
     assert ry_macro_encode("{\"times\":1,\"steps\":[[4,1,10]]}").is_empty()
     assert ry_decode_key(ry_encode_key([9, 2, 5, 0])) == [9u8, 2, 5, 0]
+}
+
+test "a macro that ends with its page is not wiped" {
+    for taps in [14u64, 15, 16, 31, 47] {
+        let k = fake_ry()
+        k.dongle = false
+        let state = std.hot.box_new<FakeRy>(move k)
+        provide { FakeKb(state) } {
+            let d = ry_unit(false)
+            assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d)
+            let m = long_macro(taps, 30)
+            assert ry_run(mut d, "KbWriteMacro", "{\"macro_slot\":0,\"macro_id\":7,\"macro_data\":${macro_data(m)}}")
+            let k = std.hot.box_take<FakeRy>(state)
+            assert k.macros[2] != 0
+            std.hot.box_put<FakeRy>(state, move k)
+        }
+        std.hot.box_drop<FakeRy>(state)
+    }
+}
+
+test "a FUN60 that counts its places differently keeps the macros of the user" {
+    let k = fake_ry()
+    k.dongle = false
+    k.macro_way = 1
+    k.model = 2304
+    let m = long_macro(2, 30)
+    let encoded = ry_macro_encode(macro_data(m))
+    for i in 0..encoded.len() { k.macros[256 + i] = encoded[i] }
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        assert ry_probe(1, mut d, demo_devices()) && ry_load(1, mut d) && d.name.contains("FUN60")
+        assert txt(d, "macros.1") == macro_data(m) && txt(d, "macros.2").is_empty()
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "an Akko of the Ry5088 has the keys of an Akko" {
+    let k = fake_ry()
+    k.dongle = false
+    k.model = 2871
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        assert ry_probe(1, mut d, demo_devices()) && txt(d, "proto") == "Ry5088"
+        assert txt(d, "layout") == "75% Hall Effect" && d.rows.len() == 6 && d.rows[0][0].slot == 0
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "a FUN60 with a macro only in a later place keeps it" {
+    let k = fake_ry()
+    k.dongle = false
+    k.macro_way = 1
+    k.model = 2304
+    let old = long_macro(3,30)
+    let encoded = ry_macro_encode(macro_data(old))
+    for i in 0..encoded.len() { k.macros[5*256+i] = encoded[i] }
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        assert ry_probe(1,mut d,demo_devices()) && ry_load(1,mut d) && d.name.contains("FUN60")
+        assert num(d, "macro_way") == 1 && txt(d, "macros.5") == macro_data(old)
+        let lib = MacroLibrary {}
+        for slot in 0..5u64 {
+            let m = Macro { id:10+slot, ..long_macro(2, 40+slot) }
+            lib.macros.push(m.clone())
+            assert macro_place(lib,d,m) == .At {slot}
+            let r = parse_request(macro_write(lib,d,slot,m,false))
+            assert ry_run(mut d,r.op,r.args)
+            note_macro(mut lib,r,0)
+        }
+        k = std.hot.box_take<FakeRy>(state)
+        assert ry_macro_text(k.macros.slice(5 * 256, 6 * 256)) == macro_data(old)
+        std.hot.box_put<FakeRy>(state, move k)
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "a FUN60 with one macro in an even place does not offer that place as free" {
+    let k = fake_ry()
+    k.dongle = false
+    k.macro_way = 1
+    k.model = 2304
+    let old = long_macro(3, 30)
+    let encoded = ry_macro_encode(macro_data(old))
+    for i in 0..encoded.len() { k.macros[2*256+i] = encoded[i] }
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        assert ry_probe(1,mut d, demo_devices()) && ry_load(1,mut d) && d.name.contains("FUN60")
+        assert num(d, "macro_way") == 0 && txt(d, "macros.1") == macro_data(old) && txt(d, "macros.2") == "?"
+        let lib = MacroLibrary {}
+        for slot in [0u64, 3] {
+            let m = Macro { id:10+slot, ..long_macro(2, 40+slot) }
+            lib.macros.push(m.clone())
+            assert macro_place(lib,d,m) == .At {slot}
+            let r = parse_request(macro_write(lib,d,slot,m,false))
+            assert ry_run(mut d, r.op,r.args)
+            note_macro(mut lib, r,0)
+        }
+        k = std.hot.box_take<FakeRy>(state)
+        assert ry_macro_text(k.macros.slice(2 * 256, 3 * 256)) == macro_data(old)
+        std.hot.box_put<FakeRy>(state, move k)
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "an edit does not follow to another keyboard that woke up behind the receiver" {
+    let k = fake_ry()
+    k.dongle=false
+    k.model=2305
+    let state=std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let wired = ry_unit(false)
+        wired.id="wired"
+        wired.n.insert("product_id",0x502f)
+        assert ry_probe(1,mut wired, demo_devices()) && ry_load(1,mut wired)
+        assert wired.name.contains("FUN60") && num(wired,"profile_index")==0
+        k=std.hot.box_take<FakeRy>(state)
+        k=fake_ry()
+        k.model=2871
+        k.blank=true
+        std.hot.box_put<FakeRy>(state,move k)
+        let air=ry_unit(true)
+        air.n.insert("product_id",0x502b)
+        air.id="air"
+        assert ry_probe(1,mut air, demo_devices()) && !air.online && num(air,"firmware_device_id")==0
+        let list:Vec<Device>=[wired.clone()]
+        kb_add(mut list, air.clone(),[],[])
+        assert list.len()==1 && flag(list[0],"dual_link_merged")
+        let s=State {selected:"wired"}
+        let c=Core {}
+        c.on_devices(mut s, Snapshot {devices:list},MS)
+        c.request(mut s, Request {id:"wired", op:"KbSetGlobalActuation",args:r#"{"actuation_um10":150}"#}, 10*MS)
+        assert c.writes.pending.len()==1 && c.writes.pending[0].request.who==maker_mark(wired)
+        c.on_devices(mut s, Snapshot {devices:[air.clone()]},50*MS)
+        assert c.carried.len()==1 && c.carried[0].who==maker_mark(wired)
+        k=std.hot.box_take<FakeRy>(state)
+        k.blank=false
+        std.hot.box_put<FakeRy>(state,move k)
+        assert ry_probe(1,mut air, demo_devices()) && air.online && air.name.contains("Akko")
+        assert maker_mark(air)!=maker_mark(wired)
+        c.on_devices(mut s, Snapshot {devices:[air.clone()]},2000*MS)
+        assert ry_load(1,mut air) && num(air,"profile_index")==0
+        c.on_devices(mut s, Snapshot {devices:[air.clone()]},6000*MS)
+        let _=c.turn(mut s, 6500*MS)
+        assert c.outbox.is_empty() && c.carried.is_empty()
+    }
+    std.hot.box_drop<FakeRy>(state)
+}
+
+test "a FUN60 read again after new macros still does not offer the place in doubt" {
+    let k = fake_ry()
+    k.model = 2304
+    k.dongle = false
+    k.macro_way = 1
+    let old = long_macro(3, 30)
+    let encoded = ry_macro_encode(macro_data(old))
+    for i in 0..encoded.len() { k.macros[4*256+i] = encoded[i] }
+    let state = std.hot.box_new<FakeRy>(move k)
+    provide { FakeKb(state) } {
+        let d = ry_unit(false)
+        assert ry_probe(1,mut d,demo_devices()) && ry_load(1,mut d)
+        assert d.name.contains("FUN60") && num(d,"macro_way") == 0
+        assert txt(d,"macros.2") == macro_data(old) && txt(d,"macros.4") == "?"
+        let lib = MacroLibrary {}
+        for slot in [0u64,1,3] {
+            let m = Macro { id: 10+slot, ..long_macro(2, 40+slot) }
+            lib.macros.push(m.clone())
+            assert macro_place(lib,d,m) == .At {slot}
+            let r = parse_request(macro_write(lib,d,slot,m,false))
+            assert ry_run(mut d,r.op,r.args)
+            note_macro(mut lib,r,0)
+            lib.links[lib.links.len()-1].pending = false
+        }
+        assert ry_load(1,mut d) && txt(d,"macros.4") == "?"
+        // Also when the place it was seen in was written over.
+        let over = parse_request(macro_write(lib,d,2,lib.macros[0],false))
+        assert ry_run(mut d,over.op,over.args) && ry_load(1,mut d)
+        assert txt(d,"macros.4") == "?"
+        k = std.hot.box_take<FakeRy>(state)
+        assert ry_macro_text(k.macros.slice(1024,1280)) == macro_data(old)
+        std.hot.box_put<FakeRy>(state,move k)
+    }
+    std.hot.box_drop<FakeRy>(state)
 }

@@ -1,8 +1,33 @@
 namespace gearapp.single_instance
 
 @target(os: "linux")
+test "who starts at the same moment waits for the lock" {
+    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "ga")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let path = "${t.path()}/instance.sock"
+        // The first one has the lock, but no socket yet.
+        let first = LockSys.lock("$path.lock")
+        assert first >= 0 && LockSys.lock("$path.lock") == -1
+        let running = false
+        let raw: i32 = -1
+        scope {
+            let c = fork { acquire_unix(path, "PING", 0) is .AlreadyRunning }
+            std.sys.Clock.sleep(std.time.millis(150))
+            raw = listen_unix(path) ?? -1
+            running = std.tasks.Task.join_ok(move c)
+        }
+        assert running && raw >= 0
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        LockSys.unlock(first)
+        let .Primary { guard } = acquire_unix(path, "PING", 0) else { assert false; return }
+        guard.release()
+    }
+}
+
+@target(os: "linux")
 test "second launch asks the first to show" {
-    provide { std.sys.Host, InstanceSys } {
+    provide { std.sys.Host, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.new_in("/tmp", "ga")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
@@ -24,7 +49,7 @@ test "second launch asks the first to show" {
     }
 }
 
-fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys } {
+fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     match acquire_tcp(path, "SHOW", 0) {
         .AlreadyRunning => true
         .Primary { guard } => { guard.release(); false }
@@ -32,7 +57,7 @@ fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
 }
 
 test "tcp lock with a port file, as on Windows" {
-    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let path = "${t.path()}/instance.port"
@@ -57,7 +82,7 @@ test "tcp lock with a port file, as on Windows" {
 
 @target(os: "windows")
 test "the port of an app that is gone is not asked" {
-    provide { std.sys.Host, InstanceSys } {
+    provide { std.sys.Host, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let path = "${t.path()}/instance.port"

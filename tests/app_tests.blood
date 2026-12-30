@@ -192,7 +192,7 @@ test "a device that sleeps when first seen gets its unit once it wakes" {
     d.online = false
     core.on_devices(mut s, Snapshot { devices: [d.clone(), mouse("b")] }, MS)
     assert shown_units(s)[0] == "air"
-    s.tray_ids = ["air", "b"]
+    number_devices(mut s)
     assert !tray_actions(mut s, moved(1, 0))
     d.online = true
     core.on_devices(mut s, Snapshot { devices: [d, mouse("b")] }, 2 * MS)
@@ -317,12 +317,13 @@ test "closing hides in the tray, and the tray brings the window back" {
 test "the tray lists every device and opens the chosen one" {
     let s = State { tray: true, demo: true, selected: "m", snapshot: Snapshot { devices: [mouse("m"), mouse("n")] } }
     assert tray_text(State {}).split("\n").len() == 14
+    number_devices(mut s)
     s.snapshot.devices[0].n.insert("active_dpi_index", 1)
     s.snapshot.devices[1].name = "ATK\tF2"
     s.snapshot.devices[1].online = false
     let lines = tray_text(s).split("\n")
     assert lines.len() == 16 && lines[7] == "1" && lines[14].starts_with("m\t3\t50\tATK F1\t") && lines[14].contains("800 DPI")
-    assert lines[15].split("\t").len() == 5 && lines[15].starts_with("m\t0\t50\t")
+    assert lines[15].split("\t").len() == 6 && lines[15].ends_with("\t1") && lines[15].starts_with("m\t0\t50\t")
     assert lines[1].starts_with("ATK F1 · 50%\r")
     set_pref(mut s, .TaskbarBattery, false)
     assert tray_text(s).split("\n")[7] == "0"
@@ -333,7 +334,6 @@ test "the tray lists every device and opens the chosen one" {
     set_pref(mut s, .TaskbarBattery, true)
     assert tray_text(s).split("\n")[7] == "${left + 1}"
     set_pref(mut s, .TaskbarBattery, false)
-    s.tray_ids = ["m", "n"]
     s.hidden = true
     s.settings = true
     assert !tray_actions(mut s, 2 * TRAY_DEVICE)
@@ -348,7 +348,7 @@ test "the tray lists every device and opens the chosen one" {
 
 test "devices go behind the more button and come back" {
     let s = State { snapshot: Snapshot { devices: [mouse("a"), mouse("b")] }, tray_ids: ["a", "b"] }
-    let pin = TRAY_PINNED | 1 << 16 | 255 << 24
+    let pin = TRAY_PINNED | 1 << 16
     assert !tray_actions(mut s, pin) && s.prefs.strip_hidden == ["b"] && !s.hidden
     assert !tray_actions(mut s, pin) && s.prefs.strip_hidden.is_empty() && s.prefs.device_order.is_empty()
 }
@@ -358,17 +358,22 @@ fn moved(from: u64, before: u64) -> u64 { TRAY_MOVED | from << 16 | before << 24
 test "dragged devices keep their order" {
     let s = State { snapshot: Snapshot { devices: [mouse("a"), mouse("b"), mouse("c")] } }
     s.prefs.device_order = ["gone"]
-    s.tray_ids = [d.id.clone() for d in arranged(s)]
+    number_devices(mut s)
     assert s.tray_ids == ["a", "b", "c"]
     assert !tray_actions(mut s, moved(2, 0))
     assert s.prefs.device_order == ["c", "a", "b", "gone"]
-    s.tray_ids = [d.id.clone() for d in arranged(s)]
-    assert !tray_actions(mut s, moved(0, 3)) && !s.hidden
+    assert !tray_actions(mut s, TRAY_AFTER | moved(2, 1)) && !s.hidden
     assert s.prefs.device_order == ["a", "b", "c", "gone"]
-    // Not a place, or its own.
-    s.tray_ids = ["a", "b", "c"]
-    assert !tray_actions(mut s, moved(1, 2)) && !tray_actions(mut s, moved(7, 0))
+    // Not a device, or itself.
+    assert !tray_actions(mut s, moved(1, 1)) && !tray_actions(mut s, moved(7, 0))
     assert s.prefs.device_order == ["a", "b", "c", "gone"]
+    // Another came in front and one left since the list was drawn: the numbers still mean the same devices.
+    s.snapshot = Snapshot { devices: [mouse("new"), mouse("b"), mouse("c")] }
+    number_devices(mut s)
+    assert s.tray_ids == ["a", "b", "c", "new"]
+    assert !tray_actions(mut s, TRAY_PINNED | 2 << 16) && s.prefs.strip_hidden == ["c"]
+    assert !tray_actions(mut s, moved(0, 1)) && !tray_actions(mut s, TRAY_PINNED) && s.prefs.strip_hidden == ["c"]
+    assert !tray_actions(mut s, moved(2, 1)) && s.prefs.device_order[0] == "c"
 }
 
 test "the first steps run once and can lead to the guide" {
@@ -417,7 +422,7 @@ test "only the functions of keys and buttons wait for apply" {
     assert core.outbox.len() == 3 && core.outbox[1].args == DPI_MUTE && core.outbox[2].args == BACK_MUTE
     assert s.drafts.is_empty() && back_of(s) == "Mute"
     // Refused by the mouse: the old value comes back.
-    core.on_hid(mut s, .Rejected { id: "m", op: "SetButtonBinding", args: "{}" }, 22200 * MS)
+    core.on_hid(mut s, .Rejected { id: "m", op: "SetButtonBinding", args: BACK_MUTE, usb: "", was: Device {} }, 22200 * MS)
     core.on_hid(mut s, .Devices { snapshot: Snapshot { devices: [mouse("m")] } }, 22300 * MS)
     assert back_of(s) == "" && s.message_error
     for op in ["SetPollingRate", "SetMotionSync", "KbSetGlobalActuation", "KbSetDks", "KbSetOptions", "KbSetRgb"] { assert !waits_for_apply(op) }

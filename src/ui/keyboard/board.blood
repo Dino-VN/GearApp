@@ -113,7 +113,7 @@ fn pulse_of(s: State) -> f32 {
 
 // Whether the shown board changes without input.
 fn board_moves(s: State) -> bool {
-    if s.hidden { return false }
+    if s.hidden || s.settings || s.desk.open { return false }
     for d in s.snapshot.devices {
         if d.id == s.selected { return d.kind != "mouse" && (pulse_of(s) > 0.0 || (active_tool(s, d) == .Light && lamp_moves(d))) }
     }
@@ -151,9 +151,11 @@ fn key_plain(s: State, d: Device, tool: Tool, m: BoardSize, slot: u64, p: Palett
     } else if tool == .Keymap {
         let layer = kb_fn_layer(s, d)
         let entry = kb_bound(d, slot, layer)
-        if entry != kb_factory(d, slot, layer) {
+        let known = !kb_differs(d, slot, layer)
+        // The Fn layer has no printed names, so it also shows what came with the keyboard.
+        if !known || (layer && entry != NO_KEY_ENTRY) {
             look.caption = key_does(s, d, entry, tr(s, "Tắt", "Off"))
-            let tint = if layer && is_builtin_fn(entry) { p.charge } else if entry == NO_KEY_ENTRY { p.danger } else { p.accent }
+            let tint = if known { p.charge } else if entry == NO_KEY_ENTRY { p.danger } else { p.accent }
             look.dot = .Some(tint)
             if layer {
                 look.face = ui.Color.mix_srgb(p.key_face, tint, if p.dark > 0.5 { 0.22 } else { 0.13 })
@@ -211,6 +213,8 @@ fn board_key(s: State, d: Device, cap: Cap, tool: Tool, kw: f32, m: BoardSize, l
     let slot = cap.slot
     let light = tool == .Light
     let selected = !light && s.kb_sel.contains(slot)
+    // Some keys, such as Fn or the mute key above a knob, keep their function.
+    let fixed = tool == .Keymap && !kb_free(d, slot)
     let t = if light { 0.0f32 } else { lit(mut v, "on$slot", selected) }
     let look = if t > 0.002 { key_chosen(look, t, p) } else { look.clone() }
     let radius = std.f32.clamp(m.unit * 0.13, 3.0, 7.0)
@@ -218,7 +222,7 @@ fn board_key(s: State, d: Device, cap: Cap, tool: Tool, kw: f32, m: BoardSize, l
     let cap_st = v.style(if light {
         ui.Style { radius, bg: .Some(look.face), border_w: 1.0, border: .Some(look.edge), hover_border: .Some(p.ink), transition: .Snap }
     } else {
-        ui.Style { radius, bg: .Some(look.edge), hover_opacity: .Some(0.9), pressed_opacity: .Some(0.75), transition: .Snap }
+        ui.Style { radius, bg: .Some(look.edge), opacity: if fixed { 0.45 } else { 1.0 }, hover_opacity: if fixed { .None } else { .Some(0.9) }, pressed_opacity: if fixed { .None } else { .Some(0.75) }, transition: .Snap }
     })
     let size = std.f32.clamp(m.unit * 0.32, 8.5, 15.0)
     let sub = std.f32.clamp(m.unit * 0.24, 7.0, 10.5)
@@ -257,7 +261,7 @@ fn board_key(s: State, d: Device, cap: Cap, tool: Tool, kw: f32, m: BoardSize, l
         v.on_click(kb_send(.PaintKey { slot }))
         return
     }
-    if s.welcome == 0 && !s.intro.on() { key_click(mut v, slot) }
+    if fixed { tip(mut v, tr(s, "Phím này không đổi được chức năng", "This key keeps its function")) } else if s.welcome == 0 && !s.intro.on() { key_click(mut v, slot) }
 }
 
 fn key_click(mut v: ui.View<Msg>, slot: u64) {
@@ -272,7 +276,7 @@ fn board_knob(s: State, d: Device, tool: Tool, size: f32, p: Palette, mut v: ui.
     let live = tool == .Keymap && txt(d, "proto") == "AulaF75"
     let selected = live && s.kb_sel.contains(84)
     let layer = kb_fn_layer(s, d)
-    let changed = live && kb_bound(d, 84, layer) != kb_factory(d, 84, layer)
+    let changed = live && kb_differs(d, 84, layer)
     let st = v.style(ui.Style {
         corners: .Circle, border_w: 2.0, bg: .Some(if selected { p.key_sel_bg } else { ink(0xdee3e1) })
         border: .Some(if selected || changed { p.accent } else { ink(0x8a9994) }), hover_border: if live { .Some(p.accent) } else { .None }, transition: .Snap
@@ -299,8 +303,10 @@ fn quick_select(s: State, d: Device, p: Palette, mut v: ui.View<Msg>) {
             (tr(s, "Tất cả", "All"), kb_slots(d)), ("WASD", kb_slots_of(d, [26, 4, 22, 7])), ("1–5", kb_slots_of(d, [30, 31, 32, 33, 34]))
             (tr(s, "Mũi tên", "Arrows"), kb_slots_of(d, [82, 80, 81, 79]))
         ]
+        let keymap = active_tool(s, d) == .Keymap
         for i in 0..sets.len() {
-            let (name, slots) = sets[i]
+            let (name, all) = sets[i]
+            let slots: Vec<u64> = [slot for slot in all if !keymap || kb_free(d, slot)]
             if i == 3 && slots.is_empty() { continue }
             soft_chip(mut v, "q$i", name, same_keys(s.kb_sel, slots), .Hug, p, kb_send(.Select { slots: slots.clone() }))
         }

@@ -1,0 +1,80 @@
+/// What was said to a device during one command, as native/common/usb_trace.c kept it, for the breadcrumbs of a report.
+namespace gearapp
+
+/// What a driver says of the talk with its device, for that log. Only numbers of the protocol and words of its own: a byte that comes
+/// from a table, a macro or an answer it does not know may be a key.
+/// `Command`: the packets from here on are of this command. `State`: what the last answer was, read once it proved to be one; 0 is
+/// fine. `Fault`: why the command failed, said after what was done to clean up.
+enum Told { Command(u64), State(u64), Fault(str) }
+
+/// `what`: "open", "write", "read", "set" and "get" (feature reports), or "note" and "fault" with only a text. `at`: ms since 1970,
+/// when it ended. `result`: bytes, below 0 for a failure. `command` and `state`: see `Told`, below 0 for none. `times`: the same in a row.
+@derive(Eq)
+struct UsbCall { at: u64 = 0, what: str, asked: u64 = 0, result: i64 = 0, ms: u64 = 0, times: u64 = 1, command: i64 = -1, state: i64 = -1, text: str = "" }
+
+const TALLY: str = "tally"
+
+/// How many commands went well in this run and how many did not, as the first line of the story.
+fn tally_line(good: u64, bad: u64) -> str { "$TALLY\t$good\t$bad\n" }
+
+fn tally_of(story: str) -> (str, str) {
+    for line in story.lines() {
+        let p: Vec<str> = [x.clone() for x in line.split("\t")]
+        if p.len() == 3 && p[0] == TALLY { return (p[1].clone(), p[2].clone()) }
+    }
+    ("", "")
+}
+
+fn signed_number(s: str) -> i64 { if s.starts_with("-") { -1i64 } else { (std.num.parse_u64(s) ?? 0).to_i64() } }
+
+fn usb_calls(story: str) -> Vec<UsbCall> {
+    let out: Vec<UsbCall> = []
+    for line in story.lines() {
+        let p: Vec<str> = [x.clone() for x in line.split("\t")]
+        if p.len() != 9 { continue }
+        out.push(UsbCall { at: std.num.parse_u64(p[0]) ?? 0, what: p[1].clone(), asked: std.num.parse_u64(p[2]) ?? 0, result: signed_number(p[3]), ms: std.num.parse_u64(p[4]) ?? 0, times: std.num.parse_u64(p[5]) ?? 1, command: signed_number(p[6]), state: signed_number(p[7]), text: p[8].clone() })
+    }
+    move out
+}
+
+const NOT_SENT: str = "not sent: "
+
+/// Why a command failed: a device that fell silent, what the driver says, or else how the last call ended.
+fn usb_reason(calls: Vec<UsbCall>) -> str {
+    if calls.is_empty() { return "nothing was sent" }
+    let last = calls[calls.len() - 1].clone()
+    if last.result < 0 { return if last.what == "open" { "does not open" } else { "USB error" } }
+    if last.what == "read" && last.result == 0 { return "no answer" }
+    for i in 0..calls.len() { let c = calls[calls.len() - 1 - i].clone(); if c.what == "fault" { return c.text } }
+    if last.what == "note" { return if last.text.starts_with(NOT_SENT) { last.text } else { "another device" } }
+    if last.what == "open" { return "nothing was sent" }
+    if !(last.what is "read" | "get") { return "sent, not confirmed" }
+    if last.state > 0 { "answered with state ${last.state}" } else { "answered, not accepted" }
+}
+
+fn usb_message(c: UsbCall) -> str {
+    if c.what is "note" | "fault" { return c.text.clone() }
+    if c.result < 0 { return "${match c.what { "open" => "Cannot open the device", "write" | "set" => "Cannot send", _ => "Cannot read" }}: ${if c.text.is_empty() { "no reason given" } else { c.text }}" }
+    match c.what {
+        "open" => "Device opened"
+        "write" | "set" => if c.command < 0 { "Packet sent" } else { "Command ${command_text(c.command)} sent" }
+        _ => if c.result == 0 { "No answer" } else if c.state > 0 { "Answered with state ${c.state}" } else if c.state == 0 { "Answered" } else { "Packet received" }
+    }
+}
+
+fn command_text(command: i64) -> str { "0x${hex_text(command.to_u64(), 2)}" }
+
+fn usb_level(c: UsbCall) -> str { if c.result < 0 || c.what == "fault" || c.text.starts_with(NOT_SENT) { "error" } else if c.state > 0 || (c.what == "read" && c.result == 0) { "warning" } else { "debug" } }
+
+fn usb_crumb(c: UsbCall, home: str) -> str {
+    let data: Vec<(str, str)> = []
+    if !(c.what is "note" | "fault") {
+        if c.result > 0 { data.push(("bytes", "${c.result}")) }
+        data.push(("duration_ms", "${c.ms}"))
+        if c.times > 1 { data.push(("attempts", "${c.times}")) }
+        if c.command >= 0 { data.push(("command", json_text(command_text(c.command)))) }
+        if c.state >= 0 { data.push(("state", "${c.state}")) }
+    }
+    let level = usb_level(c)
+    crumb_json(c.at, if level == "error" { "error" } else { "debug" }, "usb.${c.what}", level, without_home(usb_message(c), home), data)
+}

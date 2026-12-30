@@ -19,7 +19,8 @@
 enum { ACT_OPEN = 1, ACT_RESCAN = 2, ACT_QUIT = 4, ACT_SETTINGS = 8 };
 #define ACT_DEVICE 256ull       // Times the place of a device, counted from 1.
 #define ACT_PIN    (1ull << 33) // The device in the byte at bit 16 is hidden or comes back.
-#define ACT_MOVE   (1ull << 32) // From the place in the byte at bit 16 to before the one in the byte at bit 24.
+#define ACT_MOVE   (1ull << 32) // The device in the byte at bit 16 goes before the one in the byte at bit 24.
+#define ACT_AFTER  (1ull << 34) // Behind it instead.
 enum { LABEL_THEME, LABEL_TIP, LABEL_OPEN, LABEL_RESCAN, LABEL_SETTINGS, LABEL_QUIT, LABEL_EMPTY, LABEL_STRIP, LABEL_RESCAN_SHORT, LABEL_MORE, LABEL_UNPIN, LABEL_HIDDEN, LABEL_HIDE, LABEL_SHOW, LABELS };
 
 static const CGFloat PAD = 18, RING = 92, CELL = 142, FOOT = 34, FOLD = 30, IN_ITEM = 12.5;
@@ -57,6 +58,7 @@ static CGFloat mix(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; }
 @interface GearDevice : NSObject
 @property BOOL keyboard, selected, online, charging, hidden;
 @property NSInteger battery;  // Percent, -1 when unknown.
+@property NSInteger number;  // What the app calls it, for as long as it runs.
 @property(copy) NSString *name, *detail;
 @property CGFloat spot;  // The middle of its symbol in the image of the item, -1 without one.
 - (NSString *)symbol;
@@ -285,6 +287,8 @@ static void draw_text(NSString *text, NSFont *font, NSColor *color, NSRect r) {
     NSTimeInterval _last, _closed, _settle;
     NSUInteger _from;  // Where the dragged ring was in `devices`.
     BOOL _dragging;
+    /// The list has other devices since the drag began.
+    BOOL _stale;
 }
 
 - (instancetype)init {
@@ -645,6 +649,13 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
     }
     if (done) {
         _dragging = NO;
+        if (_stale) {
+            // The next text brings the new list.
+            _stale = NO;
+            _settle = 0;
+            self.text = nil;
+            return;
+        }
         // Dropped among the hidden ones or back among the others. The place in its own part no longer counts.
         if ((ring.y.at + CELL / 2 > [self below]) != ring.device.hidden) {
             [_rings removeObjectAtIndex:i];
@@ -654,7 +665,10 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
         }
         // The app sends the new order in a moment; what it sent before that is old.
         _settle = NSProcessInfo.processInfo.systemUptime + 0.6;
-        if (i != _from) [self choose:ACT_MOVE | (uint64_t)_from << 16 | (uint64_t)(i > _from ? i + 1 : i) << 24];
+        if (i != _from) {
+            BOOL last = i + 1 == _rings.count;
+            [self choose:ACT_MOVE | (last ? ACT_AFTER : 0) | (uint64_t)ring.device.number << 16 | (uint64_t)_rings[last ? i - 1 : i + 1].device.number << 24];
+        }
     } else {
         ring.x = still(x);
         ring.y = still(y);
@@ -674,16 +688,16 @@ static NSWindow *bare(Class kind, NSUInteger style, NSInteger level) {
 - (void)hide:(NSView *)ring {
     NSUInteger i = [_rings indexOfObject:(GearRing *)ring];
     if (i == NSNotFound) return;
-    [self choose:ACT_PIN | (uint64_t)i << 16];
+    GearDevice *d = _rings[i].device;
+    [self choose:ACT_PIN | (uint64_t)d.number << 16];
     // The app says the same in a moment.
-    self.devices[i].hidden = !self.devices[i].hidden;
+    d.hidden = !d.hidden;
     [self showItem];
     [self fill];
 }
 
 - (void)ringChosen:(GearRing *)ring {
-    NSUInteger i = [_rings indexOfObject:ring];
-    if (i != NSNotFound) [self choose:ACT_DEVICE * (i + 1)];
+    [self choose:ACT_DEVICE * (uint64_t)(ring.device.number + 1)];
     [self close];
 }
 
@@ -862,6 +876,8 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
 }
 
 - (void)take:(NSString *)text {
+    // A device came or went while one is dragged: the places here are not those of the app any more.
+    if (_dragging && [text componentsSeparatedByString:@"\n"].count != [self.text componentsSeparatedByString:@"\n"].count) _stale = YES;
     // While one is dragged, and until the app has the new order, the order here counts.
     if ([text isEqualToString:self.text] || _dragging || NSProcessInfo.processInfo.systemUptime < _settle) return;
     self.text = text;
@@ -869,7 +885,7 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
     NSMutableArray<GearDevice *> *devices = [NSMutableArray array];
     for (NSUInteger i = LABELS; i < lines.count && devices.count < MOST; i++) {
         NSArray<NSString *> *part = [lines[i] componentsSeparatedByString:@"\t"];
-        if (part.count < 5) continue;
+        if (part.count < 6) continue;
         GearDevice *d = [GearDevice new];
         NSInteger flags = part[1].integerValue;
         d.keyboard = [part[0] isEqualToString:@"k"];
@@ -880,6 +896,7 @@ static NSColor *seen_as(NSColor *color, NSAppearance *how) {
         d.battery = part[2].length ? MIN(MAX(part[2].integerValue, 0), 100) : -1;
         d.name = part[3];
         d.detail = part[4];
+        d.number = part[5].integerValue;
         [devices addObject:d];
     }
     self.labels = lines;
@@ -1167,7 +1184,14 @@ int64_t gearapp_file_dialog(int32_t save, const uint8_t *title, uint64_t title_l
         NSSavePanel *panel = save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
         // The title bar of these panels is gone since macOS 11; the message is what shows.
         panel.message = head ?: @"";
-        if (save) panel.nameFieldStringValue = file ?: @"";
+        if (save) {
+            panel.nameFieldStringValue = file ?: @"";
+            // The panel adds the ending itself, and asks before it replaces that file.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            panel.allowedFileTypes = @[@"json"];
+#pragma clang diagnostic pop
+        }
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
         NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
         if (!path.length || path.length > room) return -1;

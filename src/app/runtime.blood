@@ -9,6 +9,8 @@ const DPI_QUIET: u64 = 2000 * MS
 /// How long a mouse that refused something is not told its kept settings again.
 const BALK_TIME: u64 = 60_000 * MS
 const MINUTE: u64 = 60_000 * MS
+const NOTICE_TIME: u64 = 5000 * MS
+const SAVE_AGAIN: u64 = 10_000 * MS
 
 /// Test switches of the Rust debug build: a device id or `keyboard`, and a demo that uses neither
 /// USB devices nor the update check.
@@ -16,11 +18,18 @@ struct TestSetup { initial_device: str = "", force_demo: bool = false, initial_v
 
 /// What the main loop remembers but the interface never draws.
 struct Core {
+    /// The profile a device was told to take and that was not read yet, and whether the device took that.
+    unread_profile: Map<str, (u64, bool)> = Map.new()
+    /// Edits that were on their way when their device changed its link, by its new id.
+    carried: Vec<Request> = []
     setup: TestSetup = TestSetup {}
     real: Snapshot = Snapshot { scanning: true }
     demo: Snapshot = Snapshot {}
     /// Drafts were added in this turn.
     edited: bool = false
+    /// The level whose DPI is being typed.
+    dpi_target: str = ""
+    dpi_field: u64 = 0
     writes: WriteQueue = WriteQueue {}
     alerts: AlertMemory = AlertMemory {}
     dpi: Map<str, str> = Map.new()
@@ -31,6 +40,10 @@ struct Core {
     scanned: bool = false
     /// What was sent on its own to bring macros up to date. Not sent again before the device was away.
     synced: Vec<Request> = []
+    /// Commands about macros the devices did not answer yet.
+    flights: Vec<Flight> = []
+    /// The library could not be written to its file; tried again at this time.
+    macros_due: u64 = 0
     banner: str = ""
     banner_until: u64 = 0
     toast_until: u64 = 0
@@ -55,6 +68,15 @@ struct Core {
     /// What happened last, for reports, and the screen of the last turn.
     steps: Vec<Step> = []
     screen: str = ""
+    /// The error last shown and the state of the app last written down, and when.
+    told_message: str = ""
+    told_state: str = ""
+    state_at: u64 = 0
+    /// The bytes of the notes since the file for them was last emptied.
+    told_size: u64 = 0
+    /// How the talk with the device went that refused last, and which one it was.
+    refusal: Evidence = Evidence {}
+    refused_id: str = ""
     /// Where the program is, for reports.
     place: str = ""
     outbox: Vec<Request> = []
@@ -62,6 +84,7 @@ struct Core {
     parked: Vec<Draft> = []
     jobs: Vec<UpdateJob> = []
     notices: Vec<Notice> = []
+    notice_at: u64 = 0
 }
 
 fn Core.start(mut core: Core, mut s: State) {
@@ -148,7 +171,7 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
             enter_demo(mut core, mut s)
         } else {
             s.drafts = std.mem.take(mut core.parked)
-            s.drafts.retain { d => has_device(core.real.devices, d.request.id) }
+            follow_drafts(mut s.drafts, [], core.real.devices)
             core.reshow(mut s, now)
             select_first(core, mut s)
         }
@@ -162,13 +185,40 @@ fn Core.turn(mut core: Core, mut s: State, now: u64) -> bool {
         core.edited = false
         core.sweep(mut s, now)
     }
-    for request in core.writes.flush_due(now) {
-        if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
-        if request.op == "SetMouseLed" { keep_lamps(mut s, request) }
-        core.keep(mut s, request)
-        core.outbox.push(request.clone())
-    }
+    // What is typed belongs to the level it was opened for, not to one the mouse has switched to since.
+    if core.guard_dpi(mut s) { changed = true }
+    for request in core.writes.flush_due(now) { core.dispatch(mut s, request, now) }
+    if core.macros_due != 0 && now >= core.macros_due { core.macros_due = now + SAVE_AGAIN; s.effects.push(.SaveMacros) }
     changed
+}
+
+/// Closes the field in which a DPI is typed when it stands for another level now; another field is the choice of the user.
+fn Core.guard_dpi(mut core: Core, mut s: State) -> bool {
+    let (field, target) = (pick(s, "dpi-field"), dpi_target(s))
+    let lost = field != 0 && field == core.dpi_field && target != core.dpi_target
+    if lost { close_dpi(mut s); field = 0; target = "" }
+    core.dpi_field = field
+    core.dpi_target = move target
+    lost
+}
+
+/// The level whose DPI is being typed, empty when none is.
+fn dpi_target(s: State) -> str {
+    let field = pick(s, "dpi-field")
+    if field == 0 { return "" }
+    for d in s.snapshot.devices { if d.id == s.selected { return "${unit_id(d)}|${num(d, "profile_index")}|${if field > 8 { "=${num(d, "active_dpi_index")}" } else { "${field - 1}" }}|${num(d, "dpi_count")}" } }
+    ""
+}
+
+/// Whether what is shown of a device may still be of the profile it leaves: it has not been read since.
+fn Core.switching(core: Core, id: str, now: u64) -> bool { core.unread_profile.contains(id) || core.writes.switching(id, now) }
+
+/// Everything that goes to a real device leaves here.
+fn Core.dispatch(mut core: Core, mut s: State, request: Request, now: u64) {
+    if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
+    if request.op == "SetMouseLed" { keep_lamps(mut s, request) }
+    core.keep(mut s, request)
+    core.outbox.push(request.clone())
 }
 
 fn Core.expire(mut core: Core, mut s: State, now: u64) -> bool {
@@ -205,11 +255,31 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
         core.sync_saved(mut s, arg(std.json.Value.parse(request.args) ?? return, "macro_id"), now)
         return
     }
+    if request.op == SYNC_MACRO {
+        core.sync_asked(mut s, arg(std.json.Value.parse(request.args) ?? return, "macro_id"), request.id, now)
+        return
+    }
     if request.op == DROP_EDITS { core.drop_edits(mut s, request.id, now); return }
     if waits_for_apply(request.op) && !is_urgent(request.args) { core.add_edit(mut s, move request); return }
     // The edits belong to the old profile, and could not be sent.
-    if request.op == "SetProfile" && draft_count(s.drafts, request.id) > 0 { return }
+    if request.op == "SetProfile" && drafts_here(s.drafts, s.snapshot.devices, request.id) > 0 { return }
+    // They carry the whole list, which is still the one of the old profile.
+    if request.op == "SetStages" && !s.demo && core.switching(request.id, now) {
+        show_toast(mut s, tr(s, "Đang đọc hồ sơ mới. Hãy thử lại sau giây lát.", "Reading the new profile. Try again in a moment."))
+        return
+    }
     if request.op == "KbFactoryReset" { core.drop_edits(mut s, request.id, now) }
+    // Made from the function the key shows, which the keyboard does not have yet, and perhaps not the macro it plays either.
+    if request.op is "KbSetDks" | "KbSetModTap" | "KbSetToggleKey" | "KbClearAdvancedKey" {
+        let key = "${request.id}|KbSetKeyBinding|${arg(std.json.Value.parse(request.args) ?? .Null, "matrix_index")}"
+        let waits = false
+        for d in s.snapshot.devices { if d.id == request.id { for x in s.drafts { if x.key == key && x.fits(d) { waits = true } } } }
+        if waits {
+            show_toast(mut s, tr(s, "Phím này còn thay đổi đang chờ. Hãy áp dụng hoặc hoàn tác trước.", "This key has a change that waits. Apply or undo it first."))
+            return
+        }
+    }
+    if !s.demo { core.confirmed_table(s, mut request) }
     core.sent_macro(mut s, request)
     // What was asked of a real device just before the demo still goes to it.
     if s.demo && !has_device(core.real.devices, request.id) {
@@ -221,13 +291,19 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
         }
         return
     }
+    stamp_profile(core.real.devices, mut request)
     let _ = apply_to(mut core.real.devices, request)
     let _ = apply_to(mut s.snapshot.devices, request)
+    // The new profile may have edits of its own that wait.
+    if request.op == "SetProfile" {
+        draw_drafts(s.drafts, mut s.snapshot.devices)
+        core.unread_profile.insert(request.id.clone(), (arg(std.json.Value.parse(request.args) ?? .Null, "profile"), false))
+    }
     if is_dpi_op(request.op) {
         core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET)
         for d in s.snapshot.devices { if d.id == request.id { core.dpi.insert(d.id.clone(), dpi_state(d)) } }
     }
-    for ready in core.writes.enqueue(move request, now) { core.keep(mut s, ready); core.outbox.push(ready.clone()) }
+    for ready in core.writes.enqueue(move request, now) { core.dispatch(mut s, ready, now) }
 }
 
 /// Three colors are gone with the cable, so the program remembers them; any other light is saved in the mouse.
@@ -276,6 +352,7 @@ fn Core.restore(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
             let busy = false
             for w in core.writes.pending { if w.key == write_key(request) { busy = true } }
             if busy || !has_factory(devices[i], request.op, a) { continue }
+            stamp_profile(devices, mut request)
             let _ = apply_to(mut devices, request)
             for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
         }
@@ -292,6 +369,7 @@ fn Core.relight(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
         let .Some(a) = mouse_request(devices[i], "SetMouseLed", args) else { continue }
         if !led_left_by(devices[i], a) { continue }
         let request = Request { id, op: "SetMouseLed", args: args.clone() }
+        stamp_profile(devices, mut request)
         let _ = apply_to(mut devices, request)
         for ready in core.writes.enqueue(move request, now) { core.outbox.push(ready.clone()) }
     }
@@ -321,14 +399,27 @@ fn Core.on_hid(mut core: Core, mut s: State, move event: HidEvent, now: u64) {
             s.effects.push(.SavePrefs)
             s.faults.push(Fault { kind: .Missing, text: why, tags: [("device.usb", id.clone())], detail: facts })
         }
-        .Rejected { id, op, args } => {
-            for d in core.real.devices { if d.id == id { core.step("device", "refused $op, ${d.name}") } }
-            core.writes.forget(id)
+        .Rejected { id, op, args, usb, was } => {
+            let why = usb_reason(usb_calls(usb))
+            for d in core.real.devices { if d.id == id { core.step("device", "refused $op, ${d.name}", why); core.refusal = Evidence { why: why.clone(), op: op.clone(), args: told_args(op, args), usb: usb.clone() }; core.refused_id = id.clone() } }
+            core.writes.refuse(id, op, args)
+            if op == "SetProfile" { let _ = core.unread_profile.remove(id) }
             if op == "SetMouseLed" { core.dark.push(id.clone()) }
             core.balked.insert(id.clone(), now + BALK_TIME)
-            if op is "KbWriteMacro" | "SetButtonMacro" { forget_macro(mut s.macros, unit_of(s, id)); s.effects.push(.SaveMacros) }
+            core.lost_macro(mut s, id, op, args, true)
             announce(mut s, refused(s), true)
-            for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now, told_args(op, args))) } }
+            for d in core.real.devices { if d.id == id { s.faults.push(device_fault(d, op, s.message, now, told_args(op, args), usb, was)) } }
+        }
+        .Wrote { id, op, args } => {
+            if op == "SetProfile" { if core.unread_profile.lookup(id) is .Some((target, _)) && target == arg(std.json.Value.parse(args) ?? .Null, "profile") { core.unread_profile.insert(id.clone(), (target, true)) } }
+            core.wrote_macro(mut s, id, op, args)
+        }
+        .Skipped { id, op, args, moved } => {
+            core.step("device", "left out $op", if moved { "another profile" } else { "its macro was refused" })
+            core.writes.refuse(id, op, args)
+            if op == "SetProfile" { let _ = core.unread_profile.remove(id) }
+            core.lost_macro(mut s, id, op, args, false)
+            if moved { announce(mut s, tr(s, "Thiết bị vừa đổi hồ sơ nên thay đổi cuối chưa được ghi. Hãy thử lại.", "The device has just switched its profile, so the last change was not written. Try again."), true) }
         }
         .Devices { snapshot } => core.on_devices(mut s, move snapshot, now)
     }
@@ -360,19 +451,49 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
             }
         }
         if gone.is_empty() && !moved { gone = device_title(old) }
+        if moved { for w in core.writes.pending { if w.request.id == old.id && !(w.request.op is "SetProfile" | "KbFactoryReset") { core.carried.push(Request { id: id.clone(), ..w.request.clone() }) } } }
         core.writes.forget(old.id)
+        core.unsettle(mut s, old.id)
+        drop_question(mut s, old.id)
+        let _ = core.unread_profile.remove(old.id)
+        let _ = core.balked.remove(old.id)
+        if moved && !has_device(core.real.devices, id) { core.alerts.move_to(old.id, id) }
         core.alerts.forget(old.id)
+        if core.refused_id == old.id { core.refused_id = "" }
         let _ = core.dpi.remove(old.id)
         if s.live_device == old.id { s.live_device = "" }
     }
     for d in snapshot.devices { if added.is_empty() && !has_device(core.real.devices, d.id) && !arrived.contains(d.id) && !has_same_mouse(core.real.devices, d) { added = device_title(d) } }
     name_units(mut s, mut snapshot.devices, core.real.devices, heirs)
+    for old in core.real.devices {
+        for d in snapshot.devices {
+            if d.id != old.id || unit_id(d) == unit_id(old) { continue }
+            if named_late(old, d) { for i in 0..core.flights.len() { if core.flights[i].unit == unit_id(old) { core.flights[i].unit = unit_id(d) } }; continue }
+            // Another device on the same receiver: nothing that was meant for the first one may reach it.
+            core.writes.forget(d.id)
+            core.outbox.retain { r => r.id != d.id }
+            core.unsettle(mut s, d.id)
+            drop_question(mut s, d.id)
+            let _ = core.unread_profile.remove(d.id)
+            core.alerts.forget(d.id)
+            if core.refused_id == d.id { core.refused_id = "" }
+            let _ = core.dpi.remove(d.id)
+        }
+    }
+    if s.demo { follow_drafts(mut core.parked, core.real.devices, snapshot.devices) } else { follow_drafts(mut s.drafts, core.real.devices, snapshot.devices) }
     if core.scanned && !(gone.is_empty() && added.is_empty()) {
         s.toast_connected = gone.is_empty()
         s.toast = if gone.is_empty() { tf(s, "notify.device_connected", [("device", added.clone())]) } else { tf(s, "notify.device_disconnected", [("device", gone.clone())]) }
         core.toast_until = now + TOAST_TIME
     }
     core.scanned = true
+    for d in snapshot.devices {
+        // However long that takes: the device may be asleep, or busy with something else. Once it took the command, what is read counts,
+        // whichever profile it names.
+        if core.unread_profile.lookup(d.id) is .Some((target, told)) && d.online && !flag(d, "unread") && (told || num(d, "profile_index") == target) { let _ = core.unread_profile.remove(d.id) }
+        // Asked about the other profile.
+        for old in core.real.devices { if old.id == d.id && num(old, "profile_index") != num(d, "profile_index") { drop_question(mut s, d.id) } }
+    }
 
     core.writes.protect(mut snapshot.devices, now)
     core.relight(s, mut snapshot.devices, now)
@@ -385,12 +506,33 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     if !snapshot.devices.is_empty() && !s.demo_kept { s.demo = false }
     if s.demo { return }
     s.snapshot = move snapshot
-    s.drafts.retain { d => has_device(s.snapshot.devices, d.request.id) }
-    for d in s.drafts { let _ = apply_to(mut s.snapshot.devices, d.request) }
+    draw_drafts(s.drafts, mut s.snapshot.devices)
+    let _ = core.guard_dpi(mut s)
+    core.carry_on(mut s, now)
     core.sweep(mut s, now)
     core.sync_plugged(mut s, now)
     if !has_device(s.snapshot.devices, s.selected) { select_first(core, mut s) }
     for notice in core.alerts.check(s) { core.notices.push(Notice { tag: notice.tag.clone(), title: notice.title.clone(), body: notice.body.clone() }) }
+}
+
+/// What waited for a device that is on another link now goes there once that is read, if it is in the same profile.
+fn Core.carry_on(mut core: Core, mut s: State, now: u64) {
+    for request in std.mem.take(mut core.carried) {
+        for d in s.snapshot.devices.clone() {
+            if d.id != request.id { continue }
+            // Only now it tells what it is: perhaps another one that was asleep on that receiver.
+            if !flag(d, "unread") && d.online && !request.who.is_empty() && request.who != maker_mark(d) { continue }
+            if flag(d, "unread") || !d.online { core.carried.push(request.clone()) } else if request.profile == ANY_PROFILE || request.profile == num(d, "profile_index") { core.request(mut s, request.clone(), now) }
+        }
+    }
+}
+
+/// A question about a device that is gone, or is another one now, must not be answered any more.
+fn drop_question(mut s: State, id: str) {
+    let about = false
+    if s.ask is .Some(ask) { for raw in ask.commands { if parse_request(raw).id == id { about = true } } }
+    if about { s.ask = .None }
+    if !s.pending.is_empty() && parse_request(s.pending).id == id { s.pending = ""; s.confirm = "" }
 }
 
 /// A DPI change nobody made in the app comes from the button on the mouse.
@@ -428,8 +570,14 @@ fn Core.install_update(mut core: Core, mut s: State, by_hand: bool) {
     core.jobs.push(.Install { release, temp_dir: core.temp_dir.clone(), prompt })
 }
 
+/// Whether a restart now would lose something somebody is at.
+fn busy_editing(s: State) -> bool { !s.drafts.is_empty() || !s.desk.edits.is_empty() || s.desk.recording || is_writing(s) }
+
+/// Words in a field that are kept nowhere else.
+fn is_writing(s: State) -> bool { s.reporting || !s.report_text.trim().is_empty() || (s.desk.open && s.desk.add == .Text && !s.desk.text.trim().is_empty()) }
+
 fn Core.check_updates_when_due(mut core: Core, mut s: State, now: u64) {
-    if core.installed && s.desk.edits.is_empty() && s.drafts.is_empty() && core.parked.is_empty() { core.relaunch = true }
+    if core.installed && core.macros_due == 0 && s.effects.is_empty() && core.parked.is_empty() && !busy_editing(s) { core.relaunch = true }
     if !s.prefs.auto_check_updates || core.setup.force_demo { return }
     // Nobody wants a restart in the middle of the first steps.
     if s.welcome > 0 && !s.hidden { return }
@@ -453,13 +601,14 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
                 core.install_update(mut s, manual)
             }
         }
+        .NotKept { code } => { s.prefs.sent_reports.retain { r => r.code != code }; s.effects.push(.SavePrefs) }
         .CheckFailed { message, manual } => {
             if update_fault(message, "") is .Some(fault) { s.faults.push(fault) }
             s.update = if manual { .Error { message } } else { .Idle }
         }
         .Installed { version, program } => {
             // The settings say what it waits for while edits are not applied yet.
-            if s.drafts.is_empty() { announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false) }
+            if !busy_editing(s) { announce(mut s, tf(s, "notify.update_installed_banner", [("version", version.clone())]), false) }
             s.update = .InstalledRestarting { version }
             core.installed = true
             core.program = move program
@@ -482,7 +631,10 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
         .InstallFailed { message, detail } => {
             core.step("update", "failed: $message")
             announce(mut s, message, true)
-            if update_fault(message, detail) is .Some(fault) { s.faults.push(fault) }
+            if update_fault(message, detail) is .Some(fault) {
+                if s.update is .Downloading { version } { fault.tags.push(("update.to", version.clone())) }
+                s.faults.push(fault)
+            }
             s.update = .Error { message }
         }
     }
@@ -495,8 +647,12 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
         match effect {
             .SavePrefs => save_prefs(mut s)
             .SaveMacros => if !core.setup.force_demo {
-                let why = save_macros(s.macros)
-                if why.is_empty() { continue }
+                let why = if s.macros_locked { "it could not be read" } else { save_macros(s.macros) }
+                if why.is_empty() { core.macros_due = 0; continue }
+                // Tried again until it works, and told once.
+                let known = core.macros_due != 0
+                core.macros_due = now + SAVE_AGAIN
+                if known { continue }
                 announce(mut s, tr(s, "Không lưu được thư viện macro", "Cannot save the macro library"), true)
                 s.faults.push(Fault { kind: .File, text: "Cannot save the macro library", detail: why, shown: s.message.clone() })
             }
@@ -504,10 +660,11 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
             .ExportMacros => export_macros(mut s, true)
             .ImportMacros => import_macros(mut s)
             .Autostart => {
-                if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(_) {
+                if (try gearapp.autostart.apply(s.prefs.launch_at_login, s.prefs.start_minimized)) is .Err(e) {
+                    let why = match e { .NoExecutable => "the program has no path", .NoHome => "no home folder", .Io { path } => "cannot write $path", .Registry => "the registry refused" }
                     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
                     announce(mut s, tr(s, "Không thể đổi chế độ tự khởi động", "Cannot change launch at login"), true)
-                    s.faults.push(Fault { kind: .File, text: "Cannot change launch at login", shown: s.message.clone() })
+                    s.faults.push(Fault { kind: .File, text: "Cannot change launch at login", detail: why, shown: s.message.clone() })
                 }
                 save_prefs(mut s)
             }
@@ -530,8 +687,20 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
             .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
         }
     }
+    if !core.may_notify(s, now) { return }
+    if std.os.target() is .Windows {
+        // The icon shows one at a time.
+        let next = core.notices[0].clone()
+        let _ = try core.notices.remove(0)
+        core.notice_at = now + NOTICE_TIME
+        let _ = notify(next.tag, next.title, next.body)
+        return
+    }
     for notice in std.mem.take(mut core.notices) { let _ = notify(notice.tag, notice.title, notice.body) }
 }
+
+/// Windows shows them at the icon next to the clock, which may not be there yet.
+fn Core.may_notify(core: Core, s: State, now: u64) -> bool { !core.notices.is_empty() && (!(std.os.target() is .Windows) || (s.tray && now >= core.notice_at)) }
 
 fn test_notice(s: State) -> Notice {
     for d in s.snapshot.devices {
@@ -543,21 +712,39 @@ fn test_notice(s: State) -> Notice {
     dpi_notice(s, "ATK X1 Ultra Max 2.0", 1, 800)
 }
 
-/// Tells of a settings or macro file that cannot be understood; a copy of it stays.
-fn check_files(mut s: State) needs { std.sys.Env, std.sys.Fs } {
-    if macros_path() is .Some(path) && macros_broken(std.sys.Fs.read_text(path) ?? "") {
-        announce(mut s, tr(s, "Thư viện macro bị hỏng nên không đọc được. Bản cũ được giữ ở macros.json.bak.", "The macro library is damaged and could not be read. The old file is kept as macros.json.bak."), true)
-        s.faults.push(Fault { kind: .File, text: "The macro library is damaged", shown: s.message.clone() })
+/// Tells of a settings or macro file that cannot be read or understood. Where no copy of it could be kept it is not written any more.
+fn check_files(mut s: State, macros: gearapp.settings.FileState, prefs: gearapp.settings.FileState) {
+    match macros {
+        .Fine => {}
+        .Unread => {
+            s.macros_locked = true
+            file_trouble(mut s, "The macro library cannot be read", tr(s, "Không mở được thư viện macro. Tệp cũ được giữ nguyên, nên thay đổi lần này sẽ không được lưu.", "The macro library cannot be opened. The file is left as it is, so changes will not be saved this time."))
+        }
+        .Damaged { kept, .. } => {
+            s.macros_locked = !kept
+            file_trouble(mut s, "The macro library is damaged", if kept { tr(s, "Thư viện macro bị hỏng một phần hoặc toàn bộ. Bản cũ được giữ ở macros.json.bak.", "All or part of the macro library is damaged. The old file is kept as macros.json.bak.") } else { tr(s, "Thư viện macro bị hỏng và không tạo được bản sao. Tệp cũ được giữ nguyên, nên thay đổi lần này sẽ không được lưu.", "The macro library is damaged and no copy could be made. The file is left as it is, so changes will not be saved this time.") })
+        }
     }
-    let raw = gearapp.settings.damaged_settings()
-    if raw.is_empty() { return }
-    // Who had switched the reports off did not switch them on by losing the file.
-    if raw.replace(" ", "").contains("\"send_reports\":false") { s.prefs.send_reports = false }
-    announce(mut s, tr(s, "Cài đặt bị hỏng nên đã trở về mặc định. Bản cũ được giữ ở settings.json.bak.", "The settings are damaged and were reset. The old file is kept as settings.json.bak."), true)
-    s.faults.push(Fault { kind: .File, text: "The settings are damaged", shown: s.message.clone() })
+    match prefs {
+        .Fine => {}
+        .Unread => {
+            s.prefs_locked = true
+            file_trouble(mut s, "The settings cannot be read", tr(s, "Không mở được tệp cài đặt. Tệp cũ được giữ nguyên, nên thay đổi lần này sẽ không được lưu.", "The settings cannot be opened. The file is left as it is, so changes will not be saved this time."))
+        }
+        .Damaged { kept, .. } => {
+            s.prefs_locked = !kept
+            file_trouble(mut s, "The settings are damaged", if kept { tr(s, "Cài đặt bị hỏng nên đã trở về mặc định. Bản cũ được giữ ở settings.json.bak.", "The settings are damaged and were reset. The old file is kept as settings.json.bak.") } else { tr(s, "Cài đặt bị hỏng và không tạo được bản sao. Tệp cũ được giữ nguyên, nên thay đổi lần này sẽ không được lưu.", "The settings are damaged and no copy could be made. The file is left as it is, so changes will not be saved this time.") })
+        }
+    }
+}
+
+fn file_trouble(mut s: State, text: str, shown: str) {
+    announce(mut s, shown, true)
+    s.faults.push(Fault { kind: .File, text: text.clone(), shown: shown.clone() })
 }
 
 fn save_prefs(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.prefs_locked { return }
     let .Err(e) = try s.prefs.save() else { return }
     // The reason and the place: without them nobody can tell what to do about it.
     let why = match e { .Io { path, why } => ": $why ($path)", _ => "" }

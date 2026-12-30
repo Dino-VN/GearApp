@@ -65,8 +65,12 @@ fn hid_of_key(key: ui.KeyIn) -> u64 {
     }
 }
 
-fn hid_mods(m: ui.Mods) -> u64 {
-    (if m.ctrl { 1u64 } else { 0 }) + (if m.shift { 2u64 } else { 0 }) + (if m.opt { 4u64 } else { 0 }) + (if m.cmd { 8u64 } else { 0 })
+fn hid_mods(m: ui.Mods) -> u64 { mods_mask(m, std.os.target() is .MacOs) }
+
+/// The window library calls the key of shortcuts "cmd": Command on a Mac, Ctrl on the others, where the Windows key is "ctrl".
+fn mods_mask(m: ui.Mods, mac: bool) -> u64 {
+    let (ctrl, win) = if mac { (m.ctrl, m.cmd) } else { (m.cmd, m.ctrl) }
+    (if ctrl { 1u64 } else { 0 }) + (if m.shift { 2u64 } else { 0 }) + (if m.opt { 4u64 } else { 0 }) + (if win { 8u64 } else { 0 })
 }
 
 fn combo_label(s: State, mods: u64, code: u64) -> str {
@@ -173,7 +177,7 @@ fn mouse_options(d: Device, index: u64, cat: u64) -> Vec<str> {
     let logitech = flag(d, "is_logitech")
     if cat == 0 {
         let all: Vec<str> = ["LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "DoubleClick", "ScrollUp", "ScrollDown"]
-        if logitech { all.push("ScrollLeft"); all.push("ScrollRight") }
+        if logitech || txt(d, "usb_kind") == "Shark" { all.push("ScrollLeft"); all.push("ScrollRight") }
         all.push("Disabled")
         return all
     }

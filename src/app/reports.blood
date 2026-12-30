@@ -12,6 +12,12 @@ shareable extern service ReportSys {
     fn note(text: [u8]) = "gearapp_report_note";
     /// 1: the main loop goes on. 0: it is about to wait for somebody, as in a file dialog.
     fn beat(on: i32) = "gearapp_report_beat";
+    /// Empties that file. 0 when there is none.
+    fn fresh() -> i32 = "gearapp_report_fresh";
+    /// A value the system knows, see `system_fact`.
+    fn fact(name: [u8], mut to: [u8]) -> i32 = "gearapp_report_fact";
+    /// The name of a function of an earlier run, see `named_calls`.
+    fn name(place: [u8], mut to: [u8]) -> i32 = "gearapp_report_name";
     fn hang() = "gearapp_report_hang";
     fn copy(text: [u8]) -> i32 = "gearapp_report_copy";
     fn crash() = "gearapp_report_crash";
@@ -21,7 +27,7 @@ shareable extern service ReportSys {
 const SENTRY_KEY: str = "7c5f3fba174075d063d5f8916792832b"
 const SENTRY_URL: str = "https://o4512678795739136.ingest.de.sentry.io/api/4512678807273552/envelope/"
 const REPORT_TEXT_MOST: u64 = 2000
-const REPORT_LOG_MOST: u64 = 12_000
+const REPORT_LOG_MOST: u64 = 60_000
 /// Reports the app sends on its own within a day, so one that always crashes does not use up the quota.
 const REPORTS_A_DAY: u64 = 5
 /// Those of crashes come on top.
@@ -31,7 +37,9 @@ const REPORTS_WAITING: u64 = 20
 const REPORTS_KEPT: u64 = 12
 const DAY_S: u64 = 86_400
 const LAST_RUN: str = "last-run.log"
-const REPORT_END: str = ".envelope"
+const REPORT_END: str = ".report"
+/// What 2.3.5 and before left there: it may tell more than reports do now, see `renew_reports`.
+const OLD_REPORT_END: str = ".envelope"
 
 /// `Hang`: ended from outside while it no longer answered. `Missing`: a device of a known brand that never got into the list.
 /// What a person sends, a crash, a failed update, a command a device refused, settings or macros that cannot be saved, and a 3D model
@@ -42,14 +50,75 @@ enum ReportKind { User, Crash, Hang, Missing, Update, Device, File, Model }
 fn kind_name(k: ReportKind) -> str { match k { .User => "user", .Crash => "crash", .Hang => "hang", .Missing => "missing", .Update => "update", .Device => "device", .File => "file", .Model => "model" } }
 
 /// `id`: 32 hex digits. `version`: of the app it is about, which an update may have replaced since; empty for this one.
-struct Report { id: str, kind: ReportKind, text: str, version: str = "", log: str = "", devices: str = "", place: str = "", topic: str = "", tags: Vec<(str, str)> = [], state: Vec<(str, str)> = [], steps: Vec<Step> = [] }
+/// `at`: when it happened, in seconds since 1970; 0 for now.
+struct Report { id: str, at: u64 = 0, kind: ReportKind, text: str, version: str = "", log: str = "", devices: str = "", place: str = "", topic: str = "", tags: Vec<(str, str)> = [], state: Vec<(str, str)> = [], steps: Vec<Step> = [], evidence: Evidence = Evidence {}, machine: Vec<(str, str)> = [] }
 
 fn report_code(id: str) -> str { std.text.upper(id[..std.num.min(id.len(), 8)]) }
 
-/// The home folder has the name of the person in it.
+/// Folders with the name of the person in them, one on each line. Windows and companies can put those for data elsewhere.
+fn private_folders() -> str needs { std.sys.Env } {
+    let out = home_dir()
+    for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] { if std.sys.Env.var_non_empty(name) is .Some(path) { out.push("\n$path") } }
+    move out
+}
+
+/// `home`: what `private_folders` says. Windows does not care for capitals, and neither does this.
 fn without_home(text: str, home: str) -> str {
-    if home.len() < 4 { return text.clone() }
-    text.replace(home, "~").replace(home.replace("\\", "\\\\"), "~").replace(home.replace("\\", "/"), "~")
+    let out = text.clone()
+    for folder in home.lines() {
+        if folder.len() < 4 { continue }
+        for way in [folder.clone(), folder.replace("\\", "\\\\"), folder.replace("\\", "/")] { out = without(out, way) }
+    }
+    without_people(out)
+}
+
+/// Without capitals, also in names as "DŨNG", and as long as before, so that a place in it is the same place in the text.
+fn small_letters(text: str) -> str {
+    let out = text.ascii_lower_str()
+    if out.is_ascii() { return out }
+    let small = ""
+    for n in out.chars() {
+        let (as_is, low) = (std.text.from_scalar(n), std.text.lower(std.text.from_scalar(n)))
+        small.push(if low.len() == as_is.len() { low } else { as_is })
+    }
+    move small
+}
+
+fn without(text: str, part: str) -> str {
+    let small = small_letters(text)
+    let mark = small_letters(part)
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let at = std.text.find(small[from..], mark) ?? break
+        out.push("${text[from..(from + at)]}~")
+        from += at + mark.len()
+    }
+    if from == 0 { return text.clone() }
+    out.push(text[from..].clone())
+    move out
+}
+
+/// Also the folder of a person this app does not know of, up to the next part of the path.
+fn without_people(text: str) -> str {
+    let out = text.clone()
+    for mark in ["\\\\users\\\\", "\\users\\", "/users/", "/home/"] {
+        let small = out.ascii_lower_str()
+        if !small.contains(mark) { continue }
+        let next = ""
+        let from: u64 = 0
+        loop {
+            let at = std.text.find(small[from..], mark) ?? break
+            let start = from + at + mark.len()
+            next.push("${out[from..start]}~")
+            let end = start
+            for c in out[start..].chars() { if c is '/' | '\\' | '"' | '\'' | ':' | '\n' { break }; end += std.text.from_scalar(c).len() }
+            from = end
+        }
+        next.push(out[from..].clone())
+        out = move next
+    }
+    move out
 }
 
 fn shortened(text: str, most: u64) -> str {
@@ -80,6 +149,11 @@ fn crash_log(log: str) -> str {
 
 const NOTE_VERSION: str = "gearapp version: "
 const NOTE_DEVICES: str = "gearapp devices: "
+/// Written by the handler of a crash itself: the address, the thread and how long the app ran.
+const NOTE_DETAIL: str = "gearapp detail: "
+/// Also by that handler: when it happened, in seconds since 1970.
+const NOTE_TIME: str = "gearapp time: "
+const NOTE_SYSTEM: str = "gearapp system: "
 
 /// The last of the lines the crashed run left with `ReportSys.note`.
 fn crash_note(log: str, mark: str) -> str {
@@ -107,7 +181,7 @@ fn hang_log(log: str) -> str {
 /// The first place in the app the main loop was at.
 fn hang_group(log: str) -> str {
     for line in log.lines() {
-        if line.contains("on_hang") || !(line.contains("+0x") || line.contains("gearapp ")) || line.starts_with("gearapp hang") { continue }
+        if line.starts_with(NOTE_TIME) || line.contains("on_hang") || !(line.contains("+0x") || line.contains("gearapp ")) || line.starts_with("gearapp hang") { continue }
         let out = ""
         for word in line.split(" ") { if !word.is_empty() && !word.starts_with("0x") && !plain_number(word) && word != "+" { out = "$out $word" } }
         return "hang$out"
@@ -134,22 +208,26 @@ fn plain_number(s: str) -> bool {
 }
 
 /// What makes one crash the same as another: the reason, where the offset in the program is the same each time, and
-/// below a signal the functions it came from, without their places in memory.
+/// below a signal the functions it came from, without their places in memory. A call of the app without a name has only its offset.
 fn crash_group(log: str) -> str {
     let why = crash_reason(log)
     if !why.contains("signal") { return why }
     let n: u64 = 0
     for line in log.lines() {
+        if line.starts_with(NOTE_DETAIL) || line.starts_with(NOTE_TIME) { continue }
         n += 1
         if n < 2 || n > 7 { continue }
-        for word in line.split(" ") { if !word.is_empty() && !word.contains("0x") && !plain_number(word) && word != "+" { why = "$why $word" } }
+        for word in line.split(" ") { if !word.is_empty() && (!word.contains("0x") || word.contains("+0x") && is_own(word)) && !plain_number(word) && word != "+" { why = "$why $word" } }
     }
     why
 }
 
-fn json_text(s: str) -> str { std.json.encode(s) }
+/// Every text of a report goes through here.
+fn json_text(s: str) -> str { std.json.encode(without_people(s)) }
 
-fn report_envelope(r: Report, version: str, system: str, home: str, seconds: i64) -> str {
+/// A report as Sentry's documentation wants it (develop.sentry.dev, "Event Payloads"): what happened is `exception`, what led to it
+/// `breadcrumbs`, all that is known at that moment `contexts`, what to search by `tags`, and longer texts files beside it.
+fn report_envelope(r: Report, version: str, home: str, seconds: i64) -> str {
     let kind = kind_name(r.kind)
     let text = shortened(without_home(r.text, home).trim(), REPORT_TEXT_MOST)
     let log = shortened(without_home(r.log, home).trim(), REPORT_LOG_MOST)
@@ -159,23 +237,68 @@ fn report_envelope(r: Report, version: str, system: str, home: str, seconds: i64
     let os = match std.os.target() { .Windows => "Windows", .MacOs => "macOS", _ => "Linux" }
     let cpu = if std.os.host_cpu() is .Aarch64 { "arm64" } else { "x64" }
     let level = match r.kind { .User => "info", .Crash => "fatal", .Missing => "warning", _ => "error" }
-    let tags: Vec<(str, str)> = [("code", report_code(r.id)), ("kind", kind.clone()), ("arch", cpu.clone()), ("topic", r.topic.clone())]
-    for (k, v) in r.tags { tags.push((k.clone(), shortened(v, 200))) }
-    let contexts: Vec<(str, str)> = [("os", json_texts([("name", os.clone()), ("version", system.clone())])), ("app", json_texts([("app_name", "GearApp"), ("app_version", about.clone())])), ("device", json_texts([("arch", cpu.clone())]))]
-    if !r.state.is_empty() { contexts.push(("GearApp", json_texts([(k.clone(), without_home(v, home)) for (k, v) in r.state]))) }
+    let machine = r.machine
+    let known = fact(machine, "marketing_name")
+    let tags: Vec<(str, str)> = [("code", report_code(r.id)), ("kind", kind.clone()), ("arch", cpu.clone()), ("topic", r.topic.clone()), ("os.marketing_name", known.clone())]
+    for (k, v) in r.tags { tags.push((k.clone(), shortened(without_home(v, home).replace("\n", " "), 190))) }
+    let ran = std.num.parse_u64(fact(r.state, "running_s")) ?? 0
+    let app: Vec<(str, str)> = [("type", "\"app\""), ("app_name", "\"GearApp\""), ("app_identifier", "\"com.dino.gearapp\""), ("app_version", json_text(about)), ("app_arch", json_text(cpu))]
+    // Of a crash only the run after it is known.
+    if ran > 0 && !(r.kind is .Crash | .Hang) { app.push(("app_start_time", json_text(utc_text(std.num.max(seconds, 0).to_u64() - std.num.min(ran, std.num.max(seconds, 0).to_u64()))))) }
+    if !fact(r.state, "in_foreground").is_empty() { app.push(("in_foreground", json_value(fact(r.state, "in_foreground")))) }
+    if !fact(r.state, "screen").is_empty() { app.push(("view_names", "[${json_text(fact(r.state, "screen"))}]")) }
+    if !r.place.is_empty() { app.push(("app_path", json_text(without_home(r.place, home)))) }
+    let system: Vec<(str, str)> = [("type", "os"), ("name", os.clone())]
+    for name in ["version", "build", "marketing_name", "edition", "distribution_name", "distribution_version", "distribution_pretty_name"] { system.push((name.clone(), fact(machine, name))) }
+    let contexts: Vec<(str, str)> = [("os", json_texts(system)), ("app", json_object(app)), ("device", json_texts([("type", "device"), ("arch", cpu.clone()), ("model", fact(machine, "model")), ("cpu_description", fact(machine, "cpu"))]))]
+    for (at, name) in [("gpu", "gpu"), ("gpu2", "gpu 2")] { if !fact(machine, at).is_empty() { contexts.push((name.clone(), json_texts([("type", "gpu"), ("name", fact(machine, at)), ("driver_version", fact(machine, "${at}_driver"))]))) } }
+    if !fact(r.state, "language").is_empty() { contexts.push(("culture", json_texts([("type", "culture"), ("locale", fact(r.state, "language"))]))) }
+    if !r.evidence.op.is_empty() {
+        let (good, bad) = tally_of(r.evidence.usb)
+        let command: Vec<(str, str)> = [("name", json_text(r.evidence.op)), ("result", json_text(without_home(r.evidence.why, home)))]
+        if !r.evidence.args.is_empty() { command.push(("value", args_json(r.evidence.args))) }
+        if !good.is_empty() { command.push(("succeeded_this_run", good)); command.push(("failed_this_run", bad)) }
+        contexts.push(("Command", json_object(command)))
+    }
+    for i in 0..std.num.min(r.evidence.devices.len(), 8) { contexts.push((if i == 0 { "Device settings" } else { "Device settings ${i + 1}" }, json_rows(r.evidence.devices[i]))) }
+    if !r.devices.is_empty() { contexts.push(("Connected devices", json_rows(device_rows(r.devices)))) }
+    if !r.state.is_empty() { contexts.push(("GearApp", json_rows([(k.clone(), without_home(v, home)) for (k, v) in r.state if !(k is "language" | "in_foreground" | "screen")]))) }
+    let whole = r.kind is .Crash | .Hang | .Update
+    if !whole && !log.is_empty() { contexts.push(("Details", json_rows(rows_of(log)))) }
     let parts: Vec<(str, str)> = [
-        ("event_id", json_text(r.id)), ("timestamp", "$seconds"), ("platform", "\"other\""), ("level", json_text(level)), ("logger", "\"gearapp\"")
-        ("release", json_text("gearapp@$about")), ("environment", "\"production\"")
-        ("sdk", "{\"name\":\"gearapp\",\"version\":${json_text(version)},\"settings\":{\"infer_ip\":\"never\"}}"), ("user", "{\"ip_address\":\"0.0.0.0\"}")
-        ("fingerprint", "[${json_text(kind)},${json_text(group)}]"), ("tags", json_texts(tags))
-        ("contexts", json_object(contexts))
-        ("extra", json_texts([("log", log.clone()), ("place", without_home(r.place, home)), ("devices", r.devices.clone())]))
+        ("event_id", json_text(r.id)), ("timestamp", "$seconds"), ("platform", "\"other\""), ("level", json_text(level)), ("logger", "\"gearapp.$kind\"")
+        ("release", json_text("gearapp@$about")), ("dist", json_text("${os.ascii_lower_str()}-$cpu")), ("environment", "\"production\"")
+        ("sdk", "{\"name\":\"gearapp.blood\",\"version\":${json_text(version)},\"settings\":{\"infer_ip\":\"never\"}}"), ("user", "{\"ip_address\":\"0.0.0.0\"}")
+        ("fingerprint", "[${json_text(kind)},${json_text(group)}]"), ("tags", json_texts(tags)), ("contexts", json_object(contexts))
     ]
+    // Shown under the title: what the app was at.
+    let doing = if r.evidence.op.is_empty() { fact(r.state, "screen") } else { r.evidence.op.clone() }
+    if !doing.is_empty() { parts.push(("transaction", json_text(shortened(doing, 190)))) }
     // What a person writes is a message; the rest are faults, which Sentry shows with their kind and trace.
-    parts.push(if r.kind == .User { ("message", "{\"formatted\":${json_text(text)}}") } else { ("exception", exception_json(r.kind, text, log)) })
-    if !r.steps.is_empty() { parts.push(("breadcrumbs", steps_json(r.steps, home))) }
+    parts.push(if r.kind == .User { ("message", "{\"formatted\":${json_text(text)}}") } else { ("exception", exception_json(r.kind, text, log, without_home(r.evidence.why, home))) })
+    let calls = usb_calls(r.evidence.usb)
+    if !r.steps.is_empty() || !calls.is_empty() { parts.push(("breadcrumbs", crumbs_json(r.steps, calls, home))) }
     let event = json_object(parts)
-    "{\"event_id\":${json_text(r.id)}}\n{\"type\":\"event\",\"length\":${event.len()}}\n$event\n"
+    let out = "{\"event_id\":${json_text(r.id)}}\n{\"type\":\"event\",\"length\":${event.len()}}\n$event\n"
+    // The rows of a context have an end, and what the system wrote has no rows.
+    if !log.is_empty() && (whole || log.len() > ROWS_MOST) { out.push("{\"type\":\"attachment\",\"length\":${log.len()},\"filename\":\"$kind.log\",\"content_type\":\"text/plain\"}\n$log\n") }
+    move out
+}
+
+/// "ATK A9 (2.4G, driver …); Akko X (…)" as rows.
+fn device_rows(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for d in line.split("; ") {
+        let cut = std.text.rfind(d, " (") ?? d.len()
+        out.push(("${out.len() + 1}. ${d[..cut]}", if cut == d.len() { "yes" } else { d[(cut + 2)..].clone().replace(")", "") }))
+    }
+    move out
+}
+
+/// "2026-12-30T00:52:04Z"
+fn utc_text(at: u64) -> str {
+    let day = report_day(at)
+    "${day[6..]}-${day[3..5]}-${day[..2]}T${two(at / 3600 % 24)}:${two(at / 60 % 60)}:${two(at % 60)}Z"
 }
 
 /// The same for the same fault; empty for what a person writes.
@@ -201,19 +324,17 @@ fn reported_code(sent: Vec<gearapp.settings.SentReport>, kind: ReportKind, group
     ""
 }
 
-fn system_version() -> str needs { std.sys.Process } {
-    match std.os.target() {
-        .Windows => {
-            // "Microsoft Windows [Version 10.0.26100.1]"
-            let said = gearapp.updater.run_ok(["C:\\Windows\\System32\\cmd.exe", "/c", "ver"]) ?? return ""
-            let from = std.text.find(said, "10.") ?? return said.trim().clone()
-            let rest = said[from..].clone()
-            rest[..std.text.find(rest, "]") ?? rest.len()].clone()
-        }
-        .MacOs => (gearapp.updater.run_ok(["/usr/bin/sw_vers", "-productVersion"]) ?? "").trim().clone()
-        _ => (gearapp.updater.run_ok(["/bin/uname", "-r"]) ?? "").trim().clone()
-    }
-}
+/// Whether the run that left this log had the same files as this one, see `named_calls`.
+fn same_files(log: str) -> bool needs { ReportSys, std.sys.Fs } { crash_note(log, NOTE_VERSION) == gearapp.updater.CURRENT_VERSION && crash_note(log, NOTE_SYSTEM) == system_mark() }
+
+/// The build of macOS: its own files, and the places of their functions, change with it.
+fn system_mark() -> str needs { ReportSys } { system_fact("kern.osversion") }
+
+/// What a file of notes begins with.
+fn first_notes() -> str needs { ReportSys } { "$NOTE_VERSION${gearapp.updater.CURRENT_VERSION}\n$NOTE_SYSTEM${system_mark()}\n" }
+
+/// Sentry takes nothing older than 30 days, and a clock may have been wrong.
+fn report_time(at: u64, now: u64) -> u64 { if at == 0 || at > now || now - at > 29 * DAY_S { now } else { at } }
 
 /// The home folder: Windows has no HOME.
 fn home_dir() -> str needs { std.sys.Env } {
@@ -223,15 +344,48 @@ fn home_dir() -> str needs { std.sys.Env } {
 
 fn report_file(r: Report) -> str { "${kind_name(r.kind)}-${report_code(r.id)}$REPORT_END" }
 
-/// Puts a report into the folder of those to send.
-fn write_report(r: Report, dir: str, home: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    if dir.is_empty() { return }
-    let seconds = std.time.wall_ns() / 1_000_000_000
-    std.sys.Fs.make_dir_all(dir) ?? return
+/// Puts a report into the folder of those to send. Whether it is there now.
+fn write_report(r: Report, dir: str, home: str) -> bool needs { ReportSys, std.sys.Fs, std.sys.Clock } {
+    if dir.is_empty() { return false }
+    let seconds = report_time(r.at, now_s()).to_i64()
+    std.sys.Fs.make_dir_all(dir) ?? return false
     let waiting: u64 = 0
     for f in std.sys.Fs.list(dir) ?? [] { if f.name.ends_with(REPORT_END) { waiting += 1 } }
-    if waiting >= REPORTS_WAITING && r.kind != .User { return }
-    std.sys.Fs.write_atomic(std.path.join(dir, report_file(r)), report_envelope(r, gearapp.updater.CURRENT_VERSION, system_version(), home, seconds)) ?? ()
+    if waiting >= REPORTS_WAITING && r.kind != .User { return false }
+    let machine = machine_facts()
+    std.sys.Fs.write_atomic(std.path.join(dir, report_file(r)), report_envelope(Report { machine: machine.clone(), ..r.clone() }, gearapp.updater.CURRENT_VERSION, home, seconds)) ?? return false
+    true
+}
+
+/// What somebody wrote, out of a file of an older version; nothing else of it is taken over.
+fn old_report(raw: str) -> Option<Report> {
+    let lines = raw.split("\n")
+    if lines.len() < 3 { return .None }
+    let event = std.json.Value.parse(lines[2]) ?? return .None
+    let .Some(message) = event.get_view("message") else { return .None }
+    let text = message.get_view("formatted")?.as_str() ?? return .None
+    let id = event.get_view("event_id")?.as_str() ?? return .None
+    if id.len() != 32 { return .None }
+    let version = ""
+    if event.get_view("release") is .Some(v) { version = (v.as_str() ?? "").replace("gearapp@", "") }
+    let at = 0u64
+    if event.get_view("timestamp") is .Some(v) { at = v.as_u64() ?? 0 }
+    .Some(Report { id: id.clone(), at, kind: .User, text: text.clone(), version })
+}
+
+/// Reports of older versions: what a person wrote goes out in the present form, the rest is thrown away.
+fn renew_reports(dir: str, home: str) needs { ReportSys, std.sys.Fs, std.sys.Clock } {
+    let files = std.sys.Fs.list(dir) ?? return
+    for f in files {
+        if !f.name.ends_with(OLD_REPORT_END) { continue }
+        let path = std.path.join(dir, f.name)
+        if f.name.starts_with("user-") {
+            // One that cannot be read or written now is tried again at the next start.
+            let raw = std.sys.Fs.read_text(path) ?? continue
+            if old_report(raw) is .Some(r) { if !write_report(r, dir, home) { continue } }
+        }
+        std.sys.Fs.remove(path) ?? ()
+    }
 }
 
 /// What became of a report: `Waits` goes out later, `Lost` never, as it could not be written or was refused.
@@ -281,12 +435,14 @@ fn turn_log(dir: str) -> str needs { std.sys.Fs, ReportSys } {
     let path = std.path.join(dir, LAST_RUN)
     let old = std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? [])
     let _ = ReportSys.log(std.bytes.of_str(path))
-    ReportSys.note(std.bytes.of_str("$NOTE_VERSION${gearapp.updater.CURRENT_VERSION}\n"))
+    ReportSys.note(std.bytes.of_str(first_notes()))
     if crash_reason(old).is_empty() && hang_log(old).is_empty() { "" } else { old }
 }
 
 /// The app ended as it should.
 fn end_log(dir: str) needs { std.sys.Fs } { if !dir.is_empty() { std.sys.Fs.remove(std.path.join(dir, LAST_RUN)) ?? () } }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.time.wall_ns() / 1_000_000, 0).to_u64() }
 
 fn now_s() -> u64 needs { std.sys.Clock } { std.num.max(std.time.wall_ns() / 1_000_000_000, 0).to_u64() }
 
@@ -295,18 +451,22 @@ fn Core.note_devices(mut core: Core) needs { ReportSys } {
     if !core.reports_on { return }
     let line = devices_line(core.real.devices)
     if line == core.noted { return }
-    ReportSys.note(std.bytes.of_str("$NOTE_DEVICES$line\n"))
+    core.leave("$NOTE_DEVICES$line\n")
     core.noted = move line
 }
 
 /// Reports how the last run ended. Written down at once and not by the worker: an app that crashes at every start
 /// may not live long enough for that, and would then count it as reported.
-fn Core.report_crash(mut core: Core, mut s: State, log: str, dir: str, home: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if log.is_empty() { return "" }
+fn Core.report_crash(mut core: Core, mut s: State, left: str, dir: str, home: str) -> str needs { ReportSys, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if left.is_empty() { return "" }
+    let log = named_calls(left, same_files(left))
     let why = crash_reason(log)
     let code = if why.is_empty() { core.report(mut s, .Hang, "GearApp stopped answering", log) } else { core.report(mut s, .Crash, why, log) }
     if code.is_empty() { return "" }
-    for job in std.mem.take(mut core.jobs) { if job is .Report { report, .. } { write_report(report, dir, home) } else { core.jobs.push(job.clone()) } }
+    let kept = true
+    for job in std.mem.take(mut core.jobs) { if job is .Report { report, .. } { kept = write_report(report, dir, home) } else { core.jobs.push(job.clone()) } }
+    // A code is only told of something that can be sent, and the next crash of this kind is told then.
+    if !kept { s.prefs.sent_reports.retain { r => r.code != code }; return "" }
     if !core.setup.force_demo { save_prefs(mut s) }
     code
 }
@@ -325,16 +485,12 @@ fn Core.on_reported(mut core: Core, mut s: State, code: str, text: str, end: Out
     s.effects.push(.SavePrefs)
 }
 
-/// How the app was doing.
-fn app_state(core: Core, s: State) -> Vec<(str, str)> {
-    [("screen", screen_name(s)), ("running", "${s.now_ms / 1000} s"), ("language", s.prefs.language.clone()), ("demo", "${s.demo}"), ("devices", "${core.real.devices.len()}")
-        ("edits not applied", "${s.drafts.len()}"), ("system notice", core.real.notice.clone()), ("update", update_facts(s).trim().clone())]
-}
-
 /// Hands a report to the worker and returns its code; empty when it is not to be sent.
-fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: str, tags: Vec<(str, str)> = []) -> str needs { std.sys.Random, std.sys.Clock } {
+fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: str, tags: Vec<(str, str)> = [], evidence: Evidence = Evidence {}) -> str needs { std.sys.Random, std.sys.Clock } {
     let now = now_s()
-    let group = report_about(kind, text, if kind == .Hang { hang_log(log) } else { log })
+    // The notes before the crash are of this run only, and would make it another one each time.
+    let part = match kind { .Hang => hang_log(log), .Crash => crash_log(log), _ => log.clone() }
+    let group = report_about(kind, text, part)
     if kind != .User && (!s.prefs.send_reports || !core.reports_on || !report_allowed(s.prefs.sent_reports, kind, group, now)) { return "" }
     let id = (std.Uuid.v4() ?? return "").text().replace("-", "")
     // A crash is about the run before: at this start no device was looked for yet, and the version may be another.
@@ -342,8 +498,12 @@ fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: s
     let devices = if crash { crash_note(log, NOTE_DEVICES) } else { devices_line(core.real.devices) }
     let place = if kind == .Update { core.place.clone() } else { "" }
     let code = report_code(id)
-    core.jobs.push(.Report { report: Report { id, kind, text: text.clone(), version: if crash { crash_note(log, NOTE_VERSION) } else { "" }, log: if kind == .Hang { hang_log(log) } else if crash { crash_log(log) } else { log.clone() }, devices, place, topic: if kind == .User { topic_name(s.report_topic) } else { "" }, tags: tags.clone()
-        state: if crash { [] } else { app_state(core, s) }, steps: if crash { steps_of(log) } else { core.told_steps(now) } }, own: s.prefs.send_reports })
+    let state = if crash { state_of(log) } else { app_state(core, s) }
+    if !crash { state.push(("running_s", "${s.now_ms / 1000}")) }
+    state.push(("reports_before", earlier_reports(s.prefs.sent_reports, now)))
+    let proof = if kind == .Crash { Evidence { why: crash_note(log, NOTE_DETAIL) } } else { evidence.clone() }
+    core.jobs.push(.Report { report: Report { id, at: if crash { std.num.parse_u64(crash_note(part, NOTE_TIME)) ?? 0 } else { 0 }, kind, text: text.clone(), version: if crash { crash_note(log, NOTE_VERSION) } else { "" }, log: part, devices, place, topic: if kind == .User { topic_name(s.report_topic) } else { "" }, tags: tags.clone()
+        state, evidence: proof, steps: if crash { steps_of(log) } else { core.told_steps(now_ms()) } }, own: s.prefs.send_reports })
     let list: Vec<gearapp.settings.SentReport> = [gearapp.settings.SentReport { code: code.clone(), kind: kind_name(kind), about: group, at: now }]
     for r in s.prefs.sent_reports { if list.len() < REPORTS_KEPT { list.push(r.clone()) } }
     s.prefs.sent_reports = move list
@@ -355,7 +515,7 @@ fn Core.report(mut core: Core, mut s: State, kind: ReportKind, text: str, log: s
 /// `shown`: what the window says about it, which gets the code added. `device`: only a fault while that one is still there and awake
 /// after `FAULT_WAIT`, as one that sleeps or was unplugged refuses everything.
 @derive(Eq)
-struct Fault { kind: ReportKind, text: str, detail: str = "", shown: str = "", device: str = "", since: u64 = 0, tags: Vec<(str, str)> = [] }
+struct Fault { kind: ReportKind, text: str, detail: str = "", shown: str = "", device: str = "", since: u64 = 0, tags: Vec<(str, str)> = [], evidence: Evidence = Evidence {} }
 
 /// Longer than it takes to notice that a device sleeps, see `STATUS_POLL`.
 const FAULT_WAIT: u64 = 10_000 * MS
@@ -366,9 +526,13 @@ fn device_tags(d: Device, op: str) -> Vec<(str, str)> {
     [("device.name", d.name.clone()), ("device.usb", "${hex_text(num(d, "vendor_id"), 4)}:${hex_text(pid, 4)}"), ("device.driver", if d.kind == "keyboard" { txt(d, "proto") } else { txt(d, "usb_kind") }), ("device.link", d.connection.clone()), ("command", op.clone())]
 }
 
-/// A command that a device refused. `args`: what `told_args` lets out, as there may be a macro in it.
-fn device_fault(d: Device, op: str, shown: str, now: u64, args: str = "") -> Fault {
-    Fault { kind: .Device, text: "${d.name} refused $op", detail: "${if args.is_empty() { "" } else { "asked for $args\n" }}${device_facts(d)}", shown: shown.clone(), device: d.id.clone(), since: now, tags: device_tags(d, op) }
+/// A command that a device refused. `args`: what `told_args` lets out, as there may be a macro in it. `was`: the device before that,
+/// as the window already shows what was asked for.
+fn device_fault(d: Device, op: str, shown: str, now: u64, args: str, usb: str, was: Device) -> Fault {
+    let why = usb_reason(usb_calls(usb))
+    let tags = device_tags(d, op)
+    tags.push(("reason", why.clone()))
+    Fault { kind: .Device, text: "${d.name} refused $op", shown: shown.clone(), device: d.id.clone(), since: now, tags, evidence: Evidence { why, op: op.clone(), args: args.clone(), usb: usb.clone(), devices: [settings_of(was)] } }
 }
 
 /// Why an update did not work, unless it is the connection or a system too old for it.
@@ -394,7 +558,7 @@ fn Core.report_faults(mut core: Core, mut s: State, now: u64) needs { std.sys.Ra
             for d in core.real.devices { if d.id == f.device && d.online { awake = true } }
             if !awake { continue }
         }
-        let code = core.report(mut s, f.kind, f.text, f.detail, f.tags)
+        let code = core.report(mut s, f.kind, f.text, f.detail, f.tags, f.evidence)
         // The same again is not sent, but it still has its code.
         if code.is_empty() && s.prefs.send_reports && core.reports_on { code = reported_code(s.prefs.sent_reports, f.kind, report_about(f.kind, f.text, f.detail), now_s()) }
         if !code.is_empty() && !f.shown.is_empty() && s.message == f.shown { announce(mut s, "${label_for(s, f.shown)} (${tr(s, "mã lỗi", "error code")} $code)", true) }

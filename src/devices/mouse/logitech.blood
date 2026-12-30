@@ -103,6 +103,7 @@ fn hidpp_packet(slot: u8, feature: u8, action: u8, data: [u8], long: bool) -> Ve
 
 fn hidpp_write(link: LogiLink, feature: u8, action: u8, data: [u8]) -> bool needs { MousePort } {
     let long = link.long || data.len() > 3
+    MousePort.tell(.Command(feature.to_u64() * 256 + action.to_u64()))
     if MousePort.write(link.h, hidpp_packet(link.slot, feature, action, data, long)) > 0 { return true }
     if long && data.len() > 3 { return false }
     MousePort.write(link.h, hidpp_packet(link.slot, feature, action, data, !long)) > 0
@@ -125,8 +126,15 @@ fn logi_event(slot: u8, feature: u8, r: [u8]) -> bool {
     (r[1] == slot || (slot == 255 && r[1] < 2)) && r[2] == feature && r[3] is 0 | 16
 }
 
-// Sixteen parameter bytes, or nothing on an error or timeout.
+// Sixteen parameter bytes, or nothing on an error or timeout. A short answer is filled up with zeros.
 fn hidpp(link: LogiLink, feature: u8, action: u8, data: [u8], timeout: u64) -> Vec<u8> needs { MousePort } {
+    let params = hidpp_ask(link, feature, action, data, timeout)
+    while !params.is_empty() && params.len() < 16 { params.push(0) }
+    move params
+}
+
+// The parameter bytes as they came.
+fn hidpp_ask(link: LogiLink, feature: u8, action: u8, data: [u8], timeout: u64) -> Vec<u8> needs { MousePort } {
     let r = Vec.filled<u8>(64, 0)
     for _i in 0..8u64 {
         if MousePort.read(link.h, mut r, 0) <= 0 { break }
@@ -144,12 +152,9 @@ fn hidpp(link: LogiLink, feature: u8, action: u8, data: [u8], timeout: u64) -> V
         }
         let len = count.to_u64()
         let kind = hidpp_match(r, len, link.slot, feature, action)
+        if kind > 0 { MousePort.tell(.State(if kind == 1 { 0 } else if r[5] < 32 { r[5].to_u64() } else { 255 })) }
         if kind == 2 { return [] }
-        if kind == 1 {
-            let params = r.slice(4, std.num.min(len, 20))
-            while params.len() < 16 { params.push(0) }
-            return move params
-        }
+        if kind == 1 { return r.slice(4, std.num.min(len, 20)) }
     }
     []
 }
@@ -422,8 +427,10 @@ fn logi_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
     let f = logi_feature(link, 0x8100)
     if f == 0 { return true }
     let profile = logi_current_profile(link, f, num(d, "hidpp_id"), num(d, "profile_count"))
+    if profile == LOGI_NO_PROFILE { return true }
     if profile != num(d, "profile_index") {
-        let _synced = logi_sync_memory(link, mut d)
+        let before = d.clone()
+        if !(logi_sync_memory(link, mut d) is .Synced) { d = move before; mouse_set_sleeping(mut d) }
         return true
     }
     let stage = hidpp(link, f, 0x0b, [], 350)

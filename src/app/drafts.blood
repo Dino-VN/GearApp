@@ -2,8 +2,11 @@
 /// the device gets them only then. Every other setting is written as soon as it changes.
 namespace gearapp
 
+/// `unit` and `profile`: which device it was made for, and in which of its profiles. It shows, and is written, only there.
 @derive(Eq)
-struct Draft { key: str, request: Request }
+struct Draft { key: str, request: Request, unit: str = "", profile: u64 = 0 }
+
+fn Draft.fits(x: Draft, d: Device) -> bool { x.request.id == d.id && (x.unit.is_empty() || (x.unit == unit_id(d) && x.profile == num(d, "profile_index"))) }
 
 /// Requests of the interface itself: send or forget the drafts of a device, `""` for every device.
 const APPLY_EDITS: str = "ApplyEdits"
@@ -15,24 +18,30 @@ fn waits_for_apply(op: str) -> bool { op is "SetButtonBinding" | "SetButtonMacro
 fn is_urgent(args: str) -> bool { arg_on(std.json.Value.parse(args) ?? return false, "now") == 1 }
 
 /// Adds an edit as the last one. It replaces an earlier edit of the same setting.
-fn add_draft(mut drafts: Vec<Draft>, move request: Request) {
+fn add_draft(mut drafts: Vec<Draft>, d: Device, move request: Request) {
     let key = write_key(request)
-    drafts.retain { d => d.key != key }
-    drafts.push(Draft { key, request })
+    let (unit, profile) = (unit_id(d), num(d, "profile_index"))
+    drafts.retain { x => x.key != key || (!x.unit.is_empty() && x.profile != profile) }
+    drafts.push(Draft { key, request, unit, profile })
+}
+
+/// Draws those that belong to what is there now.
+fn draw_drafts(drafts: Vec<Draft>, mut devices: Vec<Device>) {
+    for x in drafts { for i in 0..devices.len() { if x.fits(devices[i]) { let _ = apply_command(mut devices[i], x.request.op, x.request.args); break } } }
 }
 
 /// Forgets edits that change nothing any more, such as a key set back to what it was.
 fn sweep_drafts(mut drafts: Vec<Draft>, base: Vec<Device>, shown: Vec<Device>) {
     for b in base {
-        let mine = draft_count(drafts, b.id)
+        let mine = drafts_here(drafts, [b.clone()], b.id)
         if mine == 0 { continue }
-        for d in shown { if d.id == b.id && d == b { drafts.retain { x => x.request.id != b.id } } }
+        for d in shown { if d.id == b.id && d == b { drafts.retain { x => !x.fits(b) } } }
         // Comparing a keyboard takes a moment, and one edit can cover a hundred keys.
         if mine > 12 { continue }
         let at = b.clone()
         let kept: Vec<Draft> = []
         for x in std.mem.take(mut drafts) {
-            if x.request.id == b.id {
+            if x.fits(b) {
                 let before = at.clone()
                 let _ = apply_command(mut at, x.request.op, x.request.args)
                 if at == before { continue }
@@ -46,21 +55,65 @@ fn sweep_drafts(mut drafts: Vec<Draft>, base: Vec<Device>, shown: Vec<Device>) {
 /// How many edits of a device wait, of all devices for `""`. A macro goes with the key that plays it.
 fn draft_count(drafts: Vec<Draft>, id: str) -> u64 {
     let n: u64 = 0
-    for d in drafts { if d.request.op != "KbWriteMacro" && (id.is_empty() || d.request.id == id) { n += 1 } }
+    for d in drafts { if (id.is_empty() || d.request.id == id) && !goes_along(drafts, d) { n += 1 } }
     n
+}
+
+/// Those of them that belong to the present profile.
+fn drafts_here(drafts: Vec<Draft>, devices: Vec<Device>, id: str) -> u64 {
+    let n: u64 = 0
+    for x in drafts { if x.request.id == id && !goes_along(drafts, x) { for d in devices { if x.fits(d) { n += 1 } } } }
+    n
+}
+
+/// A macro on its way to the keyboard for a key that waits too.
+fn goes_along(drafts: Vec<Draft>, d: Draft) -> bool {
+    if d.request.op != "KbWriteMacro" { return false }
+    let slot = arg(std.json.Value.parse(d.request.args) ?? return true, "macro_slot")
+    for x in drafts { if x.request.id == d.request.id && played_slot(x.request) == .Some(slot) { return true } }
+    false
+}
+
+/// The place of the macro a new function of a key plays.
+fn played_slot(r: Request) -> Option<u64> {
+    if !(r.op is "KbSetKeyBinding" | "KbSetFnKeyBinding") { return .None }
+    let a = std.json.Value.parse(r.args) ?? return .None
+    if macro_entry(arg_json(a, "entry")) is .Some((slot, _)) { .Some(slot) } else { .None }
+}
+
+/// The devices have new names or links: `drafts` go along with the device they were made for, and are gone with it.
+/// `before`: the list until now.
+fn follow_drafts(mut drafts: Vec<Draft>, before: Vec<Device>, devices: Vec<Device>) {
+    for i in 0..drafts.len() {
+        for old in before {
+            if old.id != drafts[i].request.id || unit_id(old) != drafts[i].unit { continue }
+            for d in devices { if d.id == old.id && named_late(old, d) { drafts[i].unit = unit_id(d) } }
+        }
+        if drafts[i].unit.is_empty() || has_device(devices, drafts[i].request.id) { continue }
+        for d in devices {
+            if unit_id(d) != drafts[i].unit { continue }
+            drafts[i].request.id = d.id.clone()
+            drafts[i].key = write_key(drafts[i].request)
+            break
+        }
+    }
+    drafts.retain { x =>
+        for d in devices { if d.id == x.request.id { return x.unit.is_empty() || x.unit == unit_id(d) } }
+        false
+    }
 }
 
 /// Draws the drafts over what the devices really hold.
 fn Core.reshow(mut core: Core, mut s: State, now: u64) {
     let fresh = if s.demo { core.demo.clone() } else { core.real.clone() }
     if !s.demo { core.writes.protect(mut fresh.devices, now) }
-    for d in s.drafts { let _ = apply_to(mut fresh.devices, d.request) }
+    draw_drafts(s.drafts, mut fresh.devices)
     s.snapshot = move fresh
 }
 
 fn Core.add_edit(mut core: Core, mut s: State, move request: Request) {
     if !apply_to(mut s.snapshot.devices, request) { announce(mut s, refused(s), true); return }
-    add_draft(mut s.drafts, move request)
+    for d in s.snapshot.devices { if d.id == request.id { add_draft(mut s.drafts, d, request.clone()) } }
     core.edited = true
 }
 
@@ -76,42 +129,188 @@ fn Core.drop_edits(mut core: Core, mut s: State, id: str, now: u64) {
     core.reshow(mut s, now)
 }
 
-/// Sends the drafts in the order they were made. Those of a sleeping keyboard stay, it would refuse them.
+/// Sends the drafts in the order they were made. Those of a sleeping device stay, it would refuse them, and those of
+/// another profile until it is chosen again.
 fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
+    // The library may have changed while they waited in a profile that was not shown.
+    let macros: Vec<u64> = []
+    for x in s.drafts { if x.request.op is "KbWriteMacro" | "SetButtonMacro" { macros.push(arg(std.json.Value.parse(x.request.args) ?? .Null, "macro_id")) } }
+    // What was changed in the demo stays there until it is saved outside of it.
+    for one in macros { if !s.demo && s.macros.held.contains(one) { continue }; core.refresh_drafts(mut s, one, now) }
     let ready: Vec<Request> = []
     let later: Vec<Draft> = []
     let asleep = ""
+    let mouse = false
+    let elsewhere: Option<u64> = .None
+    let too_long: Vec<Request> = []
+    for x in s.drafts { if (id.is_empty() || x.request.id == id) && unfit_draft(s, x) { too_long.push(x.request.clone()) } }
     for draft in std.mem.take(mut s.drafts) {
         if !id.is_empty() && draft.request.id != id { later.push(draft.clone()); continue }
         let awake = true
         for d in s.snapshot.devices {
-            if d.id == draft.request.id && d.kind == "keyboard" && !d.online && !s.demo { awake = false; asleep = device_title(d) }
+            if d.id != draft.request.id { continue }
+            if !d.online && !s.demo { awake = false; asleep = device_title(d); mouse = d.kind == "mouse" } else if !draft.fits(d) { awake = false; elsewhere = .Some(draft.profile + 1) }
         }
+        if goes_with(too_long, draft.request) { awake = false }
         if awake { ready.push(draft.request.clone()) } else { later.push(draft.clone()) }
     }
     s.drafts = move later
-    for request in ready {
+    for i in 0..ready.len() {
+        fresh_table(s.macros, if s.demo { core.demo.devices } else { core.real.devices }, mut ready[i])
+        let request = ready[i].clone()
+        if !s.demo { core.confirmed_table(s, mut request); ready[i] = request.clone() }
         core.sent_macro(mut s, request)
         if s.demo { let _ = apply_to(mut core.demo.devices, request); continue }
         let _ = apply_to(mut core.real.devices, request)
     }
     if !s.demo {
-        for request in core.writes.send(ready, now) { core.keep(mut s, request); core.outbox.push(request.clone()) }
+        for i in 0..ready.len() { stamp_profile(core.real.devices, mut ready[i]) }
+        for request in core.writes.send(ready, now) { core.dispatch(mut s, request, now) }
     }
     if !asleep.is_empty() {
-        announce(mut s, tr(s, "$asleep đang ngủ. Nhấn một phím để đánh thức rồi áp dụng lại.", "$asleep is asleep. Press a key to wake it, then apply again."), true)
+        announce(mut s, if mouse { tr(s, "$asleep đang ngủ. Bấm một nút chuột để đánh thức rồi áp dụng lại.", "$asleep is asleep. Click a button to wake it, then apply again.") } else { tr(s, "$asleep đang ngủ. Nhấn một phím để đánh thức rồi áp dụng lại.", "$asleep is asleep. Press a key to wake it, then apply again.") }, true)
+    } else if !too_long.is_empty() {
+        announce(mut s, tr(s, "Macro vừa lưu quá dài cho thiết bị này nên chưa được gửi. Hãy rút ngắn rồi áp dụng lại, hoặc bấm Hoàn tác.", "The macro as it is saved now does not fit this device, so it was not sent. Make it shorter and apply again, or undo."), true)
+    } else if elsewhere is .Some(profile) {
+        announce(mut s, tr(s, "Còn thay đổi của hồ sơ $profile. Chuyển về hồ sơ đó rồi áp dụng, hoặc bấm Hoàn tác.", "Some changes belong to profile $profile. Switch to it and apply them, or undo them."), true)
     } else if !ready.is_empty() {
         show_toast(mut s, if s.demo { tr(s, "Đã áp dụng", "Applied") } else { tr(s, "Đã gửi thay đổi tới thiết bị", "Changes sent to the device") })
     }
 }
 
+/// Whether the macro of a draft was changed since and cannot go to its device any more.
+fn unfit_draft(s: State, x: Draft) -> bool {
+    if !(x.request.op is "KbWriteMacro" | "SetButtonMacro") { return false }
+    let id = arg(std.json.Value.parse(x.request.args) ?? return false, "macro_id")
+    if !s.demo && s.macros.held.contains(id) { return false }
+    let .Some(m) = s.macros.find(id) else { return false }
+    for d in s.snapshot.devices { if x.fits(d) { return macro_fit(s.macros, d, m) != .Fits } }
+    false
+}
+
+/// Whether a request is one of `kept`, or gives a key a macro of them.
+fn goes_with(kept: Vec<Request>, r: Request) -> bool {
+    for one in kept {
+        if one == r { return true }
+        if one.id == r.id && one.op == "KbWriteMacro" { if played_slot(r) == .Some(arg(std.json.Value.parse(one.args) ?? .Null, "macro_slot")) { return true } }
+    }
+    false
+}
+
+/// A keyboard that takes all its macros at once gets for the other places what it confirmed. What is on its way to one of them may
+/// still be refused; when it was taken, the driver knows and puts it in.
+fn Core.confirmed_table(core: Core, s: State, mut request: Request) {
+    if request.op != "KbWriteMacro" || core.flights.is_empty() { return }
+    for d in core.real.devices {
+        if d.id != request.id || !table_macros(d) { continue }
+        let (lib, plain) = (s.macros.clone(), d.clone())
+        for f in core.flights {
+            if f.unit != unit_id(d) || f.spot == EVERY_SPOT { continue }
+            lib.links.retain { l => l.device != f.unit || l.slot != f.spot }
+            for l in f.gone { lib.links.push(l.clone()) }
+            let _ = plain.n.remove("macro_ids.${f.spot}")
+            let _ = plain.t.remove("macros.${f.spot}")
+        }
+        fresh_table(lib, [plain], mut request)
+        return
+    }
+}
+
+/// The number of a place that stands for all of them.
+const EVERY_SPOT: u64 = 999999
+
+/// A command about macros on its way to a device. `gone`: the links it replaced, for the case that it is refused.
+struct Flight { request: Request, unit: str, spot: u64, gone: Vec<MacroLink> }
+
+fn same_write(r: Request, id: str, op: str, args: str) -> bool { r.id == id && r.op == op && r.args == args }
+
 /// Keeps in mind which macro is where on a device.
 fn Core.sent_macro(mut core: Core, mut s: State, request: Request) {
     if !(request.op is "KbWriteMacro" | "KbFactoryReset" | "SetButtonMacro" | "SetButtonBinding") { return }
-    if request.op is "KbFactoryReset" | "SetButtonBinding" && s.macros.links.is_empty() { return }
     let profile: u64 = 0
-    for d in s.snapshot.devices { if d.id == request.id { profile = num(d, "profile_index") } }
-    note_macro(mut s.macros, Request { id: unit_of(s, request.id), op: request.op.clone(), args: request.args.clone() }, profile)
+    let unit = unit_of(s, request.id)
+    for d in s.snapshot.devices { if d.id == request.id { profile = num(d, "profile_index"); unit = unit_id(d) } }
+    let named = Request { id: unit.clone(), op: request.op.clone(), args: request.args.clone() }
+    let spot = macro_target(named, profile)
+    let gone: Vec<MacroLink> = []
+    for l in s.macros.links { if l.device == unit && (spot == EVERY_SPOT || l.slot == spot) { gone.push(l.clone()) } }
+    if request.op is "KbFactoryReset" | "SetButtonBinding" && gone.is_empty() { return }
+    note_macro(mut s.macros, named, profile)
     name_links(mut s.macros, s.snapshot.devices)
+    s.effects.push(.SaveMacros)
+    if s.demo {
+        for i in 0..s.macros.links.len() { if s.macros.links[i].device == unit { s.macros.links[i].pending = false } }
+        return
+    }
+    // While an earlier one is on its way, what was there before that one counts.
+    for f in core.flights { if f.unit == unit && f.spot == spot { gone = f.gone.clone() } }
+    core.flights.push(Flight { request: request.clone(), unit, spot, gone })
+}
+
+/// The device took a command about macros.
+fn Core.wrote_macro(mut core: Core, mut s: State, id: str, op: str, args: str) {
+    let at = core.flights.len()
+    for i in 0..core.flights.len() { if at == core.flights.len() && same_write(core.flights[i].request, id, op, args) { at = i } }
+    if at == core.flights.len() { return }
+    let (unit, spot) = (core.flights[at].unit.clone(), core.flights[at].spot)
+    let data = arg_json(std.json.Value.parse(args) ?? .Null, "macro_data")
+    let now_there: Vec<MacroLink> = []
+    if !data.is_empty() {
+        now_there.push(MacroLink { device: unit.clone(), slot: spot, id: arg(std.json.Value.parse(args) ?? .Null, "macro_id"), data: data.clone() })
+        for i in 0..s.macros.links.len() {
+            let l = s.macros.links[i].clone()
+            if l.device == unit && l.slot == spot && l.data == data && l.pending { s.macros.links[i].pending = false; s.effects.push(.SaveMacros) }
+        }
+        name_links(mut s.macros, s.snapshot.devices)
+    }
+    // Earlier ones for this place never went out: this one took their turn.
+    let left: Vec<Flight> = []
+    for i in 0..core.flights.len() {
+        let f = core.flights[i].clone()
+        if f.unit == unit && (f.spot == spot || spot == EVERY_SPOT) {
+            if i <= at { continue }
+            if f.spot == spot { f.gone = now_there.clone() } else { f.gone = [] }
+        }
+        left.push(move f)
+    }
+    core.flights = move left
+}
+
+/// The device is gone, and nobody can tell what it still took. What was to be taken off it counts as being there: its keys tell when
+/// it comes back. New macros are told it again then.
+fn Core.unsettle(mut core: Core, mut s: State, id: str) {
+    let open: Vec<Request> = [f.request.clone() for f in core.flights if f.request.id == id]
+    for r in open {
+        if !(r.op is "SetButtonBinding" | "KbFactoryReset") { continue }
+        core.lost_macro(mut s, id, r.op, r.args, true)
+    }
+    core.flights.retain { f => f.request.id != id }
+}
+
+/// The device refused a command about macros: what was there before counts again. `tried`: a macro may have been
+/// damaged half way, so what was there is written once more when there is a chance.
+fn Core.lost_macro(mut core: Core, mut s: State, id: str, op: str, args: str, tried: bool) {
+    let at = core.flights.len()
+    for i in 0..core.flights.len() { if at == core.flights.len() && same_write(core.flights[i].request, id, op, args) { at = i } }
+    if at == core.flights.len() { return }
+    let lost = core.flights[at].clone()
+    let newer = false
+    let left: Vec<Flight> = []
+    for i in 0..core.flights.len() {
+        let f = core.flights[i].clone()
+        if f.unit == lost.unit && (f.spot == lost.spot || lost.spot == EVERY_SPOT) {
+            if i <= at { continue }
+            newer = true
+        }
+        left.push(move f)
+    }
+    core.flights = move left
+    if newer { return }
+    s.macros.links.retain { l => l.device != lost.unit || (lost.spot != EVERY_SPOT && l.slot != lost.spot) }
+    for l in lost.gone {
+        let back = l.clone()
+        if tried && op is "KbWriteMacro" | "SetButtonMacro" | "KbFactoryReset" { back.pending = true }
+        s.macros.links.push(move back)
+    }
     s.effects.push(.SaveMacros)
 }

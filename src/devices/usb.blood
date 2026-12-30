@@ -21,7 +21,8 @@ struct UsbInfo {
 shareable extern service Usb {
     fn enumerate(vid: u16, pid: u16) -> u64 = "hid_enumerate"
     fn free(head: u64) = "hid_free_enumeration"
-    fn open(path: u64) -> u64 = "hid_open_path"
+    // These five are those of hidapi, kept in mind for a report, see native/common/usb_trace.c.
+    fn open(path: u64) -> u64 = "gearapp_usb_open"
     fn close(h: u64) = "hid_close"
     // Windows only, see native/windows/usb.c.
     fn mark() -> u64 = "gearapp_usb_mark"
@@ -29,10 +30,17 @@ shareable extern service Usb {
     // macOS only: seconds without any input (kind 0xffffffff) in this session (state 0).
     fn mac_idle(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
     fn info(h: u64) -> u64 = "hid_get_device_info"
-    fn write(h: u64, b: [u8]) -> i32 = "hid_write"
-    fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "hid_read_timeout"
-    fn feature(h: u64, b: [u8]) -> i32 = "hid_send_feature_report"
-    fn get_feature(h: u64, mut b: [u8]) -> i32 = "hid_get_feature_report"
+    fn write(h: u64, b: [u8]) -> i32 = "gearapp_usb_write"
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 = "gearapp_usb_read"
+    fn feature(h: u64, b: [u8]) -> i32 = "gearapp_usb_send_feature"
+    fn get_feature(h: u64, mut b: [u8]) -> i32 = "gearapp_usb_get_feature"
+    /// Begins to keep how each call went, never what is in it; the next four add what is known of it, `story` ends it and tells.
+    fn begin() = "gearapp_usb_begin"
+    fn command(number: i32) = "gearapp_usb_command"
+    fn state(number: i32) = "gearapp_usb_state"
+    fn say(text: [u8]) = "gearapp_usb_say"
+    fn fault(text: [u8]) = "gearapp_usb_fault"
+    fn story(mut b: [u8]) -> i32 = "gearapp_usb_story"
     /// What reports the interface has. Asks the system, not the device.
     fn descriptor(h: u64, mut b: [u8]) -> i32 = "hid_get_report_descriptor"
     // macOS only: 0 lets one device be open twice.
@@ -51,6 +59,27 @@ fn drop_stale_access() needs { Usb, std.sys.Process } {
     if std.os.target() is .MacOs {
         if Usb.may_listen(1) == 1 { let _ = gearapp.updater.run_ok(["/usr/bin/tccutil", "reset", "ListenEvent", "com.dino.gearapp"]) }
     }
+}
+
+/// What the drivers tell, see app/usb_log.blood.
+fn usb_tell(what: Told) needs { Usb } {
+    match what {
+        .Command(number) => Usb.command(number.to_i32())
+        .State(number) => Usb.state(number.to_i32())
+        .Fault(why) => Usb.fault(std.bytes.of_str(why))
+    }
+}
+
+fn usb_say(text: str) needs { Usb } { Usb.say(std.bytes.of_str(text)) }
+
+/// Room for all the lines that are kept.
+const USB_STORY: u64 = 16_384
+
+/// How the talk with the device went since `Usb.begin`.
+fn usb_story() -> str needs { Usb } {
+    let b = Vec.filled<u8>(USB_STORY, 0)
+    let count = Usb.story(mut b)
+    if count <= 0 { "" } else { std.text.from_utf8_lossy(b[..std.num.min(count.to_u64(), USB_STORY)]) }
 }
 
 /// How often the settings of an Attack Shark mouse are read again, and how long nobody may have used it before.
@@ -202,6 +231,7 @@ fn usb_open(info: UsbInfo) -> u64 needs { Usb, std.Unsafe } {
         let actual = std.ffi.Ptr.from_raw<UsbInfo>(ptr).read()
         if actual.vid == info.vid && actual.pid == info.pid { return h }
     }
+    usb_say("another device is at this place now")
     Usb.close(h)
     0
 }
@@ -234,6 +264,7 @@ fn usb_device(target: UsbTarget) -> Device needs { std.Unsafe } {
     d.n.insert("usb_pid", target.info.pid.to_u64())
     d.n.insert("usage_page", target.info.page.to_u64())
     d.n.insert("usage", target.info.usage.to_u64())
+    d.n.insert("usb_release", target.info.release.to_u64())
     d.t.insert("protocol", target.role.kind.clone())
     d.t.insert("usb_kind", target.role.kind.clone())
     d.t.insert("usb_path", target.path.clone())
@@ -400,6 +431,10 @@ fn scan_keep_levels(mut found: Vec<Device>, old: Vec<Device>) {
 /// known before. Without a level it would leave the taskbar. A keyboard is read again when it wakes, mice always are.
 fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
     for i in 0..found.len() {
+        // A mouse that told its profile before and not now may be in any: it is read again before anything is written.
+        if flag(found[i], "profile_silent") {
+            for past in old { if past.id == found[i].id && num(past, "mouse_id") == num(found[i], "mouse_id") && flag(past, "profile_told") { found[i].n.insert("profile_told", 1); found[i].n.insert("profile_silent", 0); mouse_set_sleeping(mut found[i]) } }
+        }
         if found[i].online || found[i].n.contains("battery") { continue }
         for past in old {
             if past.id != found[i].id || past.kind != found[i].kind || !past.n.contains("battery") { continue }
@@ -424,8 +459,12 @@ fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
     scan_keep_levels(mut found, old)
 }
 
-/// `old` devices keep the settings already read; `[]` reads everything again.
-fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.Unsafe, std.sys.Clock } {
+/// An interface where no device was found, and how the talk with it went.
+struct Unheard { id: str, page: u64, usage: u64, story: str }
+
+/// `old` devices keep the settings already read; `[]` reads everything again. `unheard`: what gave no device this time.
+fn scan_devices(demos: Snapshot, old: Vec<Device>, mut unheard: Vec<Unheard>) -> Snapshot needs { Usb, std.Unsafe, std.sys.Clock } {
+    unheard = []
     let result = Snapshot {}
     let head = Usb.enumerate(0, 0)
     if head == 0 { return move result }
@@ -449,8 +488,10 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
             continue
         }
         let usb_id = target.info.vid.to_u64() * 65536 + target.info.pid.to_u64()
+        Usb.begin()
         let h = usb_open(target.info)
         if h == 0 {
+            unheard.push(Unheard { id: usb_id_text(target.info), page: target.info.page.to_u64(), usage: target.info.usage.to_u64(), story: usb_story() })
             blocked.push(usb_id)
             silent.push(target.key.clone())
             continue
@@ -473,6 +514,8 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>) -> Snapshot needs { Usb, std.
             provide { MousePort.Hid } { scan_mouse(h, target, mut devices) }
             if devices.len() == before { silent.push(target.key.clone()) }
         }
+        let story = usb_story()
+        if devices.len() == before { unheard.push(Unheard { id: usb_id_text(target.info), page: target.info.page.to_u64(), usage: target.info.usage.to_u64(), story }) }
         if devices.len() > before || target.role.kind == "HID++" { let _new = seen.insert(target.key.clone()) }
         if devices.len() > before { let _new = opened.insert(usb_id) }
     }
@@ -544,34 +587,49 @@ fn usb_strangers(devices: Vec<Device>) -> Vec<Stranger> needs { Usb, std.Unsafe 
     strangers(seen, devices)
 }
 
-/// The reports of an open interface, empty when the system does not tell.
-fn usb_reports(h: u64) -> Vec<HidReport> needs { Usb } {
+/// The description of its reports, empty when the system does not tell.
+fn usb_descriptor(h: u64) -> Vec<u8> needs { Usb } {
     let b = Vec.filled<u8>(4096, 0)
     let count = Usb.descriptor(h, mut b)
-    if count <= 0 { [] } else { hid_reports(b[..std.num.min(count.to_u64(), 4096)]) }
+    if count <= 0 { [] } else { b.slice(0, std.num.min(count.to_u64(), 4096)) }
 }
 
-/// What is known of one of them: its interfaces, whether they open, and the reports of those for settings.
-fn stranger_facts(id: str) -> str needs { Usb, std.Unsafe } {
+/// The reports of an open interface.
+fn usb_reports(h: u64) -> Vec<HidReport> needs { Usb } { hid_reports(usb_descriptor(h)) }
+
+fn hex_line(b: [u8]) -> str {
+    let out = ""
+    for x in b { out.push(hex_text(x.to_u64(), 2)) }
+    move out
+}
+
+fn usb_id_text(info: UsbInfo) -> str { "${hex_text(info.vid.to_u64(), 4)}:${hex_text(info.pid.to_u64(), 4)}" }
+
+/// How the last search went for it, call by call.
+fn unheard_facts(u: Unheard) -> str {
+    let calls = usb_calls(u.story)
+    let out = "${hex_text(u.page, 4)}/${u.usage} at the last search: ${if calls.is_empty() { "nothing to ask" } else { usb_reason(calls) }}\n"
+    for c in calls.slice(0, std.num.min(calls.len(), 12)) { out.push("  usb.${c.what}: ${usb_message(c)}${if c.result > 0 { ", ${c.result} bytes" } else { "" }}, ${c.ms} ms\n") }
+    move out
+}
+
+/// What is known of one of them: its interfaces, how the last search went, and the reports of those for settings. Sends it nothing:
+/// a device that answers late would be set up by a probe nobody asked for.
+fn stranger_facts(id: str, unheard: Vec<Unheard>) -> str needs { Usb, std.Unsafe } {
     let out = ""
     for line in usb_names().lines() { if line.starts_with(id) { out.push("$line\n") } }
+    for u in unheard { if u.id == id { out.push(unheard_facts(u)) } }
     let head = Usb.enumerate(0, 0)
     if head == 0 { return move out }
     defer Usb.free(head)
-    for t in usb_targets(head) {
-        if "${hex_text(t.info.vid.to_u64(), 4)}:${hex_text(t.info.pid.to_u64(), 4)}" != id { continue }
-        let h = usb_open(t.info)
-        let state = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { Usb.close(h); "opens" }
-        out.push("${hex_text(t.info.page.to_u64(), 4)}/${t.info.usage} ${t.role.kind}: $state\n")
-    }
     let cursor = head
     while cursor != 0 {
         let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
         cursor = info.next
-        if info.page < 0xff00 || "${hex_text(info.vid.to_u64(), 4)}:${hex_text(info.pid.to_u64(), 4)}" != id { continue }
+        if info.page < 0xff00 || usb_id_text(info) != id { continue }
         let h = usb_open(info)
-        let what = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { let list = usb_reports(h); Usb.close(h); reports_line(list) }
-        out.push("reports of ${hex_text(info.page.to_u64(), 4)}/${info.usage} interface ${info.interface_number}: $what\n")
+        let what = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { let list = usb_reports(h); let raw = usb_descriptor(h); Usb.close(h); "${reports_line(list)}\n  descriptor ${hex_text(info.page.to_u64(), 4)}/${info.usage}: ${hex_line(raw[..std.num.min(raw.len(), 600)])}" }
+        out.push("reports of ${hex_text(info.page.to_u64(), 4)}/${info.usage} interface ${info.interface_number}, version ${hex_text(info.release.to_u64(), 4)}: $what\n")
     }
     move out
 }
@@ -632,7 +690,8 @@ fn usb_check() -> str needs { Usb, std.Unsafe, std.sys.Clock } {
         Usb.close(h)
     }
     Usb.free(head)
-    let found = scan_devices(demo_devices(), [])
+    let unheard: Vec<Unheard> = []
+    let found = scan_devices(demo_devices(), [], mut unheard)
     for d in found.devices {
         let state = if d.online { "awake" } else { "asleep" }
         let stages = if num(d, "dpi_count") == 0 { "" } else { ", DPI stage ${num(d, "active_dpi_index") + 1} of ${num(d, "dpi_count")}, ${txt(d, "usb_kind")} ${hex_text(num(d, "mouse_id"), 4)}${if mouse_shines(d) { ", has a light" } else { "" }}" }
@@ -670,14 +729,14 @@ fn usb_open_mouse(d: Device) -> u64 needs { Usb, std.Unsafe } {
 // Besides the `DeviceCommand` names, mice take "PollStatus" for a light battery and state refresh.
 fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsafe, std.sys.Clock } {
     let path = txt(d, "usb_path")
-    if flag(d, "is_demo") || path.is_empty() { return false }
+    if flag(d, "is_demo") || path.is_empty() { usb_say("not sent: no real device"); return false }
     let kind = txt(d, "usb_kind")
     // Reading holds up the pointer, so an awake mouse is only read again from time to time while nobody uses it.
     let review = kind == "Shark" && op == "PollStatus"
     if review && (!d.online || flag(d, "unread") || std.sys.Clock.now() < num(d, "shark_read_at") + SHARK_REVIEW || usb_idle() < SHARK_IDLE_MS) { return true }
-    if !d.online && kind == "keyboard" && !(op is "PollStatus" | "SyncDeviceOnOpen") { return false }
+    if !d.online && kind == "keyboard" && !(op is "PollStatus" | "SyncDeviceOnOpen") { usb_say("not sent: asleep"); return false }
     let head = Usb.enumerate(num(d, "vendor_id").to_u16(), num(d, "usb_pid").to_u16())
-    if head == 0 { return false }
+    if head == 0 { usb_say("not sent: not plugged in"); return false }
     defer Usb.free(head)
     for target in usb_targets(head) {
         if target.path != path || target.role.kind != kind { continue }
@@ -696,5 +755,6 @@ fn device_send(mut d: Device, op: str, args: str) -> bool needs { Usb, std.Unsaf
         }
         return provide { MousePort.Hid } { mouse_usb_send(h, mut d, op, args) }
     }
+    usb_say("not sent: its interface is gone")
     false
 }

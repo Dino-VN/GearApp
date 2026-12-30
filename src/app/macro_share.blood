@@ -4,9 +4,9 @@ namespace gearapp
 
 /// The step list is `[key, 1 down | 0 up, ms]`, or `["text", ms for each key, ms]`: short enough to read and to edit by hand.
 const SHARE_VERSION: u64 = 1
-const SHARE_BYTES: u64 = 4000000
-const SHARE_MACROS: u64 = 500
-const SHARE_STEPS: u64 = 5000
+const SHARE_BYTES: u64 = 16000000
+const SHARE_MACROS: u64 = 5000
+const SHARE_STEPS: u64 = 20000
 const SHARE_NAME: u64 = 60
 
 fn share_text(macros: Vec<Macro>) -> str {
@@ -14,6 +14,7 @@ fn share_text(macros: Vec<Macro>) -> str {
     for m in macros {
         let steps: Vec<str> = []
         for one in m.steps {
+            if one.key == 0 && one.text.is_empty() { continue }
             if one.key == 0 { steps.push("[${std.json.encode(one.text)},${one.pace},${one.ms}]"); continue }
             steps.push("[${one.key},${if one.down { "1" } else { "0" }},${one.ms}]")
         }
@@ -92,7 +93,7 @@ fn MacroLibrary.take(mut lib: MacroLibrary, macros: Vec<Macro>) -> Vec<u64> {
     let out: Vec<u64> = []
     for m in macros {
         let same = false
-        for old in lib.macros { if old.name == m.name && old.mode == m.mode && old.times == m.times && old.fixed == m.fixed && old.steps == m.steps { same = true } }
+        for old in lib.macros { if (old.name == m.name || (has_name(lib, m.name) && is_copy_name(old.name, m.name))) && old.mode == m.mode && old.times == m.times && old.fixed == m.fixed && old.steps == m.steps { same = true } }
         if same { continue }
         let fresh = m.clone()
         let n: u64 = 2
@@ -100,6 +101,13 @@ fn MacroLibrary.take(mut lib: MacroLibrary, macros: Vec<Macro>) -> Vec<u64> {
         out.push(lib.add(move fresh))
     }
     move out
+}
+
+/// Whether it is the name with a number the app gave to a second one: "Copy (2)".
+fn is_copy_name(name: str, of: str) -> bool {
+    if of.is_empty() || !name.starts_with("$of (") || !name.ends_with(")") { return false }
+    let number = name[(of.len() + 2)..(name.len() - 1)].clone()
+    !number.is_empty() && plain_number(number)
 }
 
 fn has_name(lib: MacroLibrary, name: str) -> bool {
@@ -172,8 +180,12 @@ fn export_macros(mut s: State, all: bool) needs { FileSys, std.sys.Process, std.
     let chosen = (try ask_file(true, tr(s, "Xuất macro", "Export macro"), "$name.json"))
     match move chosen {
         .Ok(.Some(path)) => {
-            let to = if path.lower().ends_with(".json") { path.clone() } else { "$path.json" }
-            if (try std.sys.Fs.write_atomic(to, share_text(list))) is .Err(_) { announce(mut s, tr(s, "Không ghi được tệp này. Hãy chọn thư mục khác.", "Cannot write this file. Choose another folder."), true) }
+            // Nobody was asked about another file that has this name already.
+            let to = if path.lower().ends_with(".json") || (std.sys.Fs.exists("$path.json") ?? true) { path.clone() } else { "$path.json" }
+            let raw = share_text(list)
+            let left = if raw.len() > SHARE_BYTES { list.len() } else if shared_macros(raw) is .Some((_, bad)) { bad } else { list.len() }
+            if (try std.sys.Fs.write_atomic(to, raw)) is .Err(_) { announce(mut s, tr(s, "Không ghi được tệp này. Hãy chọn thư mục khác.", "Cannot write this file. Choose another folder."), true) }
+            else if left > 0 { announce(mut s, tr(s, "Đã lưu, nhưng $left macro quá dài nên GearApp không nhập lại được từ tệp này.", "Saved, but $left macros are too long for GearApp to import them from this file again."), true) }
             else { let file = last_part(to); show_toast(mut s, tr(s, "Đã lưu $file", "Saved $file")) }
         }
         .Ok(.None) => {}

@@ -21,16 +21,41 @@ fn shark_r(h: u64, target: u8, group: u8, cmd: u8, len: u8, data: [u8]) -> Vec<u
     frame[6] = cmd
     for i in 0..data.len() { frame[7 + i] = data[i] }
     for _try in 0..2u64 {
+        MousePort.tell(.Command(group.to_u64() * 256 + cmd.to_u64()))
         if MousePort.feature(h, frame) < 0 { continue }
         for _poll in 0..5u64 {
             MousePort.wait(25)
             let b = Vec.filled<u8>(SHARK_R_LEN, 0)
             let count = MousePort.get_feature(h, mut b)
             // 0xa1 is an answer; anything else means that the mouse is still busy, or asleep.
-            if count >= 16 && b[1] == 0xa1 && b[3] == target && b[5] == group && b[6] == cmd { return b.slice(7, SHARK_R_LEN) }
+            if count >= 16 && b[1] == 0xa1 && b[3] == target && b[5] == group && b[6] == cmd { MousePort.tell(.State(0)); return b.slice(7, std.num.min(count.to_u64(), SHARK_R_LEN)) }
         }
     }
     []
+}
+
+/// The DPI stages: profile, their number, then two DPI for each. Nothing unless they are whole: what is missing would be written as zeros.
+fn shark_r_stages(h: u64, d: Device) -> Vec<u8> needs { MousePort } {
+    let profile = mbyte(num(d, "profile_index") + 1)
+    let r = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
+    if r.len() < 2 || r[1] < 1 || r[1] > 6 || r.len() < 2 + mval(r, 1) * 4 || !(r[0] == 0 || r[0] == profile) { return [] }
+    move r
+}
+
+/// Their colors, behind the profile.
+fn shark_r_colors(h: u64, d: Device) -> Vec<u8> needs { MousePort } {
+    let r = shark_r_get(h, d, 2, 1, 19)
+    if r.len() < 19 || !(r[0] == 0 || mval(r, 0) == num(d, "profile_index") + 1) { return [] }
+    move r
+}
+
+/// The profile in use, counted from 1; 0 when the mouse does not tell.
+fn shark_r_profile(h: u64) -> u64 needs { MousePort } {
+    for _try in 0..2u64 {
+        let r = shark_r(h, 2, 0, 0x85, 1, [])
+        if !r.is_empty() && r[0] >= 1 && r[0] <= 4 { return mval(r, 0) }
+    }
+    0
 }
 
 fn shark_r_get(h: u64, d: Device, group: u8, cmd: u8, len: u8) -> Vec<u8> needs { MousePort } {
@@ -47,8 +72,8 @@ fn shark_r_put(h: u64, d: Device, group: u8, cmd: u8, data: [u8], ask: [u8]) -> 
     let query: Vec<u8> = [profile]
     for b in ask { query.push(b) }
     let now = shark_r(h, 2, group, cmd | 0x80, len, query)
-    if now.is_empty() { return false }
-    for i in 0..data.len() { if now[1 + i] != data[i] { return false } }
+    if now.len() <= data.len() { return false }
+    for i in 0..data.len() { if now[1 + i] != data[i] { MousePort.tell(.Fault("what is read back is another value")); return false } }
     true
 }
 
@@ -94,20 +119,23 @@ fn shark_r_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     d.n.insert("battery", battery)
     d.n.insert("charging", charging)
     d.t.insert("firmware", shark_r_version(h, 2))
-    shark_r_read(h, mut d)
+    // Without its settings it counts as asleep, and the next poll tries again.
+    if !shark_r_read(h, mut d, shark_r_profile(h)) { mouse_set_sleeping(mut d) }
     true
 }
 
-// Everything the active profile owns. What the mouse does not answer is not offered.
-fn shark_r_read(h: u64, mut d: Device) needs { MousePort } {
-    let profile = shark_r(h, 2, 0, 0x85, 1, [])
-    if !profile.is_empty() && profile[0] >= 1 && profile[0] <= 4 { d.n.insert("profile_index", mval(profile, 0) - 1) }
-    let stages = shark_r(h, 2, 1, 0x81, 10, [mbyte(num(d, "profile_index") + 1), 6])
-    if !stages.is_empty() && stages[1] >= 1 && stages[1] <= 6 {
+// Everything the active profile owns. What the mouse does not answer is not offered. `false` without the profile, which every edit names.
+fn shark_r_read(h: u64, mut d: Device, profile: u64) -> bool needs { MousePort } {
+    if profile == 0 { return false }
+    d.n.insert("profile_index", profile - 1)
+    let stages = shark_r_stages(h, d)
+    d.n.insert("dpi_count", 0)
+    if !stages.is_empty() {
         d.n.insert("dpi_count", mval(stages, 1))
         for k in 0..mval(stages, 1) { d.n.insert("dpi_$k", mbe(stages, 2 + k * 4)) }
     }
-    let colors = shark_r_get(h, d, 2, 1, 19)
+    let colors = shark_r_colors(h, d)
+    d.n.insert("colors_unread", mflag(colors.is_empty()))
     if !colors.is_empty() { for k in 0..num(d, "dpi_count") { d.n.insert("color_$k", mbe(colors, 1 + k * 3) * 256 + mval(colors, 3 + k * 3)) } }
     shark_r_read_state(h, mut d)
     let lod = shark_r_get(h, d, 1, 8, 2)
@@ -126,6 +154,7 @@ fn shark_r_read(h: u64, mut d: Device) needs { MousePort } {
         d.n.insert(missing.clone(), mflag(r.is_empty()))
         if !r.is_empty() { d.n.insert(key.clone(), mflag(r[1] != 0)) }
     }
+    true
 }
 
 // What the buttons on the mouse can change.
@@ -145,15 +174,15 @@ fn shark_r_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
         return true
     }
     if !d.online { return shark_r_probe(h, mut d) }
-    let profile = shark_r(h, 2, 0, 0x85, 1, [])
-    if !profile.is_empty() && profile[0] >= 1 && profile[0] <= 4 && mval(profile, 0) - 1 != num(d, "profile_index") { shark_r_read(h, mut d) } else { shark_r_read_state(h, mut d) }
+    let profile = shark_r_profile(h)
+    if profile > 0 && profile - 1 != num(d, "profile_index") { let _read = shark_r_read(h, mut d, profile) } else { shark_r_read_state(h, mut d) }
     true
 }
 
 fn shark_r_set_stage(h: u64, d: Device, k: u64, dpi: u64) -> bool needs { MousePort } {
     let profile = mbyte(num(d, "profile_index") + 1)
-    let old = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
-    if old.is_empty() || old[1] < 1 || old[1] > 6 || k >= mval(old, 1) { return false }
+    let old = shark_r_stages(h, d)
+    if old.is_empty() || k >= mval(old, 1) { return false }
     let count = mval(old, 1)
     // Horizontal and vertical DPI of each stage.
     let data = old.slice(0, 2 + count * 4)
@@ -163,15 +192,16 @@ fn shark_r_set_stage(h: u64, d: Device, k: u64, dpi: u64) -> bool needs { MouseP
     }
     data[0] = profile
     let _answer = shark_r(h, 2, 1, 1, mbyte(data.len()), data)
-    let now = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
-    !now.is_empty() && mbe(now, 2 + k * 4) == dpi
+    let now = shark_r_stages(h, d)
+    if now.len() < data.len() || now.slice(1, data.len()) != data.slice(1, data.len()) { MousePort.tell(.Fault("what is read back is another value")); return false }
+    true
 }
 
 fn shark_r_set_stages(h: u64, d: Device, a: MouseArgs) -> bool needs { MousePort } {
     let profile = mbyte(num(d, "profile_index") + 1)
-    let was = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
-    let colors = shark_r_get(h, d, 2, 1, 19)
-    if was.is_empty() || was[1] < 1 || was[1] > 6 || colors.is_empty() { return false }
+    let was = shark_r_stages(h, d)
+    let colors = shark_r_colors(h, d)
+    if was.is_empty() || colors.is_empty() { return false }
     let count = mval(was, 1)
     let n = a.stages.len()
     let old: Vec<u64> = [mbe(was, 2 + k * 4) for k in 0..count]
@@ -181,18 +211,19 @@ fn shark_r_set_stages(h: u64, d: Device, a: MouseArgs) -> bool needs { MousePort
         let from = stage_source(old, a.stages, k)
         let y = if from < count { mbe(was, 4 + from * 4) } else { a.stages[k] }
         for value in [a.stages[k], y] { data.push(mbyte(value / 256)); data.push(mbyte(value)) }
-        let rgb = color_bytes(a.colors[k])
+        // Colors that were never read are not those of the mouse.
+        let rgb = if flag(d, "colors_unread") && from < std.num.min(count, 6) { colors.slice(1 + from * 3, 4 + from * 3) } else { color_bytes(a.colors[k]) }
         for i in 0..3u64 { paint[k * 3 + i] = rgb[i] }
     }
     let _answer = shark_r(h, 2, 1, 1, mbyte(data.len()), data)
-    let now = shark_r(h, 2, 1, 0x81, 10, [profile, 6])
-    if now.is_empty() || now.slice(1, data.len()) != data.slice(1, data.len()) { return false }
+    let now = shark_r_stages(h, d)
+    if now.len() < data.len() || now.slice(1, data.len()) != data.slice(1, data.len()) { return false }
     if paint != colors.slice(1, 19) && !shark_r_put(h, d, 2, 1, paint, []) { return false }
     shark_r_put(h, d, 1, 2, [mbyte(a.stage_index + 1)], [])
 }
 
 fn shark_r_set_color(h: u64, d: Device, k: u64, color: Vec<u8>) -> bool needs { MousePort } {
-    let old = shark_r_get(h, d, 2, 1, 19)
+    let old = shark_r_colors(h, d)
     if old.is_empty() || k > 5 { return false }
     let data = old.slice(1, 19)
     for i in 0..3u64 { data[k * 3 + i] = color[i] }
@@ -201,6 +232,8 @@ fn shark_r_set_color(h: u64, d: Device, k: u64, color: Vec<u8>) -> bool needs { 
 
 fn shark_r_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     let on = mbyte(mflag(a.enabled))
+    // The mouse may have changed its profile since it was read; an edit belongs to the one that is shown.
+    if op != "SetProfile" && shark_r_profile(h) != num(d, "profile_index") + 1 { return false }
     match op {
         "SetStageDpi" => shark_r_set_stage(h, d, a.stage_index, a.dpi)
         "SetStageColor" => shark_r_set_color(h, d, a.stage_index, a.color)

@@ -17,6 +17,8 @@ fn tools_for(d: Device) -> Vec<Tool> {
     }
     if flag(d, "has_hall_effect") { return [Tool.Hall, Tool.Advanced, Tool.Keymap, Tool.Light, Tool.KeyPerf] }
     let proto = txt(d, "proto")
+    // Without VIA 3 this one has no way to tell its light anything.
+    if proto == "Zuoya" && num(d, "via", 11) != 11 { return [Tool.Keymap, Tool.KeyPerf] }
     if proto.starts_with("Aula") || proto.starts_with("Mchose") || proto == "Zuoya" || proto == "Ek308" { return [Tool.Keymap, Tool.Light, Tool.KeyPerf] }
     if flag(d, "supports_keymap") { return [Tool.Keymap, Tool.Light] }
     [Tool.Light]

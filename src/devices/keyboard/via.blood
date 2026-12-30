@@ -4,13 +4,14 @@ fn via_query(h:u64,body:Vec<u8>)->Vec<u8> needs {Usb} {
     if body.is_empty() || body.len()>32 { return [] }
     let pkt = Vec.filled<u8>(33,0)
     for i in 0..body.len() { pkt[1+i] = body[i] }
+    usb_tell(.Command(body[0].to_u64()))
     if Usb.write(h,pkt) != 33 { return [] }
     let reply = Vec.filled<u8>(33,0)
     for _i in 0..3u64 {
         let n = Usb.read(h,mut reply,100)
         if n < 32 { return [] }
         let off = if n == 33 && reply[0] == 0 { 1u64 } else { 0u64 }
-        if reply[off] == body[0] { return reply.slice(off,off+32) }
+        if reply[off] == body[0] { usb_tell(.State(0)); return reply.slice(off,off+32) }
     }
     []
 }
@@ -21,6 +22,7 @@ fn via_probe(h:u64,mut d:Device,demos:Snapshot)->bool needs {Usb} {
     if !kb_template(mut d,demos,"Zuoya","Zuoya GMK87") { return false }
     d.n.insert("via",reply[2].to_u64())
     d.rates = []
+    d.n.insert("polling_rate_hz",1000)
     if reply[2]==11 {
         let names: Vec<str> = ["brightness","mode","speed"]
         for i in 0..3u64 {

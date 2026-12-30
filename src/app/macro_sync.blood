@@ -15,13 +15,26 @@ fn Core.sync_macros(mut core: Core, mut s: State, only: u64, now: u64) -> Vec<st
     for d in devices { if macro_ready(d, s.demo) { ready.push(d.id.clone()) } }
     core.synced.retain { r => ready.contains(r.id) }
     if s.macros.links.is_empty() { return move out }
+    // What a device never confirmed counts as not written, unless it is on its way right now.
+    let again: Vec<(str, u64)> = []
+    for l in s.macros.links {
+        if !l.pending { continue }
+        let flying = false
+        for f in core.flights { if f.unit == l.device && (f.spot == l.slot || f.spot == EVERY_SPOT) { flying = true } }
+        if !flying { again.push((l.device.clone(), l.slot)) }
+    }
     for d in devices {
-        if !ready.contains(d.id) { continue }
+        if !ready.contains(d.id) || (only == 0 && (core.balked.lookup(d.id) ?? 0) > now) { continue }
+        // Its buttons are still those of the profile it leaves.
+        if !s.demo && core.switching(d.id, now) { continue }
         let wrote = false
         for m in s.macros.macros.clone() {
             if (only != 0 && m.id != only) || m.steps.is_empty() { continue }
-            for raw in macro_updates(s.macros, d, m) {
+            if only == 0 && !s.demo && s.macros.held.contains(m.id) { continue }
+            for raw in macro_updates(s.macros, d, m, [slot for (unit, slot) in again if unit == unit_id(d)]) {
                 let request = parse_request(raw)
+                // Each profile has its own.
+                stamp_profile(devices, mut request)
                 if core.synced.contains(request) { continue }
                 core.synced.push(request.clone())
                 core.request(mut s, move request, now)
@@ -36,11 +49,64 @@ fn Core.sync_macros(mut core: Core, mut s: State, only: u64, now: u64) -> Vec<st
 /// After "Save".
 fn Core.sync_saved(mut core: Core, mut s: State, id: u64, now: u64) {
     core.synced = []
+    // Also one no real device has now: an edit that waits, or one that is refused, may bring it back.
+    if s.demo && !s.macros.held.contains(id) { s.macros.held.push(id); s.effects.push(.SaveMacros) }
+    if !s.demo { s.macros.let_go(id) }
+    core.refresh_drafts(mut s, id, now)
     let done = core.sync_macros(mut s, id, now).len()
     let left = macro_away(s.macros, s.snapshot.devices, id, s.demo).len()
     let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu và cập nhật thiết bị", "Saved, device updated") } else { tr(s, "Đã lưu và cập nhật $done thiết bị", "Saved, $done devices updated") }
     if left > 0 { text = tr(s, "$text. $left cái chưa kết nối sẽ tự cập nhật sau", "$text. $left not connected, updated later") }
     show_toast(mut s, move text)
+}
+
+fn MacroLibrary.let_go(mut lib: MacroLibrary, id: u64) { lib.held.retain { one => one != id } }
+
+/// Keys and buttons that wait for "Apply" get the macro as it is saved now, and play it the way it says.
+fn Core.refresh_drafts(mut core: Core, mut s: State, id: u64, now: u64) {
+    let .Some(m) = s.macros.find(id) else { return }
+    let changed = false
+    for i in 0..s.drafts.len() {
+        let x = s.drafts[i].clone()
+        if !(x.request.op is "KbWriteMacro" | "SetButtonMacro") { continue }
+        let a = std.json.Value.parse(x.request.args) ?? continue
+        if arg(a, "macro_id") != id { continue }
+        for d in s.snapshot.devices {
+            if !x.fits(d) || macro_fit(s.macros, d, m) != .Fits { continue }
+            let slot = if d.kind == "mouse" { macro_target(x.request, 0) } else { arg(a, "macro_slot") }
+            s.drafts[i].request.args = parse_request(macro_write(s.macros, d, slot, m, false)).args
+            for k in 0..s.drafts.len() {
+                if s.drafts[k].fits(d) && played_slot(s.drafts[k].request) == .Some(slot) {
+                    let key = arg(std.json.Value.parse(s.drafts[k].request.args) ?? .Null, "matrix_index")
+                    s.drafts[k].request.args = "{\"matrix_index\":$key,\"entry\":${macro_bind_entry(d, m, slot)}}"
+                }
+            }
+            changed = true
+        }
+    }
+    if changed { core.reshow(mut s, now) }
+}
+
+/// The button "Update" of the page: without the edits that wait for "Apply".
+fn Core.sync_asked(mut core: Core, mut s: State, id: u64, device: str, now: u64) {
+    let .Some(m) = s.macros.find(id) else { return }
+    let devices = if s.demo { core.demo.devices.clone() } else { core.real.devices.clone() }
+    // The buttons that are shown may still be those of the profile it leaves.
+    for d in devices {
+        if s.demo || !(device.is_empty() || d.id == device) || !core.switching(d.id, now) { continue }
+        show_toast(mut s, tr(s, "Đang đọc hồ sơ mới. Hãy thử lại sau giây lát.", "Reading the new profile. Try again in a moment."))
+        return
+    }
+    // The other devices that have it were not asked for.
+    let others = false
+    for l in s.macros.links {
+        if l.id != id || l.device.starts_with("demo-") { continue }
+        let meant = device.is_empty()
+        for d in devices { if d.id == device && unit_id(d) == l.device { meant = true } }
+        if !meant { others = true }
+    }
+    if !others && !s.demo { s.macros.let_go(id) }
+    for d in devices { if (device.is_empty() || d.id == device) && macro_ready(d, s.demo) { for raw in macro_updates(s.macros, d, m) { core.request(mut s, parse_request(raw), now) } } }
 }
 
 /// After devices came or woke up.

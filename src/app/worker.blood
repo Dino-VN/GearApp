@@ -16,21 +16,28 @@ const RETRY_MOST: u64 = 3
 const STRANGER_POLL: u64 = 300_000 * MS
 const STRANGER_IDLE_MS: u64 = 60_000
 const LISTEN_POLL: u64 = 200 * MS
+const LOST_TIME: u64 = 30_000 * MS
 
 enum HidEvent {
     Scanning
     Devices { snapshot: Snapshot }
     /// The live position of a key, while `KbSetMagnetismReport` is on.
     Travel { id: str, um10: u64 }
-    /// A command the driver refused or the device did not accept.
-    Rejected { id: str, op: str, args: str }
+    /// A command the driver refused or the device did not accept. `usb`: how the talk with it went, see
+    /// app/usb_log.blood. `was`: the device as it was before.
+    Rejected { id: str, op: str, args: str, usb: str, was: Device }
+    /// A command about macros that went well.
+    Wrote { id: str, op: str, args: str }
+    /// A command that was not even tried: `moved` when the device is in another profile now, else because the macro
+    /// it plays was refused before.
+    Skipped { id: str, op: str, args: str, moved: bool }
     /// Mice or keyboards of known brands that stay out of the list although somebody uses the computer.
     Missing { id: str, why: str, facts: str }
     /// What is plugged in, for a report about a device that is not found.
     Plugged { list: str }
 }
 
-/// Keeps only the last of several edits of one setting between two barriers.
+/// Keeps only the last of several edits of one setting between two barriers, in its place: other edits may overlap with it.
 fn coalesce(raw: Vec<Request>) -> Vec<Request> {
     let out: Vec<Request> = []
     let keys: Vec<str> = []
@@ -44,9 +51,15 @@ fn coalesce(raw: Vec<Request>) -> Vec<Request> {
             epoch = out.len()
             continue
         }
-        let hit = false
-        for i in epoch..out.len() { if keys[i] == key { out[i] = request.clone(); hit = true } }
-        if !hit { out.push(request.clone()); keys.push(move key) }
+        let i = epoch
+        // A key that plays the macro was sent in between: it must not come before every write of that macro.
+        if request.op == "KbWriteMacro" {
+            let slot = arg(std.json.Value.parse(request.args) ?? .Null, "macro_slot")
+            for k in epoch..out.len() { if out[k].id == request.id && played_slot(out[k]) == .Some(slot) { i = out.len() } }
+        }
+        while i < out.len() { if keys[i] == key { let _ = try out.remove(i); let _ = try keys.remove(i) } else { i += 1 } }
+        out.push(request.clone())
+        keys.push(move key)
     }
     move out
 }
@@ -57,7 +70,15 @@ fn ignore_hid(requests: std.sync.Channel<Request>) {
 }
 
 /// The keyboard whose travel sensor is streaming; `h` is 0 when none is.
-struct LiveTravel { id: str = "", h: u64 = 0, um10: u64 = 0 }
+struct LiveTravel { id: str = "", h: u64 = 0, um10: u64 = 0, args: str = "" }
+
+/// Before the devices are looked for anew: the sensor is switched off, as nobody would read it. What to start again after.
+fn LiveTravel.pause(mut live: LiveTravel, mut devices: Vec<Device>) -> (str, str) needs { Usb, std.Unsafe, std.sys.Clock } {
+    let was = (live.id.clone(), live.args.clone())
+    for i in 0..devices.len() { if live.h != 0 && devices[i].id == live.id { let _ = device_send(mut devices[i], "KbSetMagnetismReport", "{\"enabled\":false}") } }
+    live.stop(mut devices)
+    was
+}
 
 fn LiveTravel.stop(mut live: LiveTravel, mut devices: Vec<Device>) needs { Usb } {
     if live.h != 0 { Usb.close(live.h) }
@@ -72,7 +93,7 @@ fn LiveTravel.start(mut live: LiveTravel, mut devices: Vec<Device>, i: u64, op: 
     if h == 0 { return true }
     if !device_send(mut devices[i], op, args) { Usb.close(h); return false }
     devices[i].n.insert("sensor_attached", 1)
-    live = LiveTravel { id: devices[i].id.clone(), h }
+    live = LiveTravel { id: devices[i].id.clone(), h, args: args.clone() }
     true
 }
 
@@ -164,8 +185,11 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     let _ = events.send(.Scanning)
     let mark = usb_mark()
     let seen = usb_topology()
-    let snapshot = scan_devices(templates, [])
+    let unheard: Vec<Unheard> = []
+    let snapshot = scan_devices(templates, [], mut unheard)
     let live = LiveTravel {}
+    // What to switch on again once a keyboard is read after a look for devices: its id and how.
+    let resume = ("", "")
     let _ = events.send(.Devices { snapshot: snapshot.clone() })
     let ears = tune([], snapshot.devices)
     let next_listen = std.sys.Clock.now() + LISTEN_POLL
@@ -179,6 +203,13 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     let next_retry = std.sys.Clock.now() + RETRY_WAIT
     let next_strangers = std.sys.Clock.now() + STRANGER_POLL
     let strange: Vec<str> = []
+    // Those the main loop heard of: asking them again tells nothing new.
+    let told: Vec<str> = []
+    // How many commands went well and how many did not, by device.
+    let done: Map<str, u64> = Map.new()
+    let failed: Map<str, u64> = Map.new()
+    // Macros that did not get there: "device|place" and when. Keys that were to play them stay as they are.
+    let lost: Map<str, u64> = Map.new()
     loop {
         let raw: Vec<Request> = []
         let closed = false
@@ -208,7 +239,16 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             }
             changed = true
         }
-        if live.h != 0 && !closed && !live.read(mut snapshot.devices, events) { live.stop(mut snapshot.devices); rescan = true }
+        if !resume.0.is_empty() && !closed {
+            let there = false
+            for i in 0..snapshot.devices.len() {
+                if snapshot.devices[i].id != resume.0 { continue }
+                there = !snapshot.devices[i].online || wants_load(snapshot.devices[i])
+                if !there { let _ = live.start(mut snapshot.devices, i, "KbSetMagnetismReport", resume.1); changed = true }
+            }
+            if !there { resume = ("", "") }
+        }
+        if live.h != 0 && !closed && !live.read(mut snapshot.devices, events) { rescan = true }
         for request in coalesce(raw) {
             if request.op == "RescanAll" {
                 let _ = events.send(.Scanning)
@@ -222,17 +262,42 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
                 if snapshot.devices[i].id != request.id { continue }
                 known = true
                 changed = true
-                if request.op == "KbSetMagnetismReport" {
-                    let on = request.args.contains("true")
-                    let done = if on { live.start(mut snapshot.devices, i, request.op, request.args) } else { live.h == 0 || device_send(mut snapshot.devices[i], request.op, request.args) }
-                    if !on { live.stop(mut snapshot.devices) }
-                    if !done { let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone() }) }
+                let mark = maker_mark(snapshot.devices[i])
+                let other = !request.who.is_empty() && !mark.is_empty() && request.who != mark
+                if other || (request.profile != ANY_PROFILE && request.profile != num(snapshot.devices[i], "profile_index")) {
+                    let _ = events.send(.Skipped { id: request.id.clone(), op: request.op.clone(), args: request.args.clone(), moved: true })
                     continue
                 }
-                if !device_send(mut snapshot.devices[i], request.op, request.args) {
+                if played_slot(request) is .Some(slot) && std.sys.Clock.now() < (lost.get("${request.id}|$slot") ?? 0) {
+                    let _ = events.send(.Skipped { id: request.id.clone(), op: request.op.clone(), args: request.args.clone(), moved: false })
+                    continue
+                }
+                // As it was before: what is asked for may never arrive.
+                let was = snapshot.devices[i].clone()
+                Usb.begin()
+                if request.op == "KbSetMagnetismReport" {
+                    let on = request.args.contains("true")
+                    let went = if on { live.start(mut snapshot.devices, i, request.op, request.args) } else { live.h == 0 || device_send(mut snapshot.devices[i], request.op, request.args) }
+                    if !on { live.stop(mut snapshot.devices) }
+                    resume = ("", "")
+                    let story = usb_story()
+                    if !went { let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone(), usb: story, was }) }
+                    continue
+                }
+                let went = device_send(mut snapshot.devices[i], request.op, request.args)
+                let story = usb_story()
+                if went { done.insert(request.id.clone(), (done.get(request.id) ?? 0) + 1) }
+                if request.op == "KbWriteMacro" {
+                    let place = "${request.id}|${arg(std.json.Value.parse(request.args) ?? .Null, "macro_slot")}"
+                    if went { let _ = lost.remove(place) } else { lost.insert(place, std.sys.Clock.now() + LOST_TIME) }
+                }
+                if went && request.op is "KbWriteMacro" | "SetButtonMacro" | "SetButtonBinding" | "KbFactoryReset" | "SetProfile" { let _ = events.send(.Wrote { id: request.id.clone(), op: request.op.clone(), args: request.args.clone() }) }
+                if !went {
                     // Drivers without a refresh of their own are read again by a full scan.
                     if request.op is "RefreshDevice" | "SyncDeviceOnOpen" { rescan = true; if request.op == "RefreshDevice" { everything = true }; continue }
-                    let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone() })
+                    failed.insert(request.id.clone(), (failed.get(request.id) ?? 0) + 1)
+                    let tally = tally_line(done.get(request.id) ?? 0, failed.get(request.id) ?? 0)
+                    let _ = events.send(.Rejected { id: request.id.clone(), op: request.op.clone(), args: request.args.clone(), usb: "$tally$story", was })
                 } else if snapshot.devices[i].kind == "keyboard" {
                     let _ = apply_command(mut snapshot.devices[i], request.op, request.args)
                     if (request.op is "KbFactoryReset" | "SetProfile") && !kb_reads(snapshot.devices[i]) { rescan = true }
@@ -288,7 +353,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             if !barred && usb_idle() < STRANGER_IDLE_MS {
                 let now_strange: Vec<str> = []
                 for one in usb_strangers(snapshot.devices) {
-                    if strange.contains(one.id) { let _ = events.send(.Missing { id: one.id.clone(), why: one.why.clone(), facts: stranger_facts(one.id) }) }
+                    if strange.contains(one.id) && !told.contains(one.id) { told.push(one.id.clone()); let _ = events.send(.Missing { id: one.id.clone(), why: one.why.clone(), facts: stranger_facts(one.id, unheard) }) }
                     now_strange.push(one.id.clone())
                 }
                 strange = move now_strange
@@ -333,10 +398,11 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
             }
         }
         if rescan {
-            live.stop(mut snapshot.devices)
+            let was = live.pause(mut snapshot.devices)
+            if !was.0.is_empty() { resume = move was }
             seen = usb_topology()
             let before = std.mem.take(mut snapshot.devices)
-            snapshot = scan_devices(templates, if everything { [] } else { before })
+            snapshot = scan_devices(templates, if everything { [] } else { before }, mut unheard)
             scan_remember(mut snapshot.devices, before)
             ears = tune(move ears, snapshot.devices)
             next_topology = std.sys.Clock.now() + TOPOLOGY_POLL
@@ -358,6 +424,8 @@ enum UpdateEvent {
     PasswordMissing { release: gearapp.updater.ReleaseInfo, cancelled: bool }
     /// Somebody waits for what became of the report.
     Reported { code: str, text: str, end: Outcome }
+    /// One of the app itself that could not be stored, so its code leads nowhere.
+    NotKept { code: str }
     News { news: Option<News> }
     NewsFailed
 }
@@ -369,7 +437,9 @@ fn fetch_news(version: str, temp: str) -> UpdateEvent needs { std.sys.Process, s
     .News { news: read_news(reply.status, std.text.from_utf8_lossy(reply.body)) }
 }
 
-fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<UpdateEvent>, temp: str, home: str, reports: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+/// `folders`: what `private_folders` says. `prefs`: where the settings are.
+fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<UpdateEvent>, temp: str, home: str, folders: str, reports: str, prefs: str) needs { ReportSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    renew_reports(reports, folders)
     loop {
         let job = jobs.recv() ?? return
         let event = match job {
@@ -387,14 +457,17 @@ fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<Updat
                 } else { UpdateEvent.InstallFailed { message, detail } }
             }
             .Report { report, own } => {
-                write_report(report, reports, home)
+                // It may have waited behind a download while somebody switched the reports off.
+                let own = own && gearapp.settings.may_report(prefs)
+                if report.kind != .User && !own { send_reports(reports, false); continue }
+                if !write_report(report, reports, folders) && report.kind != .User { let _ = events.send(.NotKept { code: report_code(report.id) }); continue }
                 // The one somebody waits for goes first and does not pay for another.
                 let end = send_file(reports, report_file(report))
                 if report.kind == .User { let _ = events.send(.Reported { code: report_code(report.id), text: report.text.clone(), end }) }
                 if end != .Waits { send_reports(reports, own) }
                 continue
             }
-            .SendReports { own } => { send_reports(reports, own); continue }
+            .SendReports { own } => { send_reports(reports, own && gearapp.settings.may_report(prefs)); continue }
         }
         let _ = events.send(move event)
     }

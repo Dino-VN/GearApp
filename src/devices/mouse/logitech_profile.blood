@@ -5,14 +5,24 @@ namespace gearapp
 
 struct LogiProfile {
     raw: Vec<u8> = []
+    /// Where it is written to.
+    sector: u64 = 0
     enabled: bool = false
     from_rom: bool = false
+    /// What is in its sector is neither a profile nor empty: it may be shown, but nothing is made of it.
+    damaged: bool = false
+    /// It is in `sector` for sure, so the directory may lead there.
+    written: bool = false
 }
 
 struct LogiMemory {
     profiles: Vec<LogiProfile> = []
     fresh_directory: bool = false
+    /// The directory as the mouse has it.
+    directory: Vec<u8> = []
 }
+
+const LOGI_NO_PROFILE: u64 = 255
 
 // CRC-CCITT, seed 0xffff, polynomial 0x1021.
 fn crc_ccitt(data: [u8]) -> u64 {
@@ -40,7 +50,13 @@ fn logi_seal(mut sector: Vec<u8>) {
     sector[end + 1] = mbyte(crc)
 }
 
-// Sector address * 2 + enabled per profile; nothing for a factory-fresh directory.
+/// Nothing was ever written there.
+fn logi_erased(sector: [u8]) -> bool {
+    for b in sector { if b != sector[0] { return false } }
+    !sector.is_empty() && (sector[0] == 0xff || sector[0] == 0)
+}
+
+// Sector address * 2 + enabled per profile; nothing for a factory-fresh directory, or a damaged one.
 fn logi_parse_directory(sector: [u8], count: u64) -> Vec<u64> {
     if !logi_crc_valid(sector) { return [] }
     let entries: Vec<u64> = []
@@ -50,20 +66,43 @@ fn logi_parse_directory(sector: [u8], count: u64) -> Vec<u64> {
         entries.push(addr * 2 + mflag(sector[i * 4 + 2] != 0))
     }
     if entries.is_empty() { return [] }
-    while entries.len() < count { entries.push((entries.len() + 1) * 2) }
+    while entries.len() < count { entries.push(logi_free_sector(entries, entries.len()) * 2) }
     move entries
 }
 
-fn logi_directory(profiles: [LogiProfile], size: u64) -> Vec<u8> {
+/// A sector for profile `i`: its own number, or the first one that no other profile has.
+fn logi_free_sector(entries: [u64], i: u64) -> u64 {
+    let taken: Vec<u64> = []
+    for k in 0..entries.len() { if k != i { taken.push(entries[k] / 2) } }
+    if !taken.contains(i + 1) { return i + 1 }
+    for sector in 1..6u64 { if !taken.contains(sector) { return sector } }
+    i + 1
+}
+
+/// `old`: the directory as it was, empty for a factory-fresh one. What the app does not know in it stays.
+fn logi_directory(profiles: [LogiProfile], size: u64, old: [u8] = []) -> Vec<u8> {
     let sector = Vec.filled<u8>(size, 0xff)
-    for i in 0..profiles.len() {
-        sector[i * 4] = 0
-        sector[i * 4 + 1] = mbyte(i + 1)
-        sector[i * 4 + 2] = mbyte(mflag(profiles[i].enabled))
-        sector[i * 4 + 3] = 0
+    let known = 0u64
+    if old.len() == size {
+        sector = old.to_vec()
+        while known < profiles.len() && mbe(old, known * 4) != 0xffff { known += 1 }
     }
-    sector[profiles.len() * 4 + 2] = 0
-    sector[profiles.len() * 4 + 3] = 0
+    for i in 0..profiles.len() {
+        // One that was not written stays where it is, perhaps in a factory copy.
+        if i < known && !profiles[i].written { continue }
+        let at = if profiles[i].sector == 0 { i + 1 } else { profiles[i].sector }
+        sector[i * 4] = mbyte(at / 256)
+        sector[i * 4 + 1] = mbyte(at)
+        let on = profiles[i].enabled && (profiles[i].written || !profiles[i].from_rom)
+        if i >= known || (sector[i * 4 + 2] != 0) != on { sector[i * 4 + 2] = mbyte(mflag(on)) }
+        if i >= known { sector[i * 4 + 3] = 0 }
+    }
+    if known < profiles.len() {
+        sector[profiles.len() * 4] = 0xff
+        sector[profiles.len() * 4 + 1] = 0xff
+        sector[profiles.len() * 4 + 2] = 0
+        sector[profiles.len() * 4 + 3] = 0
+    }
     logi_seal(mut sector)
     move sector
 }
@@ -73,11 +112,20 @@ fn logi_read_sector(link: LogiLink, f: u8, sector: u64, size: u64) -> Vec<u8> ne
     let data: Vec<u8> = []
     while data.len() < size {
         let at = std.num.min(data.len(), size - 16)
-        let part = hidpp(link, f, 5, [mbyte(sector / 256), mbyte(sector), mbyte(at / 256), mbyte(at)], 450)
-        if part.is_empty() { return [] }
+        let part = hidpp_ask(link, f, 5, [mbyte(sector / 256), mbyte(sector), mbyte(at / 256), mbyte(at)], 450)
+        // Bytes that did not come are not zeros.
+        if part.len() < 16 { return [] }
         for i in (data.len() - at)..16 { data.push(part[i]) }
     }
     move data
+}
+
+/// A sector that is damaged only once was damaged on the way: what is made of it must not be written over the good one.
+fn logi_read_twice(link: LogiLink, f: u8, sector: u64, size: u64) -> Vec<u8> needs { MousePort } {
+    let first = logi_read_sector(link, f, sector, size)
+    if first.is_empty() || logi_crc_valid(first) { return move first }
+    let again = logi_read_sector(link, f, sector, size)
+    if logi_crc_valid(again) || again == first { again } else { [] }
 }
 
 fn logi_write_sector(link: LogiLink, f: u8, sector: u64, data: [u8]) -> bool needs { MousePort } {
@@ -92,23 +140,32 @@ fn logi_write_sector(link: LogiLink, f: u8, sector: u64, data: [u8]) -> bool nee
     !hidpp(link, f, 8, [], 800).is_empty()
 }
 
+/// `LOGI_NO_PROFILE` when the mouse does not tell.
 fn logi_current_profile(link: LogiLink, f: u8, id: u64, count: u64) -> u64 needs { MousePort } {
     let r = hidpp(link, f, 4, [], 350)
-    if r.is_empty() { return 0 }
+    if r.is_empty() { return LOGI_NO_PROFILE }
     let index = mval(r, 1)
     // Every one but the G502 Proteus Core counts profiles from 1.
     if id != 0xc07d && index > 0 { index -= 1 }
-    std.num.min(index, std.num.max(count, 1) - 1)
+    if index < count { index } else { LOGI_NO_PROFILE }
 }
 
-fn logi_load_profile(link: LogiLink, f: u8, entry: u64, index: u64, active: u64, shape: LogiShape) -> LogiProfile needs { MousePort } {
+/// The profile, or the factory copy when it has none. Without bytes when it cannot be read: only the mouse may say that there is nothing.
+fn logi_load_profile(link: LogiLink, f: u8, entries: [u64], index: u64, active: u64, shape: LogiShape) -> LogiProfile needs { MousePort } {
+    let entry = if entries.is_empty() { 0u64 } else { entries[index] }
     let addr = entry / 2
+    // The factory copies cannot be written.
+    let sector = if addr > 0 && addr < 0x100 { addr } else { logi_free_sector(entries, index) }
+    let damaged = false
     if addr != 0 && addr != 0xffff {
-        let raw = logi_read_sector(link, f, addr, shape.size)
-        if logi_crc_valid(raw) { return LogiProfile { raw, enabled: entry % 2 == 1 } }
+        let raw = logi_read_twice(link, f, addr, shape.size)
+        if raw.is_empty() { return LogiProfile {} }
+        if logi_crc_valid(raw) { return LogiProfile { raw, sector, enabled: entry % 2 == 1, from_rom: addr >= 0x100 } }
+        // A factory copy cannot be repaired, and not every mouse seals it.
+        damaged = addr < 0x100 && !logi_erased(raw)
     }
     let rom = if index + 1 > std.num.max(shape.roms, 1) { 1u64 } else { index + 1 }
-    LogiProfile { raw: logi_read_sector(link, f, 0x100 + rom, shape.size), enabled: index == active || index == 0, from_rom: true }
+    LogiProfile { raw: logi_read_twice(link, f, 0x100 + rom, shape.size), sector, enabled: index == active || index == 0, from_rom: true, damaged }
 }
 
 struct LogiShape { count: u64 = 0, roms: u64 = 0, size: u64 = 256 }
@@ -126,44 +183,54 @@ fn logi_shape(link: LogiLink, f: u8) -> LogiShape needs { MousePort } {
 
 // Empty when any sector cannot be read: a partial view must never be written back.
 fn logi_load_memory(link: LogiLink, f: u8, shape: LogiShape, active: u64) -> LogiMemory needs { MousePort } {
-    let sector = logi_read_sector(link, f, 0, shape.size)
+    let sector = logi_read_twice(link, f, 0, shape.size)
     if sector.is_empty() { return LogiMemory {} }
+    if !logi_crc_valid(sector) && !logi_erased(sector) {
+        // Made anew it would leave out profiles that may still be there.
+        MousePort.tell(.Fault("the list of profiles in the mouse is damaged"))
+        return LogiMemory {}
+    }
     let entries = logi_parse_directory(sector, shape.count)
-    let memory = LogiMemory { fresh_directory: entries.is_empty() }
+    let memory = LogiMemory { fresh_directory: entries.is_empty(), directory: if entries.is_empty() { [] } else { sector } }
     for i in 0..shape.count {
-        let entry = if entries.is_empty() { 0u64 } else { entries[i] }
-        let profile = logi_load_profile(link, f, entry, i, active, shape)
+        let profile = logi_load_profile(link, f, entries, i, active, shape)
         if profile.raw.len() != shape.size { return LogiMemory {} }
         memory.profiles.push(move profile)
     }
     move memory
 }
 
-// Raw bytes of a profile that is enabled and intact in flash; anything else needs a directory write.
-fn logi_load_ready(link: LogiLink, f: u8, shape: LogiShape, index: u64) -> Vec<u8> needs { MousePort } {
+// A profile that is enabled and intact in flash, without bytes otherwise: anything else needs a directory write.
+fn logi_load_ready(link: LogiLink, f: u8, shape: LogiShape, index: u64) -> LogiProfile needs { MousePort } {
     let entries = logi_parse_directory(logi_read_sector(link, f, 0, shape.size), shape.count)
-    if index >= entries.len() || entries[index] % 2 == 0 { return [] }
-    let raw = logi_read_sector(link, f, entries[index] / 2, shape.size)
-    if logi_crc_valid(raw) { raw } else { [] }
+    if index >= entries.len() || entries[index] % 2 == 0 { return LogiProfile {} }
+    let sector = entries[index] / 2
+    if sector == 0 || sector >= 0x100 { return LogiProfile {} }
+    let raw = logi_read_sector(link, f, sector, shape.size)
+    if logi_crc_valid(raw) { LogiProfile { raw, sector, enabled: true } } else { LogiProfile {} }
 }
 
 enum LogiSync { Synced, Unsupported, Failed }
 
 // Switches the mouse to onboard mode if needed, then mirrors the active profile into the snapshot.
 fn logi_sync_memory(link: LogiLink, mut d: Device) -> LogiSync needs { MousePort } {
-    let f = logi_feature(link, 0x8100)
+    // Silence is not a no: a mouse with a memory must not be taken for one without.
+    let place = hidpp(link, 0, 0, [0x81, 0], 350)
+    if place.is_empty() { return .Failed }
+    let f = place[0]
     if f == 0 { return .Unsupported }
-    let shape = logi_shape(link, f)
+    let told = hidpp(link, f, 0, [], 400)
+    if told.is_empty() { return .Failed }
+    let shape = logi_parse_shape(told)
     if shape.count == 0 { return .Unsupported }
     let mode = hidpp(link, f, 2, [], 350)
     if mode.is_empty() { return .Failed }
     if mode[0] != 1 && hidpp(link, f, 1, [1], 450).is_empty() { return .Failed }
     let active = logi_current_profile(link, f, num(d, "hidpp_id"), shape.count)
-    let sector = logi_read_sector(link, f, 0, shape.size)
+    if active == LOGI_NO_PROFILE { return .Failed }
+    let sector = logi_read_twice(link, f, 0, shape.size)
     if sector.is_empty() { return .Failed }
-    let entries = logi_parse_directory(sector, shape.count)
-    let entry = if entries.is_empty() { 0u64 } else { entries[active] }
-    let profile = logi_load_profile(link, f, entry, active, active, shape)
+    let profile = logi_load_profile(link, f, logi_parse_directory(sector, shape.count), active, active, shape)
     if profile.raw.len() != shape.size { return .Failed }
     d.n.insert("profile_count", shape.count)
     d.n.insert("profile_index", active)
@@ -261,14 +328,16 @@ fn logi_edit_sector(mut raw: Vec<u8>, op: str, a: MouseArgs) -> bool {
 
 // Writes profile `index`, plus the directory (and every enabled profile of a factory-fresh one).
 fn logi_commit(link: LogiLink, f: u8, mut memory: LogiMemory, index: u64) -> bool needs { MousePort } {
+    if memory.profiles[index].damaged { MousePort.tell(.Fault("profile ${index + 1} in the mouse is damaged")); return false }
     let directory = memory.fresh_directory || !memory.profiles[index].enabled || memory.profiles[index].from_rom
     memory.profiles[index].enabled = true
     for i in 0..memory.profiles.len() {
-        if i != index && !(memory.fresh_directory && memory.profiles[i].enabled) { continue }
+        if i != index && !(memory.fresh_directory && memory.profiles[i].enabled && !memory.profiles[i].damaged) { continue }
         logi_seal(mut memory.profiles[i].raw)
-        if !logi_write_sector(link, f, i + 1, memory.profiles[i].raw) { return false }
+        if !logi_write_sector(link, f, memory.profiles[i].sector, memory.profiles[i].raw) { return false }
+        memory.profiles[i].written = true
     }
-    !directory || logi_write_sector(link, f, 0, logi_directory(memory.profiles, memory.profiles[index].raw.len()))
+    !directory || logi_write_sector(link, f, 0, logi_directory(memory.profiles, memory.profiles[index].raw.len(), memory.directory))
 }
 
 fn logi_edit_for(mut raw: Vec<u8>, d: Device, op: str, a: MouseArgs) -> bool {
@@ -281,11 +350,11 @@ fn logi_edit_for(mut raw: Vec<u8>, d: Device, op: str, a: MouseArgs) -> bool {
 fn logi_edit_profile(link: LogiLink, f: u8, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     let shape = logi_shape(link, f)
     let index = num(d, "profile_index")
-    let raw = logi_load_ready(link, f, shape, index)
-    if !raw.is_empty() {
-        if !logi_edit_for(mut raw, d, op, a) { return false }
-        logi_seal(mut raw)
-        return logi_write_sector(link, f, index + 1, raw)
+    let ready = logi_load_ready(link, f, shape, index)
+    if !ready.raw.is_empty() {
+        if !logi_edit_for(mut ready.raw, d, op, a) { return false }
+        logi_seal(mut ready.raw)
+        return logi_write_sector(link, f, ready.sector, ready.raw)
     }
     let memory = logi_load_memory(link, f, shape, index)
     if index >= memory.profiles.len() { return false }
@@ -295,7 +364,7 @@ fn logi_edit_profile(link: LogiLink, f: u8, d: Device, op: str, a: MouseArgs) ->
 
 /// Whether profile `index` already has this light.
 fn logi_led_kept(link: LogiLink, f: u8, index: u64, entry: [u8]) -> bool needs { MousePort } {
-    let raw = logi_load_ready(link, f, logi_shape(link, f), index)
+    let raw = logi_load_ready(link, f, logi_shape(link, f), index).raw
     if raw.is_empty() { return false }
     for i in 0..LOGI_LED_SIZE * 4 { if raw[LOGI_LED_AT + i] != entry[i % LOGI_LED_SIZE] { return false } }
     true
@@ -304,7 +373,7 @@ fn logi_led_kept(link: LogiLink, f: u8, index: u64, entry: [u8]) -> bool needs {
 fn logi_select_profile(link: LogiLink, f: u8, d: Device, target: u64) -> bool needs { MousePort } {
     let shape = logi_shape(link, f)
     if target >= shape.count { return false }
-    if logi_load_ready(link, f, shape, target).is_empty() {
+    if logi_load_ready(link, f, shape, target).raw.is_empty() {
         let memory = logi_load_memory(link, f, shape, num(d, "profile_index"))
         if target >= memory.profiles.len() || !logi_commit(link, f, mut memory, target) { return false }
     }

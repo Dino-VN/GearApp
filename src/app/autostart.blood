@@ -45,8 +45,36 @@ pub fn apply(enabled: bool, start_minimized: bool) needs { std.sys.Env, std.sys.
     } catch { std.sys.IoError { path: p, .. } => fail AutostartError.Io { path: p } }
 }
 
+/// Brings an entry up to date that starts a copy which is gone: GearApp was moved into Applications, or the folder
+/// renamed. One that starts another copy that is still there stays.
+pub fn repair(start_minimized: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, gearapp.winreg.RegSys } {
+    if std.os.target() is .Windows { return }
+    let .Some(path) = entry_path() else { return }
+    let .Some(old) = registered(std.sys.Fs.read_text(path) ?? "") else { return }
+    let exe = std.sys.Process.self_path() ?? return
+    if old == exe || (std.sys.Fs.exists(old) ?? true) && !(std.os.target() is .MacOs && exe.contains("/Applications/") && !old.contains("/Applications/")) { return }
+    let _ = try apply(true, start_minimized)
+}
+
+/// The program an entry of `launch_agent` or `desktop_entry` starts.
+pub fn registered(entry: str) -> Option<str> {
+    if (try std.text.split_once(entry, "<array>")) is .Ok(pair) {
+        if (try std.text.split_once(pair.after, "<string>")) is .Ok(first) {
+            if (try std.text.split_once(first.after, "</string>")) is .Ok(one) {
+                return .Some(one.before.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+            }
+        }
+        return .None
+    }
+    if (try std.text.split_once(entry, "Exec=\"")) is .Ok(pair) {
+        // Names with signs the format has to mark are left alone.
+        if (try std.text.split_once(pair.after, "\"")) is .Ok(one) { if !one.before.contains("\\") && !one.before.contains("%") { return .Some(one.before) } }
+    }
+    .None
+}
+
 fn disable() needs { std.sys.Env, std.sys.Fs, gearapp.winreg.RegSys } fails { AutostartError } {
-    if std.os.target() is .Windows { let _ = gearapp.winreg.delete(RUN_KEY, RUN_VALUE); return }
+    if std.os.target() is .Windows { if !gearapp.winreg.delete(RUN_KEY, RUN_VALUE) && gearapp.winreg.has_string(RUN_KEY, RUN_VALUE) { fail .Registry }; return }
     let .Some(path) = entry_path() else { return }
     if !(std.sys.Fs.exists(path) ?? false) { return }
     try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { path: p, .. } => fail AutostartError.Io { path: p } }

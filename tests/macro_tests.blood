@@ -193,12 +193,16 @@ test "a keyboard that was away gets the saved macro when it comes back" {
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 5000 * MS)
     assert core.synced.len() == 2
     // A write that failed is tried again after the next plug.
-    core.on_hid(mut s, .Rejected { id: "kb-real", op: "KbWriteMacro", args: "{}" }, 5001 * MS)
-    assert s.macros.links.len() == 1 && s.macros.links[0].data == "?"
+    let refused = core.flights[0].request.clone()
+    core.on_hid(mut s, .Rejected { id: "kb-real", op: "KbWriteMacro", args: refused.args.clone(), usb: "", was: Device {} }, 5001 * MS)
+    assert core.flights.is_empty() && s.macros.links.len() == 1 && s.macros.links[0].pending
     core.on_devices(mut s, Snapshot {}, 5002 * MS)
     s.demo = false
     core.on_devices(mut s, Snapshot { devices: [board.clone()] }, 9000 * MS)
-    assert s.macros.links[0].data == macro_data(s.macros.macros[0])
+    assert s.macros.links[0].data == macro_data(s.macros.macros[0]) && core.flights.len() == 1
+    let again = core.flights[0].request.clone()
+    core.on_hid(mut s, .Wrote { id: "kb-real", op: "KbWriteMacro", args: again.args.clone() }, 9001 * MS)
+    assert core.flights.is_empty() && !s.macros.links[0].pending
 }
 
 test "a mouse button gets a macro, keeps it up to date and has its own for every profile" {

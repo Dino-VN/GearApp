@@ -6,7 +6,7 @@ struct Options {
     relaunch: bool = false
     reports: bool = true
     hang: bool = false
-    size: ui.app.Size = ui.app.Size.new(1000.0, 701.0)
+    size: ui.Size = ui.Size.new(1000.0, 701.0)
     setup: TestSetup = TestSetup {}
 }
 
@@ -28,33 +28,35 @@ fn read_options() -> Options needs { std.sys.Env } {
         if parts.len() == 2 {
             let w = std.num.parse_u64(parts[0]) ?? 1000
             let h = std.num.parse_u64(parts[1]) ?? 701
-            o.size = ui.app.Size.new(w.to_f32(), h.to_f32())
+            o.size = ui.Size.new(w.to_f32(), h.to_f32())
         }
     }
     move o
 }
 
-fn shell(s: State, size: ui.app.Size, mut sh: ui.app.Shell<u8, Msg>) {
+fn shell(s: State, size: ui.Size, mut sh: ui.app.Shell<u8, Msg>) {
     // The capacities grow on their own; larger ones only reserve memory.
-    let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.app.Size.new(1000.0, 701.0)) }
+    let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.Size.new(1000.0, 701.0)) }
     // On macOS the frame has to match: the buttons of a dark one can't be seen on a light header once the window is behind another.
     let theme = if is_dark(s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, theme, capacity: 1024 })
     sh.on_close(.Hide)
     if s.intro.on() {
-        let stage = ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(START_W + 2.0 * START_ROOM, START_H + 2.0 * START_ROOM) }
+        let stage = ui.app.WindowKind.OverlayHud { size: ui.Size.new(START_W + 2.0 * START_ROOM, START_H + 2.0 * START_ROOM) }
         sh.window_with(1, "GearApp intro", ui.app.WindowSpec { kind: stage, capacity: 512 })
         sh.on_close(.Welcome { step: 0, tour: false })
     }
 }
 
-fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, crashed: str) -> (u8, str) needs { ReportSys, std.sys.Random, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
+fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Channel<Request>, hid: std.sync.Channel<HidEvent>, jobs: std.sync.Channel<UpdateJob>, updates: std.sync.Channel<UpdateEvent>, names: std.sync.Channel<str>, photos: std.sync.Channel<Photo>, models: std.sync.Channel<ModelJob>, news: std.sync.Channel<ModelNews>, crashed: str) -> (u8, str, bool) needs { ReportSys, std.sys.Random, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, std.Unsafe, Crypto, Vault, gearapp.winreg.RegSys, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll } {
     let r = ui.app.Runner.open<u8, Msg>()
     defer r.close()
     defer close_tray()
     load_fonts(mut r)
     let core = Core { setup: o.setup.clone(), temp_dir: std.sys.temp_dir() }
-    let s = State { demo: o.demo, hidden: true, prefs: gearapp.settings.AppSettings.load(), i18n: gearapp.i18n.I18n.load(), macros: load_macros() }
+    let (prefs, prefs_file) = gearapp.settings.AppSettings.open()
+    let (macros, macros_file) = load_macros()
+    let s = State { demo: o.demo, hidden: true, prefs, i18n: gearapp.i18n.I18n.load(), macros }
     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
     if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
     // Set by a version that only kept it in the settings.
@@ -62,27 +64,30 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     if !o.setup.force_demo { news_start(mut s, gearapp.updater.CURRENT_VERSION) }
     core.reports_on = o.reports
     core.place = std.sys.Process.self_path() ?? ""
+    core.step("app", "started ${gearapp.updater.CURRENT_VERSION}${if o.background { ", in the background" } else { "" }}${if o.relaunch { ", after an update" } else { "" }}")
     core.start(mut s)
-    if !o.setup.force_demo { check_files(mut s) }
+    if !o.setup.force_demo { check_files(mut s, macros_file, prefs_file) }
     if core.reports_on {
-        let code = core.report_crash(mut s, crashed, reports_dir(), home_dir())
+        let code = core.report_crash(mut s, crashed, reports_dir(), private_folders())
         let _ = jobs.send(.SendReports { own: s.prefs.send_reports })
         if !code.is_empty() {
             show_toast(mut s, if crash_reason(crashed).is_empty() { tr(s, "Lần trước GearApp bị treo. Mã báo cáo: $code.", "GearApp stopped answering last time. Report code: $code.") }
                 else { tr(s, "Lần trước GearApp bị đóng do lỗi. Mã báo cáo: $code.", "GearApp closed because of an error last time. Report code: $code.") })
         }
     }
+    if !o.setup.force_demo && !o.demo && s.prefs.launch_at_login { gearapp.autostart.repair(s.prefs.start_minimized) }
     let shown = false
     let rest = Rest {}
     let started = std.sys.Clock.now()
     // The window opens hidden, so nothing ends the wait of the first turn: without this it takes some 2 s.
     r.set_idle_wait_ms(1)
     while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
-        if r.open_error_count() > 0 { return (2, "") }
-        // The window opens hidden, so the native caption never shows.
+        if r.open_error_count() > 0 { return (2, "", false) }
+        // The window opens hidden, so the native caption never shows. What the installer for Windows adds to the start of the system always
+        // says --background; the setting knows better.
         if !shown && install_title_bar() {
             shown = true
-            s.hidden = o.background
+            s.hidden = o.background && !(std.os.target() is .Windows && !o.relaunch && !s.prefs.start_minimized)
         }
         // On the screen is enough: who quits half way is not asked again at every start.
         if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
@@ -100,7 +105,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         core.report_faults(mut s, now)
         core.finish_report(mut s, now)
         core.check_updates_when_due(mut s, now)
-        if !s.effects.is_empty() || !core.notices.is_empty() { core.run_effects(mut s, now); changed = true }
+        if !s.effects.is_empty() || core.may_notify(s, now) { core.run_effects(mut s, now); changed = true }
         for request in std.mem.take(mut core.outbox) { let _ = requests.send(request.clone()) }
         for job in std.mem.take(mut core.jobs) { let _ = jobs.send(job.clone()) }
         let chosen = run_tray(mut s)
@@ -140,20 +145,22 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         rest_turn(mut rest, s.hidden, changed)
         r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
     }
-    if s.effects.contains(.SaveMacros) && !o.setup.force_demo { let _ = save_macros(s.macros) }
     // What is left waits for the other tasks, which may take a while.
     ReportSys.beat(0)
     stop_live(mut s)
-    for raw in s.queue { let _ = requests.send(parse_request(raw)) }
-    for request in core.writes.flush_all() { core.keep(mut s, request); let _ = requests.send(request.clone()) }
+    let last = std.sys.Clock.now()
+    let _ = core.turn(mut s, last)
+    for request in core.writes.flush_all() { core.dispatch(mut s, request, last) }
+    for request in std.mem.take(mut core.outbox) { let _ = requests.send(request.clone()) }
+    if (s.effects.contains(.SaveMacros) || core.macros_due != 0) && !s.macros_locked && !o.setup.force_demo { let _ = save_macros(s.macros) }
     core.end_reports(mut s)
     for job in std.mem.take(mut core.jobs) { if job is .Report { .. } { let _ = jobs.send(job.clone()) } }
     if s.effects.contains(.SavePrefs) && !o.setup.force_demo { save_prefs(mut s) }
-    (0, if core.relaunch { core.program.clone() } else { "" })
+    (0, if core.relaunch { core.program.clone() } else { "" }, s.hidden)
 }
 
 pub fn main() -> u8 {
-    provide { ReportSys, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, std.Unsafe } {
+    provide { ReportSys, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, FileSys, WindowSys, TitleBarSys, TraySys, IntroSys, Usb, Crypto, Vault, gearapp.winreg.RegSys, gearapp.single_instance.InstanceSys, gearapp.single_instance.LockSys, std.Unsafe } {
         if std.os.args().contains(gearapp.updater.PROBE) { return 0 }
         if std.os.args().contains("--check") {
             // Started by the system and not by a terminal it has no output, so the answer is a file as well.
@@ -163,9 +170,10 @@ pub fn main() -> u8 {
             std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()
             return 0
         }
-        gearapp.updater.cleanup_old_binary()
         let o = read_options()
         let .Primary { guard } = gearapp.single_instance.acquire(!o.background, o.relaunch) else { return 0 }
+        // Only now: another one that runs may be installing an update.
+        gearapp.updater.cleanup_old_binary()
         if !o.setup.force_demo && !o.demo && !o.background && !o.relaunch {
             let english = gearapp.settings.AppSettings.load().language == "en"
             if gearapp.updater.offer_move(std.sys.Env.var_non_empty("HOME") ?? "", english) is .Some(program) {
@@ -188,19 +196,23 @@ pub fn main() -> u8 {
         let news = std.sync.Channel.unbounded<ModelNews>()
         let temp = std.sys.temp_dir()
         let home = home_dir()
+        let folders = private_folders()
+        let prefs = gearapp.settings.settings_path() ?? ""
         let kept_photos = cache_folder("photos") ?? ""
         let kept_models = cache_folder("models") ?? ""
         let code = 0u8
         let relaunch = ""
+        let hidden = false
         scope {
             let scripted = o.setup.force_demo
             let hid_task = fork { if scripted { ignore_hid(requests) } else { run_hid(requests, hid) } }
-            let update_task = fork { run_updater(jobs, updates, temp, home, reports) }
+            let update_task = fork { run_updater(jobs, updates, temp, home, folders, reports, prefs) }
             let photo_task = fork { run_photos(names, photos, kept_photos) }
             let model_task = fork { run_models(models, news, kept_models) }
             let result = run(o, guard, requests, hid, jobs, updates, names, photos, models, news, crashed)
             code = result.0
             relaunch = result.1.clone()
+            hidden = result.2
             requests.close()
             jobs.close()
             names.close()
@@ -220,7 +232,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move news)
         end_log(reports)
         guard.release()
-        if !relaunch.is_empty() { let _ = gearapp.process.relaunch(relaunch, o.background) }
+        if !relaunch.is_empty() { let _ = gearapp.process.relaunch(relaunch, hidden) }
         code
     }
 }

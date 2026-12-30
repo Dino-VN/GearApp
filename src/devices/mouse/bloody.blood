@@ -60,6 +60,7 @@ fn bloody_request(d: Device, cmd: u8, head: [u8], data: [u8]) -> Vec<u8> {
 }
 
 fn bloody_tell(h: u64, d: Device, cmd: u8, head: [u8], data: [u8]) -> bool needs { MousePort } {
+    MousePort.tell(.Command(cmd.to_u64()))
     MousePort.feature(h, bloody_request(d, cmd, head, data)) >= 0
 }
 
@@ -69,7 +70,8 @@ fn bloody_ask(h: u64, d: Device, cmd: u8, head: [u8]) -> Vec<u8> needs { MousePo
         if bloody_tell(h, d, cmd, head, []) {
             let b = Vec.filled<u8>(72, 0)
             b[0] = 7
-            if MousePort.get_feature(h, mut b) >= 40 && b[0] == 7 && b[1] == cmd { return move b }
+            let count = MousePort.get_feature(h, mut b)
+            if count >= 40 && b[0] == 7 && b[1] == cmd { MousePort.tell(.State(0)); return b.slice(0, std.num.min(count.to_u64(), 72)) }
         }
         MousePort.wait(10)
     }
@@ -82,8 +84,10 @@ fn bloody_words(h: u64, d: Device, at: u64, count: u64) -> Vec<u64> needs { Mous
     while out.len() < count {
         let word = at + out.len()
         let r = bloody_ask(h, d, BLOODY_MEMORY, [0, mbyte(word / 256), mbyte(word), 0x60])
-        if r.is_empty() || mbe(r, 3) != word || r[5] != 0x60 { return [] }
-        for i in 0..std.num.min(count - out.len(), 24) { out.push(mle(r, 8 + i * 2)) }
+        let more = std.num.min(count - out.len(), 24)
+        // Words that did not come are not zeros.
+        if r.len() < 8 + more * 2 || mbe(r, 3) != word || r[5] != 0x60 { return [] }
+        for i in 0..more { out.push(mle(r, 8 + i * 2)) }
     }
     move out
 }
@@ -136,9 +140,12 @@ fn bloody_load(h: u64, d: Device) -> BloodyMemory needs { MousePort } {
     let settings_at = mle(places, 16)
     let factory_at = mle(places, 18)
     // Custom DPI, custom buttons and the other settings follow each other on pages of their own.
-    if dpi_at < 0x1a00 || dpi_at % 128 != 0 || buttons_at < dpi_at + BLOODY_DPI_WORDS || buttons_at % 128 != 0 || settings_at < buttons_at + 256 || settings_at > 0x3f00 || factory_at >= dpi_at { return BloodyMemory {} }
+    if dpi_at < 0x1a00 || dpi_at % 128 != 0 || buttons_at < dpi_at + BLOODY_DPI_WORDS || buttons_at % 128 != 0 || settings_at < buttons_at + 256 || settings_at > 0x3f00 || factory_at >= dpi_at { MousePort.tell(.Fault("the memory is laid out another way")); return BloodyMemory {} }
     bloody_open(h, d, true)
     let now = bloody_words(h, d, dpi_at, BLOODY_DPI_WORDS)
+    // A record that is there and seems damaged is read again: replacing a good one because of a bad answer would lose it.
+    if !now.is_empty() && now[0] == BLOODY_MARK && !bloody_intact(now) && bloody_words(h, d, dpi_at, BLOODY_DPI_WORDS) != now { now = [] }
+    if now.is_empty() { bloody_open(h, d, false); MousePort.tell(.Fault("the settings cannot be read")); return BloodyMemory {} }
     let dpi = if bloody_intact(now) { now.clone() } else { bloody_from_factory(txt(d, "sensor_kind"), bloody_words(h, d, factory_at, 32)) }
     let buttons: Vec<u64> = []
     let head = bloody_words(h, d, buttons_at, 16)
@@ -170,6 +177,8 @@ fn bloody_gap(a: u64, b: u64) -> u64 { std.num.max(a, b) - std.num.min(a, b) }
 /// The factory record holds the codes of the sensor's own table, which the maker's program does not use:
 /// there 74 is 3200 DPI, in a custom record it is 3300.
 fn bloody_decode(sensor: str, scale: u64, code: u64, factory: bool) -> u64 {
+    // The lowest DPI a stage can have; in the factory record it is a place without one.
+    if sensor == "Bc3332" && code == 0 && scale == 64 { return if factory { 0 } else { 50 } }
     let near = 0u64
     let want = code
     if sensor == "Bc3332" {
@@ -178,7 +187,7 @@ fn bloody_decode(sensor: str, scale: u64, code: u64, factory: bool) -> u64 {
         for i in 1..known.len() {
             let (c0, d0) = known[i - 1]
             let (c1, d1) = known[i]
-            if near == 0 && code <= c1 { near = d0 + (code - c0) * (d1 - d0) / (c1 - c0) }
+            if near == 0 && code >= c0 && code <= c1 { near = d0 + (code - c0) * (d1 - d0) / (c1 - c0) }
         }
         near = near * scale / 64
     } else {
@@ -380,7 +389,7 @@ fn bloody_write(h: u64, d: Device, at: u64, now: Vec<u64>, w: Vec<u64>, markers:
     // The record must still be the one that was edited, seen the way it is about to be written.
     let head = bloody_ask(h, d, BLOODY_FLASH, place)
     if head.is_empty() || mbe(head, 3) != at { return false }
-    for i in 0..4u64 { if mle(head, 8 + i * 2) != now[i] { return false } }
+    for i in 0..4u64 { if mle(head, 8 + i * 2) != now[i] { MousePort.tell(.Fault("the record is not the one that was read")); return false } }
     let ready = bloody_ask(h, d, BLOODY_WRITE_MODE, [0, 0, 0, 0, 0, 1])
     let ok = !ready.is_empty() && ready[7] == 1
     MousePort.wait(BLOODY_SETTLE)
@@ -403,10 +412,11 @@ fn bloody_write(h: u64, d: Device, at: u64, now: Vec<u64>, w: Vec<u64>, markers:
     }
     // Always, also after a failure: the mouse must not stay in this mode.
     let left = bloody_ask(h, d, BLOODY_WRITE_MODE, [])
-    if !ok || left.is_empty() || left[7] != 0 { return false }
+    if !ok || left.is_empty() || left[7] != 0 { MousePort.tell(.Fault(if ok { "stays in the mode for writing" } else { "the record was not written" })); return false }
     bloody_open(h, d, true)
     let back = bloody_words(h, d, at, w.len())
     bloody_open(h, d, false)
+    if back != w { MousePort.tell(.Fault("what is read back is another value")) }
     back == w
 }
 
@@ -451,7 +461,7 @@ fn bloody_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePo
         if w != m.dpi_now && !bloody_write(h, d, m.dpi_at, m.dpi_now, w, 1) { return false }
         return bloody_select(h, d, w, stage)
     }
-    if m.buttons.is_empty() { return false }
+    if m.buttons.is_empty() { MousePort.tell(.Fault("the buttons cannot be read")); return false }
     let w = m.buttons.clone()
     match op {
         "SetDebounceMs" => w[6] = w[6] / 256 * 256 + a.ms + 1

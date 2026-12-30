@@ -343,10 +343,12 @@ fn macro_steps(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let rows = macro_rows(shown)
     v.col("steps", ui.Box { w: px(w), gap: 15.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         section_head_with(mut v, "head", tr(s, "Các bước", "Steps"), .None, p) { mut v =>
-            if !s.desk.recording && !s.desk.undo.is_empty() { btn_ghost(mut v, "undo", .Some(Icon.Reset), tr(s, "Hoàn tác", "Undo"), p.sub, p.paper, p, macro_send(.Undo)) }
-            if !s.desk.recording && !rows.is_empty() { btn_ghost(mut v, "copy", .None, tr(s, "Chép hết", "Copy all"), p.sub, p.paper, p, macro_send(.CopySteps { all: true })) }
+            // A narrow page has no room for all the words.
+            let tight = w < 620.0
+            if !s.desk.recording && !s.desk.undo.is_empty() { if tight { btn_icon(mut v, "undo", .Reset, tr(s, "Hoàn tác", "Undo"), 28.0, 15.0, p.sub, p.paper, p, macro_send(.Undo)) } else { btn_ghost(mut v, "undo", .Some(Icon.Reset), tr(s, "Hoàn tác", "Undo"), p.sub, p.paper, p, macro_send(.Undo)) } }
+            if !s.desk.recording && !rows.is_empty() { if tight { btn_icon(mut v, "copy", .Copy, tr(s, "Chép hết", "Copy all"), 28.0, 15.0, p.sub, p.paper, p, macro_send(.CopySteps { all: true })) } else { btn_ghost(mut v, "copy", .None, tr(s, "Chép hết", "Copy all"), p.sub, p.paper, p, macro_send(.CopySteps { all: true })) } }
             if !s.desk.recording && !s.desk.clip.is_empty() { btn_ghost(mut v, "paste", .None, tr(s, "Dán", "Paste"), p.deep, p.paper, p, macro_send(.Paste)) }
-            if !s.desk.recording && !rows.is_empty() { btn_ghost(mut v, "clear", .None, tr(s, "Xóa hết", "Clear all"), p.sub, p.paper, p, macro_send(.Clear)) }
+            if !s.desk.recording && !rows.is_empty() { if tight { btn_icon(mut v, "clear", .Trash, tr(s, "Xóa hết", "Clear all"), 28.0, 15.0, p.sub, p.paper, p, macro_send(.Clear)) } else { btn_ghost(mut v, "clear", .None, tr(s, "Xóa hết", "Clear all"), p.sub, p.paper, p, macro_send(.Clear)) } }
             if !s.desk.recording { macro_button(mut v, "add", .Plus, tr(s, "Thêm tác vụ", "Add an action"), .Hug, p, macro_send(.Add { what: .Key })) }
         }
         if rows.is_empty() {
@@ -580,7 +582,7 @@ fn macro_choices(s: State, d: Device, now: Option<u64>, w: f32, p: Palette, mut 
     let playing: u64 = 0
     if now is .Some(slot) {
         playing = macro_owner(s.macros, d, slot)
-        if s.macros.find(playing) is .None && macro_of(d.t.lookup("macros.$slot") ?? "") is .Some(_) {
+        if s.macros.find(playing) is .None && macro_of(macro_held(s.macros, d, slot) ?? "") is .Some(_) {
             v.row("adopt", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.col("t", ui.Box { w: .Fill }) { mut v => para(mut v, "p", tr(s, "Macro này có sẵn trong thiết bị, chưa nằm trong thư viện.", "This macro is in the device but not in your library."), 12.0, F_REG, p.sub, w - 130.0, line_h(12.0)) }
                 btn(mut v, "keep", tr(s, "Lưu vào thư viện", "Save to library"), p, .Hug, 32.0, macro_send(.Adopt { slot }))

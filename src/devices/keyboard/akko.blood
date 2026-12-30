@@ -10,6 +10,8 @@ service KbPort {
     fn write(h: u64, b: [u8]) -> i32
     fn read(h: u64, mut b: [u8], ms: i32) -> i32
     fn wait(ms: i64)
+    /// For the report of a command that fails.
+    fn tell(what: Told)
 }
 
 layer KbPort.Hid: KbPort needs { Usb, std.sys.Clock } {
@@ -18,6 +20,7 @@ layer KbPort.Hid: KbPort needs { Usb, std.sys.Clock } {
     fn write(h: u64, b: [u8]) -> i32 { Usb.write(h, b) }
     fn read(h: u64, mut b: [u8], ms: i32) -> i32 { Usb.read(h, mut b, ms) }
     fn wait(ms: i64) { std.time.sleep(std.time.millis(ms)) }
+    fn tell(what: Told) { usb_tell(what) }
 }
 
 /// One opened keyboard. The receiver relays commands one at a time and must be asked before each.
@@ -35,7 +38,12 @@ const RY_AGAIN: i64 = 10
 
 // ---- transport
 
-fn ry_set(h: u64, packet: [u8]) -> bool needs { KbPort } { packet.len() == 65 && KbPort.feature(h, packet) > 0 }
+/// The first byte is always the command, see `ry_packet`.
+fn ry_set(h: u64, packet: [u8]) -> bool needs { KbPort } {
+    if packet.len() != 65 { return false }
+    KbPort.tell(.Command(packet[1].to_u64()))
+    KbPort.feature(h, packet) > 0
+}
 
 /// The 64 bytes of the answer, `[]` when there is none.
 fn ry_get(h: u64) -> Vec<u8> needs { KbPort } {
@@ -116,7 +124,9 @@ fn ry_ask(mut l: RyLink, body: [u8]) -> Vec<u8> needs { KbPort } {
 /// A reply that starts with the command it answers.
 fn ry_read(mut l: RyLink, body: [u8]) -> Vec<u8> needs { KbPort } {
     let r = ry_ask(mut l, body)
-    if r.is_empty() || r[0] != body[0] { [] } else { r }
+    if r.is_empty() || r[0] != body[0] { return [] }
+    KbPort.tell(.State(0))
+    r
 }
 
 /// `count` pages of 64 bytes; the page number ends the request, or stands at `at`. `[]` unless complete.
@@ -177,6 +187,10 @@ fn ry_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
     d.connection = if !l.dongle { "USB-C Wired" } else if hz == 8000 { "2.4G 8K" } else { "2.4G 1K" }
     d.online = status.online
     d.status = if d.online { "Connected" } else { "Sleeping" }
+    // The template of the Ry5088 is a FUN60: without a row of its own for the function keys.
+    if !yc && model.name.starts_with("Akko") {
+        for src in demos.devices { if txt(src, "proto") == "Yc3121" { d.rows = src.rows.clone(); d.t.insert("layout", txt(src, "layout")) } }
+    }
     d.n.insert("unread", 1)
     d.n.insert("firmware_device_id", id)
     d.n.insert("is_dongle", if l.dongle { 1 } else { 0 })
@@ -461,13 +475,39 @@ fn ry_macro_bytes(mut l: RyLink, slot: u64, way: u64) -> Vec<u8> needs { KbPort 
     move out
 }
 
+/// How this firmware counts its places, see `ry_macro_request`. Read the wrong way a macro seems to be in another place, and one of
+/// the user would be written over. Only a FUN60 was seen to do that; elsewhere both ways lead to the same bytes.
+fn ry_macro_way(mut l: RyLink, d: Device) -> u64 needs { KbPort } {
+    if d.n.contains("macro_way") { return num(d, "macro_way") }
+    if !d.name.contains("FUN60") { return 0 }
+    // Where the place counts, the second way of asking for an odd one leads to the next, and for an even one to half of it.
+    for slot in 1..macro_room(d) {
+        let other = ry_macro_text(ry_macro_bytes(mut l, slot, 1))
+        if other.is_empty() || other == "?" { continue }
+        if ry_macro_text(ry_macro_bytes(mut l, (slot + 1) / 2, 0)) != other { return 1 }
+    }
+    0
+}
+
 fn ry_read_macros(mut l: RyLink, mut d: Device) needs { KbPort } {
+    let way = ry_macro_way(mut l, d)
+    d.n.insert("macro_way", way)
     for slot in 0..macro_room(d) {
         // The app wrote this one itself.
         if d.n.contains("macro_ids.$slot") { continue }
-        let raw = ry_macro_bytes(mut l, slot, 0)
+        let raw = ry_macro_bytes(mut l, slot, way)
         if raw.is_empty() { return }
         d.t.insert("macros.$slot", ry_macro_text(raw))
+    }
+    if way != 0 || !d.name.contains("FUN60") { return }
+    // What is read for a place may be that of twice its number. Both ways of counting lead to the same bytes only where it is not;
+    // elsewhere nobody knows which of the two places it is in, and the second one is not free either. The app may have written
+    // into the first one since, so the keyboard is asked and not the list.
+    for half in 1..macro_room(d) / 2 {
+        if !txt(d, "macros.${half * 2}").is_empty() || d.n.contains("macro_ids.${half * 2}") { continue }
+        let held = ry_macro_bytes(mut l, half, 0)
+        if !held.is_empty() && ry_macro_text(held).is_empty() { continue }
+        if held.is_empty() || held != ry_macro_bytes(mut l, half * 2 - 1, 1) { d.t.insert("macros.${half * 2}", "?") }
     }
 }
 
@@ -480,13 +520,17 @@ fn ry_write_macro(mut l: RyLink, yc: bool, args: str) -> bool needs { KbPort } {
     let body = ry_macro_encode(arg_json(a, "macro_data"))
     if body.is_empty() { return false }
     if !ry_put_macro(mut l, yc, slot, body) { return false }
+    let silent = true
     for way in 0..3u64 {
         let raw = ry_macro_bytes(mut l, slot, way)
-        let same = raw.len() >= body.len()
-        for i in 0..std.num.min(body.len(), raw.len()) { if raw[i] != body[i] { same = false } }
+        if !raw.is_empty() { silent = false }
+        // Reading stops with the page the macro ends in; its closing zeros can be on the next one.
+        let same = !raw.is_empty() && ry_macro_ends(raw)
+        for i in 0..body.len() { if (if i < raw.len() { raw[i] } else { 0 }) != body[i] { same = false } }
         if same { return true }
     }
     let _wiped = ry_put_macro(mut l, yc, slot, [0u8, 0, 0, 0, 0, 0])
+    KbPort.tell(.Fault(if silent { "the macro cannot be read back" } else { "the macro read back is another one" }))
     false
 }
 

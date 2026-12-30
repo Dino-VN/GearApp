@@ -38,6 +38,9 @@ struct State {
     photo: PhotoStage = PhotoStage {}
     library: ModelLibrary = ModelLibrary {}
     effects: Vec<Effect> = []
+    /// The settings or the macro library are there but could not be read, nor could a copy be put aside: saving would destroy them.
+    prefs_locked: bool = false
+    macros_locked: bool = false
     hidden: bool = false
     /// Title bar requests for `run_window_ops`; `window_manager` is set where they work.
     window_ops: Vec<u64> = []
@@ -47,7 +50,7 @@ struct State {
     maximized: bool = false
     /// Whether a tray icon exists, see `run_tray`. Without one, closing the window quits.
     tray: bool = false
-    /// The devices in its menu, in order.
+    /// The devices it was told of. The place here is the number it knows one by, also after others came or went.
     tray_ids: Vec<str> = []
     update: gearapp.updater.UpdateStatus = .Idle
     toast: str = ""

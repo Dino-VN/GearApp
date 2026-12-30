@@ -28,6 +28,12 @@ fn mouse_macro_need(d: Device, m: Macro) -> u64 {
     n
 }
 
+/// The longest wait an Attack Shark takes.
+const SHARK_WAIT: u64 = 50000
+
+/// How many times in a row it plays a macro at most.
+fn mouse_macro_times(d: Device) -> u64 { match txt(d, "usb_kind") { "COMPX" => 250, "BitMouse" => 99, "Shark" => 255, _ => MACRO_TIMES_MAX } }
+
 /// The X3 was seen to ignore macros that count.
 fn mouse_macro_mode(d: Device, mode: u64) -> bool { mode != PLAY_TIMES || txt(d, "usb_kind") != "Shark" || num(d, "shark_model") != 0x4d }
 
@@ -207,7 +213,7 @@ fn shark_macro_block(m: Macro) -> Vec<u8> {
     for one in m.steps {
         let way: u64 = if one.down { 0 } else { 128 }
         let code = mbyte(if one.key >= MACRO_MOUSE { one.key + 1 } else { one.key })
-        let ms = std.num.clamp(one.ms, 10, 50000)
+        let ms = std.num.clamp(one.ms, 10, SHARK_WAIT)
         if at + (if ms > 1279 { 4u64 } else { 2 }) > 126 { return [] }
         b[at + 1] = code
         if ms <= 1279 { b[at] = mbyte(way + ms / 10); at += 2; continue }
@@ -224,9 +230,13 @@ fn shark_macro_block(m: Macro) -> Vec<u8> {
     move b
 }
 
-fn shark_put_macro(h: u64, d: Device, slot: u64, data: str) -> bool needs { MousePort } {
-    let .Some(m) = macro_of(data) else { return false }
-    let block = shark_macro_block(m)
+fn shark_put_macro(h: u64, m: u64, d: Device, slot: u64, data: str) -> bool needs { MousePort } {
+    let .Some(steps) = macro_of(data) else { return false }
+    let block = shark_macro_block(steps)
+    let reply = Vec.filled<u8>(64, 0)
+    // It cannot be read back, so a page the mouse refuses would go unnoticed.
+    if m == 0 { MousePort.tell(.Fault("the interface the mouse answers on cannot be opened")); return false }
+    for _old in 0..64u64 { if MousePort.read(m, mut reply, 0) <= 0 { break } }
     if block.is_empty() { return false }
     let id = mbyte(shark_macro_id(d, slot))
     for page in 0..3u64 {
@@ -239,6 +249,13 @@ fn shark_put_macro(h: u64, d: Device, slot: u64, data: str) -> bool needs { Mous
         for i in 0..(if page == 2 { 8u64 } else { 60 }) { frame[4 + i] = block[page * 60 + i] }
         if !shark_set(h, frame) { return false }
         MousePort.wait(if flag(d, "is_wired") { 20 } else { 80 })
+        // The button must not be given a macro that is not whole.
+        for _word in 0..16u64 {
+            let count = MousePort.read(m, mut reply, 0)
+            if count < 0 { MousePort.tell(.Fault("the mouse cannot be heard any more")); return false }
+            if count == 0 { break }
+            if shark_answer(reply, count, SHARK_MACRO) == 2 { MousePort.tell(.Fault("the mouse refused the macro")); return false }
+        }
     }
     true
 }

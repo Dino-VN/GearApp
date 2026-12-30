@@ -23,6 +23,7 @@ fn bit_packet(target: u8, cmd: u8, params: u8, len: u8, data: [u8]) -> Vec<u8> {
 fn bit_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> needs { MousePort } {
     let reply = Vec.filled<u8>(65, 0)
     for _attempt in 0..attempts {
+        MousePort.tell(.Command(packet[6].to_u64()))
         if MousePort.write(h, packet) != 64 { continue }
         let left = timeout
         for _read in 0..32u64 {
@@ -37,6 +38,10 @@ fn bit_frame(h: u64, packet: [u8], timeout: u64, attempts: u64) -> Vec<u8> needs
             let start = if reply[0] == 8 { 1u64 } else { 0u64 }
             if count < 7 || reply[start] != 0x72 || reply[start + 1] == 2 { continue }
             if reply[start + 4] != packet[6] { continue }
+            // Of a setting every byte has to be there: one that did not come is not a zero.
+            if packet[6] == 23 && count.to_u64() < start + 9 + mval(packet, 10) { continue }
+            if packet[6] == 9 && count.to_u64() < start + 18 { continue }
+            MousePort.tell(.State(if reply[start + 1] == 0xff { 255 } else { 0 }))
             let frame = reply.slice(start, count.to_u64())
             while frame.len() < 63 { frame.push(0) }
             return move frame
@@ -64,9 +69,14 @@ fn bit_set(h: u64, target: u8, cmd: u8, value: u64) -> bool needs { MousePort } 
 }
 
 fn bit_read(h: u64, target: u8, address: u64, len: u8) -> Vec<u8> needs { MousePort } {
-    let reply = bit_call(h, target, 23, 10, 13, [mbyte(address), mbyte(address / 256), len])
-    if reply.len() < 3 + len.to_u64() || reply[2] < len { return [] }
-    reply.slice(3, 3 + len.to_u64())
+    for _try in 0..2u64 {
+        let reply = bit_call(h, target, 23, 10, 13, [mbyte(address), mbyte(address / 256), len])
+        if reply.is_empty() { return [] }
+        // A late answer to an earlier question tells of another place.
+        if reply.len() < 3 + len.to_u64() || reply[2] < len || mle(reply, 0) != address % 65536 { continue }
+        return reply.slice(3, 3 + len.to_u64())
+    }
+    []
 }
 
 fn bit_answers(h: u64) -> bool needs { MousePort } {
@@ -142,8 +152,8 @@ fn bit_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     if id == 0 && receiver { id = bit_id(h, target, true) }
     bit_identify(mut d, id)
     bit_read_battery(h, mut d)
-    bit_read_config(h, mut d)
-    bit_read_stages(h, mut d)
+    // Without its settings it counts as asleep, and the next poll tries again.
+    if !bit_read_config(h, mut d) || !bit_read_stages(h, mut d) { mouse_set_sleeping(mut d); return true }
     bit_read_sensor_mode(h, mut d)
     if flag(d, "has_dpi_led") { bit_read_led(h, mut d) }
     if flag(d, "has_long_range") {
@@ -172,9 +182,17 @@ fn bit_rate_code(hz: u64) -> u64 {
     match hz { 125 => 3, 250 => 2, 500 => 1, 2000 => 6, 4000 => 5, 8000 => 4, _ => 0 }
 }
 
-fn bit_read_config(h: u64, mut d: Device) needs { MousePort } {
+/// Whether the mouse still uses the profile that is shown: its buttons can change it at any time, and an edit goes to the one in use.
+fn bit_same_profile(h: u64, d: Device) -> bool needs { MousePort } {
     let r = bit_call(h, bit_target(d), 9, 20, 18, [])
-    if r.is_empty() { return }
+    if !r.is_empty() && std.num.min(mval(r, 0), 3) == num(d, "profile_index") { return true }
+    MousePort.tell(.Fault(if r.is_empty() { "the mouse does not tell its profile" } else { "the mouse has another profile now" }))
+    false
+}
+
+fn bit_read_config(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let r = bit_call(h, bit_target(d), 9, 20, 18, [])
+    if r.is_empty() { return false }
     let steps = std.num.max(num(d, "lod_count"), 2)
     d.n.insert("profile_index", std.num.min(mval(r, 0), 3))
     d.n.insert("polling_rate_hz", bit_rate_hz(mval(r, 2)))
@@ -186,6 +204,7 @@ fn bit_read_config(h: u64, mut d: Device) needs { MousePort } {
     d.n.insert("sleep_enabled", mflag(sleep > 0))
     if sleep > 0 { d.n.insert("sleep_secs", sleep) }
     d.n.insert("debounce_ms", std.num.min(mval(r, 11), 30))
+    true
 }
 
 fn bit_read_span(h: u64, target: u8, address: u64, chunks: u64) -> Vec<u8> needs { MousePort } {
@@ -198,8 +217,10 @@ fn bit_read_span(h: u64, target: u8, address: u64, chunks: u64) -> Vec<u8> needs
     move raw
 }
 
-fn bit_read_stages(h: u64, mut d: Device) needs { MousePort } {
-    bit_apply_stages(mut d, bit_read_span(h, bit_target(d), 1, 7))
+fn bit_read_stages(h: u64, mut d: Device) -> bool needs { MousePort } {
+    let raw = bit_read_span(h, bit_target(d), 1, 7)
+    bit_apply_stages(mut d, raw)
+    !raw.is_empty()
 }
 
 /// The stages in use are those with a DPI, as in the maker's program: the count the mouse keeps in front of them can be behind.
@@ -383,6 +404,7 @@ fn bit_set_stages(h: u64, target: u8, a: MouseArgs) -> bool needs { MousePort } 
 fn bit_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MousePort } {
     let t = bit_target(d)
     if bit_id(h, t, false) != num(d, "mouse_id") { return false }
+    if op != "SetProfile" && !bit_same_profile(h, d) { return false }
     let on = mflag(a.enabled)
     match op {
         "SetPollingRate" => bit_set(h, t, 1, bit_rate_code(a.hz))
@@ -419,10 +441,12 @@ fn bit_poll(h: u64, mut d: Device) -> bool needs { MousePort } {
         return true
     }
     if !d.online { return bit_probe(h, mut d) }
-    let profile = num(d, "profile_index")
     bit_read_battery(h, mut d)
-    bit_read_config(h, mut d)
-    bit_read_stages(h, mut d)
-    if num(d, "profile_index") != profile { bit_read_buttons(h, mut d) }
+    let before = d.clone()
+    let read = bit_read_config(h, mut d)
+    let moved = num(d, "profile_index") != num(before, "profile_index")
+    // Never the old stages under the number of a new profile: the next edit would write them into it.
+    if !(read && bit_read_stages(h, mut d)) && moved { d = move before; mouse_set_sleeping(mut d); return true }
+    if moved { bit_read_buttons(h, mut d) }
     true
 }

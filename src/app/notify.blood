@@ -26,6 +26,13 @@ fn AlertMemory.forget(mut m: AlertMemory, id: str) {
     let _ = m.level.remove(id)
 }
 
+/// The same device on its other link.
+fn AlertMemory.move_to(mut m: AlertMemory, id: str, new: str) {
+    if m.low.lookup(id) is .Some(n) { m.low.insert(new.clone(), n) }
+    if m.charging.lookup(id) is .Some(n) { m.charging.insert(new.clone(), n) }
+    if m.level.lookup(id) is .Some(n) { m.level.insert(new.clone(), n) }
+}
+
 /// What to tell the user about the batteries since the last call.
 fn AlertMemory.check(mut m: AlertMemory, s: State) -> Vec<Notice> {
     let out: Vec<Notice> = []
@@ -38,7 +45,8 @@ fn AlertMemory.check(mut m: AlertMemory, s: State) -> Vec<Notice> {
         if m.charging.lookup(d.id) is .Some(before) && s.prefs.charging_alert {
             if before == 0 && charging == 1 {
                 out.push(Notice { tag, title: tf(s, "notify.charging_title", [("device", name.clone())]), body: tf(s, "notify.charging_body", [("battery", "$battery")]) })
-            } else if charging == 1 && battery == 100 && (m.level.lookup(d.id) ?? 100) < 100 {
+            // Some stop calling it charging once they are full.
+            } else if (charging == 1 || before == 1) && battery == 100 && (m.level.lookup(d.id) ?? 100) < 100 {
                 out.push(Notice { tag, title: tf(s, "notify.full_title", [("device", name.clone())]), body: t(s, "notify.full_body") })
             } else if before == 1 && charging == 0 {
                 out.push(Notice { tag, title: tf(s, "notify.unplugged_title", [("device", name.clone())]), body: tf(s, "notify.unplugged_body", [("battery", "$battery")]) })

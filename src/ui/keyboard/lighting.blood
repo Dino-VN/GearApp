@@ -286,12 +286,6 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
             kb_slider(mut v, "level", s, d, tr(s, "Độ sáng viền", "Side brightness"), KbSlide { which: .SideBrightness, value: level, lo: 0, hi: 4, step: 1 }, w, p)
         }
     }
-    if rk {
-        kb_group(mut v, "care", p) { mut v =>
-            kb_title(mut v, tr(s, "Bảo trì", "Maintenance"), p)
-            reset_button(s, d, tr(s, "Mọi thiết lập đèn và phím sẽ trở về mặc định của nhà sản xuất.", "All lighting and key settings will be restored to factory defaults."), p, mut v)
-        }
-    }
 }
 
 fn reset_button(s: State, d: Device, body: str, p: Palette, mut v: ui.View<Msg>) {

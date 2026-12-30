@@ -60,7 +60,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Kb { edit } => kb_apply(mut s, move edit)
         .Macro { edit } => macro_edit(mut s, move edit)
-        .Ask { ask } => s.ask = .Some(move ask)
+        .Ask { ask } => { s.picks.insert("record", 0); s.ask = .Some(move ask) }
         .DpiEdit { text } => s.dpi_edit = move text
         .DpiCommit { id, stage, dpi } => {
             close_dpi(mut s)
@@ -82,7 +82,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.link = move url
             s.effects.push(.OpenLink)
         }
-        .ReportText { text } => s.report_text = move text
+        // The one on its way comes back into the field if it cannot be sent.
+        .ReportText { text } => if !s.reporting { s.report_text = move text }
         .ReportAbout { topic } => if !s.reporting { s.report_topic = topic }
         .CopyText { text } => {
             s.copy = move text
@@ -166,13 +167,17 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if key != "record" { s.picks.insert("record", 0) }
             close_dpi(mut s)
             if key == "settings" { s.settings = true }
+            if key == "dpi-field" && value > 0 {
+                s.dpi_edit = .Some("")
+                cmds.focus(node_id("${scroll_path(s)}/${if value > 8 { "active/in/adjust/edit" } else { "stages/in/rows/stage${value - 1}/row/edit" }}"))
+            }
             s.picks.insert(move key, value)
         }
         .Write { id, op, args } => {
             s.picks.insert("record", 0)
             if op is "SetStageColor" | "SetStages" { s.picks.insert("stage-colors", 0); close_dpi(mut s) }
             if op == "SetStageDpi" { close_dpi(mut s); s.picks.insert("dpi-drag", 0) }
-            let waiting = draft_count(s.drafts, id)
+            let waiting = drafts_here(s.drafts, s.snapshot.devices, id)
             if op == "SetProfile" && waiting > 0 && id == s.selected {
                 s.ask = .Some(Ask {
                     title: tr(s, "Áp dụng thay đổi trước khi đổi hồ sơ?", "Apply changes before switching?")

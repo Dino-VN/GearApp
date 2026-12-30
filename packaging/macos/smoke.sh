@@ -3,6 +3,8 @@
 # few things and takes pictures. For the CI: it fails when the app does not start or ends by itself.
 # Usage: smoke.sh <dmg> <out_dir>
 set -uo pipefail
+# It installs, ends and removes a GearApp and writes its settings, so never where somebody uses one.
+if [ -e /Applications/GearApp.app ] || [ -e "$HOME/Library/Application Support/GearApp" ] || pgrep -x gearapp >/dev/null; then echo "smoke: there is a GearApp on this Mac"; exit 1; fi
 DMG="${1:?dmg}"
 OUT="${2:?out dir}"
 mkdir -p "$OUT"
@@ -139,8 +141,7 @@ kept from-dock "$HOME"
 grep -E 'Application Support/GearApp' "$OUT/files.txt" | head -60
 
 # Started from the .dmg it offers to install itself, and after Return it runs from Applications.
-hdiutil attach -nobrowse -readonly -mountpoint "$WORK/dmg" "$DMG" >/dev/null
-rm -rf /Applications/GearApp.app
+hdiutil attach -nobrowse -readonly -mountpoint "$WORK/dmg" "$DMG" >/dev/null || exit 1
 (cd / && exec "$WORK/dmg/GearApp.app/Contents/MacOS/gearapp") >"$OUT/offer.log" 2>&1 &
 sleep 6
 screencapture -x "$OUT/offer.png"
@@ -158,5 +159,5 @@ codesign --verify --deep /Applications/GearApp.app || FAILED=1
 pkill -x gearapp; pkill -x osascript
 hdiutil detach -force "$WORK/dmg" >/dev/null
 cp "$HOME"/Library/Logs/DiagnosticReports/gearapp*.ips "$OUT/" 2>/dev/null
-rm -rf "$WORK"
+rm -rf "$WORK" /Applications/GearApp.app "$HOME/Library/Application Support/GearApp"
 exit "$FAILED"
