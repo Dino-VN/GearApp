@@ -181,4 +181,5 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 
 GearApp được phát hành theo [giấy phép MIT](LICENSE). Giấy phép này không áp dụng cho ảnh trong `assets/photos`: ảnh sản phẩm thuộc về ATK, VXE, Attack Shark, Logitech và A4Tech Bloody.
 
-Mô hình 3D của G102 và G203 dựa trên [Mouse Logitech G203](https://sketchfab.com/3d-models/none-6b70ace291c44735bed3309b05f44bba) của JorgeAlfredOwO, giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Mô hình đã được làm mịn, chuyển hai nút hông về đúng bên trái, thêm logo, dải đèn và gân con lăn.
+Giấy phép MIT cũng không áp dụng cho mô hình 3D trong `assets/models`. Các mô hình này [giữ mọi quyền](assets/models/LICENSE): chỉ được dùng trong GearApp, không được trích xuất, chia sẻ lại, sửa đổi hay dùng trong ứng dụng khác khi chưa được cho phép.
+

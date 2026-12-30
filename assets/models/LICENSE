@@ -1,0 +1,27 @@
+GearApp 3D Models - All Rights Reserved
+
+Copyright (c) 2026 Dino-VN and the respective rights holders.
+
+The MIT License in the root of this repository does NOT apply to the 3D model
+files in this directory (*.gm3d.enc) or to their decrypted or converted
+contents (together, the "Models"). The code that loads and draws them, and
+models.json, stay under the MIT License.
+
+You may use the Models only as part of GearApp as published by Dino-VN: the
+app may download, store and display them on your device.
+
+Without prior written permission you may not:
+
+- extract, decrypt or convert the Models for use outside GearApp;
+- copy, publish, share, sell or sublicense the Models, changed or not;
+- modify the Models or make other works from them;
+- use the Models in another app or product, including forks of GearApp.
+
+Rights that the law or the GitHub Terms of Service give you regardless of this
+notice are not affected.
+
+Product names, logos and designs belong to their respective owners. GearApp is
+not affiliated with or endorsed by them.
+
+THE MODELS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. IN NO EVENT
+SHALL THE RIGHTS HOLDERS BE LIABLE FOR ANY CLAIM OR DAMAGES ARISING FROM THEM.
