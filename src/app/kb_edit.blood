@@ -89,12 +89,12 @@ fn kb_controls(d: Device) -> Vec<u64> {
 }
 
 /// Whether the driver has a reset: these keyboards are only written to, or not at all.
-fn kb_resets(d: Device) -> bool { !(txt(d, "proto") is "RoyalKludge" | "Zuoya" | "Plain") }
+fn kb_resets(d: Device) -> bool { !(txt(d, "proto") is "RoyalKludge" | "Zuoya" | "Plain" | "Evision") }
 
 /// The settings of "System options" this keyboard keeps.
 fn kb_options_of(d: Device) -> Vec<str> {
     match txt(d, "proto") {
-        "Zuoya" | "RoyalKludge" | "Plain" => []
+        "Zuoya" | "RoyalKludge" | "Plain" | "Evision" => []
         "Ek308" => ["win_key_lock"]
         "Ry5088" => ["mac_mode", "wasd_arrow_swap", "anti_mistouch"]
         "Yc3121" => ["win_key_lock", "mac_mode", "wasd_arrow_swap"]

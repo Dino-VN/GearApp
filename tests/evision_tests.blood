@@ -1,0 +1,125 @@
+namespace gearapp
+
+/// A simulated VGN N75 PRO: its settings, and what it was told.
+struct FakeEv { store: Vec<u8> = [], reply: Vec<u8> = [], open: bool = false, writes: u64 = 0, refuse: bool = false, deaf: bool = false, keys: u64 = 0, bad: u64 = 0 }
+
+priv layer EvKb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 { -1 }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { -1 }
+    fn write(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeEv>(state)
+        let sum = 0u64
+        for i in 3..b.len() { sum += b[i].to_u64() }
+        if b.len() != 64 || b[0] != 4 || b[1].to_u64() + b[2].to_u64() * 256 != sum { k.bad += 1 }
+        let r = b.to_vec()
+        let at = b[5].to_u64() + b[6].to_u64() * 256
+        let n = b[4].to_u64()
+        match b[3] {
+            1 => { k.open = true }
+            2 => { k.open = false }
+            3 => { r[8] = 0xaa; r[9] = 0x55 }
+            5 => { for i in 0..n { r[8 + i] = k.store[at + i] } }
+            6 => if k.refuse { r[7] = 1 } else if !k.open { k.bad += 1 } else { k.writes += 1; for i in 0..n { k.store[at + i] = b[8 + i] } }
+            _ => { k.bad += 1 }
+        }
+        k.reply = move r
+        k.keys = 2
+        std.hot.box_put<FakeEv>(state, move k)
+        64
+    }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let k = std.hot.box_take<FakeEv>(state)
+        let n = 0i32
+        if !k.deaf {
+            // Somebody types meanwhile.
+            if k.keys > 0 { k.keys -= 1; b[0] = 1; n = 8 } else { for i in 0..64u64 { b[i] = k.reply[i] }; n = 64 }
+        }
+        std.hot.box_put<FakeEv>(state, move k)
+        n
+    }
+    fn wait(ms: i64) {}
+    fn tell(what: Told) {}
+}
+
+/// In its second profile: breathing in orange, level 3, the second slowest speed, with a direction.
+priv fn ev_new() -> u64 {
+    let store = Vec.filled<u8>(256, 0x77)
+    store[0] = 1
+    let light: Vec<u8> = [5, 3, 4, 1, 0, 255, 128, 0]
+    for i in 0..8u64 { store[65 + i] = light[i] }
+    std.hot.box_new<FakeEv>(FakeEv { store })
+}
+
+priv fn ev_look(state: u64) -> FakeEv {
+    let k = std.hot.box_take<FakeEv>(state)
+    let out = FakeEv { store: k.store.clone(), open: k.open, writes: k.writes, bad: k.bad }
+    std.hot.box_put<FakeEv>(state, move k)
+    move out
+}
+
+priv fn ev_unit() -> Device {
+    let d = Device { id: "ev", kind: "keyboard" }
+    for (key, value) in [("vendor_id", 0x320fu64), ("product_id", 0x5055), ("usage_page", 0xff1c), ("usage", 0x92)] { d.n.insert(key.clone(), value) }
+    move d
+}
+
+priv fn ev_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
+    let next = d.clone()
+    if !apply_command(mut next, op, args) { return false }
+    // As app/worker.blood does it.
+    evision_send(1, mut d, next, op) && apply_command(mut d, op, args)
+}
+
+priv fn ev_args(mode: u64, brightness: u64, speed: u64, dazzle: bool) -> str {
+    kb_rgb_args(KbLight { mode, brightness, speed, color: [1, 2, 3], dazzle, option: 1 })
+}
+
+test "only the N75 of the keyboards with this ID is taken, and the GMK87 stays what it is" {
+    assert kb_usb_match(0x320f, 0x5055, 0xff1c, 0x92) && kb_usb_match(0x320f, 0x5055, 0xff60, 0x61) && !kb_usb_match(0x320f, 0x5055, 1, 6) && !kb_usb_match(0x320f, 0x5088, 0xff1c, 0x92)
+    assert kb_product(0x320f, 0xff1c, "VGN N75 PRO") && !kb_product(0x320f, 0xff1c, "VGN V98Pro") && !kb_product(0x320f, 0xff1c, "") && kb_product(0x320f, 0xff60, "GMK87")
+}
+
+test "the light of the N75 PRO is read and written in the profile in use" {
+    let state = ev_new()
+    provide { EvKb(state) } {
+        let d = ev_unit()
+        assert evision_probe(1, mut d, demo_devices())
+        assert d.name == "VGN N75 PRO" && d.online && is_wired(d) && !d.rows.is_empty() && tools_for(d) == [Tool.Light] && !macro_ready(d, false) && !kb_resets(d)
+        assert num(d, "rgb.mode") == 5 && num(d, "rgb.brightness") == 3 && num(d, "rgb.speed") == 1 && !flag(d, "rgb.dazzle") && rgb_at(d, "rgb.color") == 0xff8000
+        assert ev_look(state).writes == 0
+
+        assert ev_run(mut d, "KbSetRgb", ev_args(1, 4, 5, true))
+        let k = ev_look(state)
+        assert k.store.slice(65, 73) == [1u8, 4, 0, 1, 255, 1, 2, 3] && k.writes == 1 && !k.open && k.bad == 0
+        // Nothing around it changed.
+        assert k.store[0] == 1 && k.store[1] == 0x77 && k.store[64] == 0x77 && k.store[73] == 0x77
+        // The same once more costs the flash nothing.
+        assert ev_run(mut d, "KbSetRgb", ev_args(1, 4, 5, true)) && ev_look(state).writes == 1
+
+        // Off keeps the effect.
+        assert ev_run(mut d, "KbSetRgb", ev_args(0, 4, 5, true))
+        assert ev_look(state).store.slice(65, 73) == [1u8, 0, 0, 1, 255, 1, 2, 3]
+        assert ev_run(mut d, "RefreshDevice", "{}") && num(d, "rgb.brightness") == 0
+        for mode in [17u64, 19, 20, 255, 300] { assert !ev_run(mut d, "KbSetRgb", ev_args(mode, 4, 5, true)) }
+        for op in ["KbSetKeyBinding", "KbFactoryReset", "KbWriteMacro", "KbSetOptions"] { assert !evision_send(1, mut d, d.clone(), op) }
+        assert ev_look(state).writes == 2 && ev_look(state).bad == 0
+    }
+    std.hot.box_drop<FakeEv>(state)
+}
+
+test "an N75 PRO that refuses or is silent" {
+    let state = ev_new()
+    provide { EvKb(state) } {
+        let d = ev_unit()
+        assert evision_probe(1, mut d, demo_devices())
+        let k = std.hot.box_take<FakeEv>(state)
+        k.refuse = true
+        std.hot.box_put<FakeEv>(state, move k)
+        assert !ev_run(mut d, "KbSetRgb", ev_args(6, 4, 5, false)) && num(d, "rgb.mode") == 5 && !ev_look(state).open
+        k = std.hot.box_take<FakeEv>(state)
+        k.deaf = true
+        std.hot.box_put<FakeEv>(state, move k)
+        assert !ev_run(mut d, "KbSetRgb", ev_args(6, 4, 5, false)) && !evision_probe(1, mut ev_unit(), demo_devices())
+    }
+    std.hot.box_drop<FakeEv>(state)
+}

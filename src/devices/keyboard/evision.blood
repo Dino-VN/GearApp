@@ -1,0 +1,144 @@
+/// The VGN N75 PRO on its cable: an EVision chip, on the USB ID the Zuoya GMK87 has as well. Its lighting is read
+/// and written; no commands to give its keys other functions are known. The protocol is the one OpenRGB calls
+/// EVision V2; github.com/ismoilovdevml/n75-studio checked it on an N75 with this ID.
+namespace gearapp
+
+fn evision_match(vid: u64, pid: u64, page: u64, usage: u64) -> bool { vid == 0x320f && pid == 0x5055 && page == 0xff1c && usage == 0x92 }
+
+/// Other keyboards with this chip and ID have other keys, and nobody has told what their lights take.
+fn evision_product(product: str) -> bool { product.lower().contains("n75") }
+
+const EV_BEGIN: u8 = 1
+const EV_END: u8 = 2
+const EV_ABOUT: u8 = 3
+const EV_READ: u8 = 5
+const EV_WRITE: u8 = 6
+
+const EV_STATIC: u64 = 6
+const EV_LEVELS: u64 = 4
+/// 0 is the fastest and this the slowest, the other way round than in the app.
+const EV_SLOWEST: u64 = 5
+
+/// One question of 64 bytes. `count`: how much is asked for or sent.
+fn evision_packet(op: u8, at: u64, data: [u8], count: u64) -> Vec<u8> {
+    let b = Vec.filled<u8>(64, 0)
+    b[0] = 4
+    b[3] = op
+    b[4] = count.to_u8()
+    b[5] = (at % 256).to_u8()
+    b[6] = (at / 256).to_u8()
+    for i in 0..std.num.min(data.len(), 56) { b[8 + i] = data[i] }
+    let sum = 0u64
+    for i in 3..64u64 { sum += b[i].to_u64() }
+    b[1] = (sum % 256).to_u8()
+    b[2] = (sum / 256).to_u8()
+    move b
+}
+
+/// The data of the answer; `.None` when the keyboard refuses or says nothing.
+fn evision_ask(h: u64, op: u8, at: u64, data: [u8], count: u64) -> Option<Vec<u8>> needs { KbPort } {
+    KbPort.tell(.Command(op.to_u64()))
+    if KbPort.write(h, evision_packet(op, at, data, count)) != 64 { return .None }
+    let r = Vec.filled<u8>(64, 0)
+    // The same interface also carries keys, whose reports are passed over.
+    for _ in 0..20u64 {
+        let n = KbPort.read(h, mut r, 300)
+        if n <= 0 { return .None }
+        if n != 64 || r[0] != 4 || r[3] != op || r[5].to_u64() + r[6].to_u64() * 256 != at { continue }
+        KbPort.tell(.State(r[7].to_u64()))
+        if r[7] != 0 { return .None }
+        return .Some(r.slice(8, 8 + std.num.min(r[4].to_u64(), 56)))
+    }
+    .None
+}
+
+fn evision_read(h: u64, at: u64, count: u64) -> Vec<u8> needs { KbPort } {
+    let got = evision_ask(h, EV_READ, at, [], count) ?? return []
+    if got.len() == count { got } else { [] }
+}
+
+/// Where the settings of the profile in use begin. It changes with Fn on the keyboard, so it is asked for every time.
+fn evision_place(h: u64) -> Option<u64> needs { KbPort } {
+    let now = evision_read(h, 0, 1)
+    if now.is_empty() { return .None }
+    .Some(1 + if now[0] > 2 { 0 } else { now[0].to_u64() } * 64)
+}
+
+/// Mode, brightness, speed, direction, all colors, red, green, blue.
+fn evision_take(mut d: Device, b: [u8]) {
+    d.n.insert("rgb.mode", b[0].to_u64())
+    d.n.insert("rgb.brightness", std.num.min(b[1].to_u64(), EV_LEVELS))
+    d.n.insert("rgb.speed", EV_SLOWEST - std.num.min(b[2].to_u64(), EV_SLOWEST))
+    d.n.insert("rgb.option", b[3].to_u64())
+    d.n.insert("rgb.dazzle", if b[4] == 0 { 0 } else { 1 })
+    for c in 0..3u64 { d.n.insert("rgb.color.$c", b[5 + c].to_u64()) }
+}
+
+/// The same eight bytes with the light of `d`. What the app does not offer stays as `old` has it.
+fn evision_light(d: Device, old: [u8]) -> Vec<u8> {
+    let b = old.to_vec()
+    let mode = num(d, "rgb.mode")
+    // There is no effect for "off", only no brightness.
+    if mode == 0 || num(d, "rgb.brightness") == 0 { b[1] = 0; return b }
+    b[0] = mode.to_u8()
+    b[1] = std.num.min(num(d, "rgb.brightness"), EV_LEVELS).to_u8()
+    b[2] = (EV_SLOWEST - std.num.min(num(d, "rgb.speed"), EV_SLOWEST)).to_u8()
+    b[4] = if flag(d, "rgb.dazzle") { 255 } else { 0 }
+    for c in 0..3u64 { b[5 + c] = kb_byte(d, "rgb.color.$c") }
+    move b
+}
+
+fn evision_write(h: u64, d: Device) -> bool needs { KbPort } {
+    let mode = num(d, "rgb.mode")
+    let known = mode == num(d, "rgb.found")
+    for (id, _) in kb_modes("Evision", true, false) { if id == mode { known = true } }
+    if !known { return false }
+    let place = evision_place(h) ?? return false
+    let old = evision_read(h, place, 8)
+    if old.len() != 8 { return false }
+    let want = evision_light(d, old)
+    if want == old { return true }
+    if evision_ask(h, EV_BEGIN, 0, [], 0) is .None { return false }
+    let sent = evision_ask(h, EV_WRITE, place, want, 8) is .Some(_)
+    // The other drivers of this chip leave it a moment before it saves.
+    KbPort.wait(100)
+    // Also after a refusal, or it would stay in this state.
+    let closed = evision_ask(h, EV_END, 0, [], 0) is .Some(_)
+    if !sent || !closed { return false }
+    if evision_read(h, place, 8) != want { KbPort.tell(.Fault("the light reads back as another one")); return false }
+    true
+}
+
+fn evision_load(h: u64, mut d: Device) -> bool needs { KbPort } {
+    let place = evision_place(h) ?? return false
+    let b = evision_read(h, place, 8)
+    if b.len() != 8 { return false }
+    evision_take(mut d, b)
+    d.n.insert("rgb.found", b[0].to_u64())
+    true
+}
+
+fn evision_probe(h: u64, mut d: Device, demos: Snapshot) -> bool needs { KbPort } {
+    let about = evision_ask(h, EV_ABOUT, 0, [], 7) ?? return false
+    if about.len() < 2 || about[0] != 0xaa || about[1] != 0x55 { return false }
+    // The keys of another board with 75%, only to show the light on.
+    if !kb_template(mut d, demos, "MchoseG75Pro", "VGN N75 PRO") { return false }
+    for key in ["supports_keymap", "supports_fn_layer", "supports_per_key_rgb", "supports_sleep_time", "supports_macros"] { d.n.insert(key.clone(), 0) }
+    let _ = d.n.remove("per_key_rgb_mode")
+    for (key, value) in [("supports_rgb_color", 1u64), ("static_rgb_mode", EV_STATIC), ("max_brightness", EV_LEVELS), ("min_speed", 0), ("max_speed", EV_SLOWEST)] { d.n.insert(key.clone(), value) }
+    d.t.insert("proto", "Evision")
+    d.t.insert("protocol", "Evision")
+    d.t.insert("layout", "75%")
+    d.info = "USB ${hex_text(num(d, "vendor_id"), 4)}:${hex_text(num(d, "product_id"), 4)}"
+    d.rates = []
+    evision_load(h, mut d)
+}
+
+fn evision_send(h: u64, mut d: Device, next: Device, op: str) -> bool needs { KbPort } {
+    match op {
+        "PollStatus" | "SyncDeviceOnOpen" => true
+        "RefreshDevice" => evision_load(h, mut d)
+        "KbSetRgb" => evision_write(h, next)
+        _ => false
+    }
+}

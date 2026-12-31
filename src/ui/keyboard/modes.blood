@@ -214,5 +214,27 @@ fn kb_modes(proto: str, color: bool, wheel: bool) -> Vec<(u64,str)> {
             (18, "Lan tỏa tâm"),
         ]
     }
+    // Not the per-key one, whose number the sources disagree on, nor 17 and 18, which take their color another way.
+    if proto == "Evision" {
+        return [
+            (0, "Tắt đèn"),
+            (6, "Sáng tĩnh"),
+            (5, "Nhịp thở"),
+            (4, "Quang phổ"),
+            (1, "Sóng màu"),
+            (2, "Mây sắc màu"),
+            (3, "Lốc xoáy"),
+            (7, "Theo phím nhấn"),
+            (8, "Gợn sóng"),
+            (9, "Tia laser"),
+            (10, "Sao lấp lánh"),
+            (11, "Hoa nở"),
+            (12, "Cuộn sóng"),
+            (13, "Sóng sin"),
+            (14, "Xếp lớp"),
+            (15, "Giọt mưa"),
+            (16, "Quét tuần hoàn"),
+        ]
+    }
     []
 }

@@ -131,6 +131,10 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 - GMK87
 
+#### VGN
+
+- **Mới:** N75 PRO, dùng qua dây. Chỉ chỉnh được đèn, vì chưa rõ lệnh đổi chức năng phím. Chưa thử trên máy thật.
+
 #### Chỉ hiện trong danh sách
 
 - Bàn phím "Gaming KB" chip Sino Wealth, mã USB `258A:003A`, như Zifriend ZA981. Bàn phím này không có lệnh để phần mềm đổi đèn hay phím, nên hãy chỉnh bằng tổ hợp phím Fn. Chưa thử trên máy thật.
