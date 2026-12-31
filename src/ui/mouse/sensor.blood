@@ -32,7 +32,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
         segments_fill(mut v, "which", w, ["Attack Shark X3", "Attack Shark X6"], at, p) { i =>
             if i == at { .Dismiss } else { write(d, "SetSharkSeries", "{\"kept\":${std.json.encode(shark_answer_text(d, ["X3", "X6"][i]))}}") }
         }
-        para(mut v, "note", if at == 255 { tr(s, "X3 và X6 báo cùng một mã nên ứng dụng không phân biệt được. Chọn đúng chuột của bạn để thấy đủ tên, màu và chức năng.", "The X3 and X6 report the same code, so the app cannot tell them apart. Choose yours to get its name, colors and features.") }
+        para(mut v, "note", if at == 255 { tr(s, "X3 và X6 báo cùng một mã nên GearApp không phân biệt được. Chọn chuột của bạn để hiện đúng tên, màu và hình.", "The X3 and X6 report the same code, so GearApp cannot tell them apart. Choose yours to see the right name, colors and picture.") }
             else { tr(s, "X3 và X6 báo cùng một mã. Nếu tên đang hiện không đúng, hãy chọn lại.", "The X3 and X6 report the same code. If the name shown is wrong, change it here.") }, 12.0, F_REG, p.mut_text, w, line_h(12.0))
     } }
     if !d.rates.is_empty() { group(mut v, "polling", !shared, p) { mut v =>

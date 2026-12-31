@@ -354,8 +354,9 @@ fn shark_identify(mut d: Device) {
             let choice = txt(d, "shark_choice").split("|")[0].clone()
             series = if choice.is_empty() { told.clone() } else { move choice }
             name = "Attack Shark ${if series.is_empty() { "X3 / X6" } else { series.clone() }}"
-            // An answer the table speaks against gives the name only. What the two keep in different places stays closed.
-            if series == "X3" && told != "X3" || (series == "X6" && told == "X3") { series = "" }
+            // An answer the mouse never bore out gives the name only: what the two keep in different places stays closed, so a
+            // wrong one cannot do harm. The X6 may have borne it out before its buttons got other functions.
+            if told != series && !(series == "X6" && txt(d, "shark_choice") == "X6|X6") { series = "" }
             sensor = if series == "X3" { "Paw3395" } else { "SharkPaw3395" }
             if series == "X6" { slots = "0 1 2 3 4 7 6" }
         }

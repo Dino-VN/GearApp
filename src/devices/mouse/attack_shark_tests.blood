@@ -379,8 +379,9 @@ test "somebody tells the app whether it is an X3 or an X6, which writes nothing"
         assert d.name == "Attack Shark X3 / X6" && !mouse_supports(d, "SetAngleSnapping") && num(d, "lod_count") == 0
         assert mouse_slot_list(d) == [0u64, 1, 2, 3, 4] && mouse_macro_room(d) == 0
         assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X6")) && writes_of(state).is_empty()
-        assert d.name == "Attack Shark X6" && mouse_supports(d, "SetAngleSnapping") && txt(d, "binding_7") == "Disabled" && mouse_series(d.name).id == "shark-x6"
-        // Nothing says that this is an X3: only the name follows.
+        // Nothing says which one this is: only the name follows. On an X3 the byte of the angle snapping is the lift-off distance.
+        assert d.name == "Attack Shark X6" && mouse_series(d.name).id == "shark-x6" && mouse_slot_list(d) == [0u64, 1, 2, 3, 4]
+        assert !mouse_supports(d, "SetAngleSnapping") && !shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}") && writes_of(state).is_empty()
         assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X3")) && writes_of(state).is_empty()
         assert d.name == "Attack Shark X3" && !mouse_supports(d, "SetAngleSnapping") && num(d, "lod_count") == 0 && mouse_macro_room(d) == 0
         assert !shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}") && !shark_send(1, 2, mut d, "SetLod", "{\"level\":2}")
