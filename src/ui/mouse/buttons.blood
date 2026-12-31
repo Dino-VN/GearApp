@@ -148,8 +148,8 @@ fn bind_msg(s: State, d: Device, index: u64, args: str, is_left: bool) -> Msg {
 
 fn ask_left(s: State, raw: str) -> Ask {
     Ask {
-        title: tr(s, "Đổi chức năng chuột trái?", "Rebind left click?")
-        body: tr(s, "Bạn đang thay đổi nút chuột trái. Hãy chắc chắn bạn có nút khác thay thế trước khi xác nhận.", "You are changing the primary left mouse button. Make sure another button can click before confirming.")
+        title: tr(s, "Bỏ nút nhấp trái duy nhất?", "Remove the only left click?")
+        body: tr(s, "Đây là nút duy nhất đang nhấp trái. Nếu đổi, chuột này sẽ không nhấp trái được nữa.", "This is the only button that left-clicks. If you change it, this mouse can no longer left-click.")
         ok: tr(s, "Xác nhận đổi", "Confirm rebind")
         commands: [raw.clone()]
     }

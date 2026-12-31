@@ -65,19 +65,19 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let rate = "${local_digits(s, num(d, "polling_rate_hz"))} Hz"
     if d.rates.len() > 1 {
         kb_group(mut v, "rate", p) { mut v =>
-            section_head(mut v, "head", tr(s, "Tần số quét", "Polling rate"), kb_help(HELP_HZ), rate, p)
+            section_head(mut v, "head", tr(s, "Tần số gửi tín hiệu", "Polling rate"), kb_help(HELP_HZ), rate, p)
             polling_segments(d, w, p, mut v)
         }
     } else if aula || proto == "MchoseRid9" || proto == "Zuoya" {
         kb_group(mut v, "rate", p) { mut v =>
-            kb_head_pill(mut v, tr(s, "Tần số quét", "Polling rate"), kb_help(HELP_HZ), rate, p)
-            kb_hint(mut v, "t", tr(s, "Cố định 1,000 Hz (firmware)", "Fixed 1,000 Hz (firmware)"), 12.0, w, p)
+            kb_head_pill(mut v, tr(s, "Tần số gửi tín hiệu", "Polling rate"), kb_help(HELP_HZ), rate, p)
+            kb_hint(mut v, "t", tr(s, "Cố định 1.000 Hz (firmware)", "Fixed 1,000 Hz (firmware)"), 12.0, w, p)
         }
     }
     if d.n.contains("aula_debounce_level") {
         let level = std.num.min(num(d, "aula_debounce_level"), 4)
         kb_group(mut v, "debounce", p) { mut v =>
-            kb_head_pill(mut v, tr(s, "Chống dội phím", "Key debounce"), .None, "${tr(s, "Mức", "Lv")} $level · ~${level + 1} ms", p)
+            kb_head_pill(mut v, tr(s, "Chống dội phím", "Key debounce"), .None, "${tr(s, "Mức", "Level")} $level · ~${level + 1} ms", p)
             segments_fill(mut v, "o", w, ["1ms", "2ms", "3ms", "4ms", "5ms"], level, p) { i => write(d, "KbSetAulaDebounce", "{\"level\":$i}") }
             kb_hint(mut v, "t", tr(s, "Mức thấp phản hồi nhanh hơn. Tăng lên nếu một lần bấm bị nhận thành hai (~1–5 ms).", "Lower levels respond faster. Raise it if single presses register twice (~1–5 ms)."), 11.5, w, p)
         }

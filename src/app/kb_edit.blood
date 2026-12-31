@@ -533,7 +533,7 @@ fn kb_apply(mut s: State, move edit: KbEdit) {
             s.picks.insert("record", 0)
             let layer = kb_fn_layer(s, d)
             for slot in s.kb_sel { if kb_takes(d, slot, layer, entry) { out.push(kb_bind(d, slot, layer, entry)) } }
-            if out.len() < s.kb_sel.len() { show_toast(mut s, if out.is_empty() { tr(s, "Bàn phím này không gán được chức năng đó.", "This keyboard cannot give a key that function.") } else { tr(s, "Một số phím không đổi được nên giữ nguyên.", "Some of these keys cannot be changed and stay as they are.") }) }
+            if out.len() < s.kb_sel.len() { show_toast(mut s, if out.is_empty() { tr(s, "Bàn phím này không gán được chức năng đó.", "This keyboard cannot assign that function.") } else { tr(s, "Một số phím không đổi được nên giữ nguyên.", "Some of these keys cannot be changed and stay as they are.") }) }
         }
         .HoldWith { bit } => if some {
             let layer = kb_fn_layer(s, d)

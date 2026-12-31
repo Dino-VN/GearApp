@@ -48,7 +48,7 @@ fn keyboard_stage(s: State, d: Device, mut v: ui.View<Msg>, stage_w: f32) {
         if tool == .Light && kb_custom_on(d) {
             let come = v.style(arrive(0.0, ui.Style {}))
             v.col("paint-at", ui.Box { style: come, w: .Hug, pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 } }) { mut v =>
-                say(mut v, "paint", tr(s, "Bấm từng phím trên sơ đồ để bật / tô hoặc tắt đèn phím đó.", "Click individual keys on the board to paint or turn them off."), 11.5, F_REG, p.sub)
+                say(mut v, "paint", tr(s, "Bấm từng phím trên sơ đồ để tô màu hoặc tắt đèn.", "Click individual keys on the board to paint or turn them off."), 11.5, F_REG, p.sub)
             }
         }
         if lab_t > 0.01 {
@@ -153,7 +153,8 @@ fn key_plain(s: State, d: Device, tool: Tool, m: BoardSize, slot: u64, p: Palett
         let known = !kb_differs(d, slot, layer)
         // The Fn layer has no printed names, so it also shows what came with the keyboard.
         if !known || (layer && entry != NO_KEY_ENTRY) {
-            look.caption = key_does(s, d, entry, tr(s, "Tắt", "Off"))
+            // The short names of the firmware: longer ones do not fit on a key.
+            look.caption = if macro_entry(entry) is .Some(_) { key_does(s, d, entry, "") } else { kb_label(entry, tr(s, "Tắt", "Off")) }
             let tint = if known { p.charge } else if entry == NO_KEY_ENTRY { p.danger } else { p.accent }
             look.dot = .Some(tint)
             if layer {
@@ -260,7 +261,7 @@ fn board_key(s: State, d: Device, cap: Cap, tool: Tool, kw: f32, m: BoardSize, l
         v.on_click(kb_send(.PaintKey { slot }))
         return
     }
-    if fixed { tip(mut v, tr(s, "Phím này không đổi được chức năng", "This key keeps its function")) } else if s.welcome == 0 && !s.intro.on() { key_click(mut v, slot) }
+    if fixed { tip(mut v, tr(s, "Phím này không đổi được chức năng", "This key cannot be reassigned")) } else if s.welcome == 0 && !s.intro.on() { key_click(mut v, slot) }
 }
 
 fn key_click(mut v: ui.View<Msg>, slot: u64) {

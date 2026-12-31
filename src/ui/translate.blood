@@ -49,7 +49,7 @@ fn english_label(label: str) -> str {
         "Hoa nở" => "Blossoming"
         "Hoàn tất" => "Finish"
         "Hành trình" => "Travel"
-        "Hòa sắc" => "Mix Colour"
+        "Hòa sắc" => "Mix Color"
         "Hướng" => "Direction"
         "Hướng dẫn" => "Guide"
         "Hệ thống" => "System"
@@ -73,7 +73,7 @@ fn english_label(label: str) -> str {
         "Lọc rung" => "Ripple control"
         "Lốc xoáy" => "Vortex"
         "Lớp" => "Layer"
-        "Mây sắc màu" => "Colour Cloud"
+        "Mây sắc màu" => "Color Cloud"
         "Nghiêng sóng" => "Tilt"
         "Ngôn ngữ" => "Language"
         "Ngưỡng giữ" => "Hold threshold"
@@ -91,7 +91,7 @@ fn english_label(label: str) -> str {
         "Nâng cao" => "Advanced"
         "Nước chảy" => "Flowing Water"
         "Pháo hoa" => "Fireworks"
-        "Phát / Dừng" => "Play / Pause"
+        "Phát / Tạm dừng" => "Play / Pause"
         "Phím từ" => "Actuation"
         "Phím đã chọn" => "Selected key"
         "Phóng tia" => "Launch"
@@ -155,7 +155,7 @@ fn english_label(label: str) -> str {
         "Ánh sáng & Bóng đổ" => "Light & Shadow"
         "Âm lượng" => "Volume"
         "Êm ái" => "Soft"
-        "Đa sắc" => "Colourful"
+        "Đa sắc" => "Colorful"
         "Đang sạc" => "Charging"
         "Đang tìm thiết bị…" => "Scanning for devices…"
         "Đèn báo DPI" => "DPI indicator"
@@ -168,7 +168,9 @@ fn english_label(label: str) -> str {
         "Độ nhạy DPI" => "DPI sensitivity"
         "Độ sáng" => "Brightness"
         "Độ sáng viền" => "Edge brightness"
-        "Độ trễ chống dội phím" => "Debounce time"
+        "Con thoi" => "Shuttle"
+        "Tia laser" => "Laser"
+        "Không thể mở thiết bị" => "Cannot open the device"
         _ => label.clone()
     }
 }
@@ -181,7 +183,7 @@ fn english_part(label: str) -> str {
     if label.starts_with("Bỏ ghép ") { return label.replace("Bỏ ghép ","Unpair ") }
     if label.starts_with("Ngắn nhất ") { return label.replace("Ngắn nhất","Shortest") }
     if label.starts_with("Tổng nhấn ") { return label.replace("Tổng nhấn","Total clicks") }
-    if label.starts_with("Cuộn ") { return label.replace("Cuộn ","Scroll ") }
+    if label.starts_with("Cuộn ") && label != "Cuộn sóng" { return label.replace("Cuộn ","Scroll ") }
     if label.starts_with("Dưới 80 ms ") { return label.replace("Dưới 80 ms","Under 80 ms") }
     if label.starts_with("THIẾT BỊ DEMO ") { return label.replace("THIẾT BỊ DEMO","DEMO DEVICES") }
     if label.starts_with("THIẾT BỊ ") { return label.replace("THIẾT BỊ","DEVICES") }
@@ -195,6 +197,22 @@ fn english_part(label: str) -> str {
     if label.ends_with(" giây") { return label.replace(" giây"," sec") }
     if label.ends_with(" lần") { return label.replace(" lần","") }
     english_label(label)
+}
+
+// What the updater says is English, and its reports are sorted by it.
+fn vietnamese(label: str) -> str {
+    for (own, vi) in [("Update check failed: http status: ", "Không kiểm tra được bản cập nhật, máy chủ báo lỗi "), ("Update check failed: ", "Không kiểm tra được bản cập nhật: "),
+        ("Download failed: http status: ", "Không tải được bản cập nhật, máy chủ báo lỗi "), ("Download failed: ", "Không tải được bản cập nhật: ")] {
+        if label.starts_with(own) { return "$vi${label[own.len()..]}" }
+    }
+    if label.starts_with("GearApp v") && label.contains(" needs macOS ") { return label.replace(" needs macOS ", " cần macOS ").replace(" or newer", " trở lên") }
+    match label {
+        "GitHub published no checksum for this update" => "GitHub chưa có mã kiểm tra cho bản cập nhật này."
+        "Update archive checksum does not match GitHub" => "Tệp cập nhật không khớp với mã kiểm tra trên GitHub."
+        "The new version does not start on this computer, so nothing was changed" => "Bản mới không chạy được trên máy này nên GearApp giữ nguyên bản cũ."
+        "The new version could not be installed, so nothing was changed" => "Không cài được bản mới nên GearApp giữ nguyên bản cũ."
+        _ => label.clone()
+    }
 }
 
 fn english(label: str) -> str {

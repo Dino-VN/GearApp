@@ -70,7 +70,7 @@ fn fig_texts(s: State, topic: u64, lod: str) -> Vec<FigText> {
         ]
         HELP_LAYER => [
             FigText { x: 120.0, y: 30.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 266.0, y: 30.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 42.0, y: 86.0, text: "Fn", size: 12.0, face: F_BOLD, hot: true }
-            FigText { x: 85.0, y: 86.0, text: "+", size: 12.0, face: F_REG }, FigText { x: 120.0, y: 86.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 270.0, y: 86.0, text: tr(s, "Tắt âm", "Mute"), size: 11.5, face: F_BOLD, hot: true }
+            FigText { x: 85.0, y: 86.0, text: "+", size: 12.0, face: F_REG }, FigText { x: 120.0, y: 86.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 270.0, y: 86.0, text: tr(s, "Tắt tiếng", "Mute"), size: 11.5, face: F_BOLD, hot: true }
         ]
         HELP_DPI => [FigText { x: 26.0, y: 33.0, text: "800 DPI", size: 12.0, face: F_SEMI }, FigText { x: 22.0, y: 87.0, text: "1600 DPI", size: 12.0, face: F_SEMI, hot: true }]
         HELP_HZ => [FigText { x: 30.0, y: 33.0, text: "500 Hz", size: 12.0, face: F_SEMI }, FigText { x: 24.0, y: 87.0, text: "${local_digits(s, selected_rate(s))} Hz", size: 12.0, face: F_SEMI, hot: true }]
@@ -173,10 +173,10 @@ fn example_text(s: State, topic: u64, e: Example) -> (str, str) {
         } else {
             tr(s, "Nếu nhả trước khi chạm $deep, bạn sẽ bỏ qua cả hai mốc sâu 2 và 3.", "Release before $deep to skip the two deep actions at points 2 and 3.")
         }
-        return (tr(s, "Nhấn $k xuống để đi qua mốc 1 rồi 2. Thả tay để đi ngược qua mốc 3 rồi 4. Mỗi mốc chỉ gửi lệnh nếu bạn đã gán phím.", "Press $k through points 1 and 2, then release through 3 and 4. Only assigned points emit a command."), tip)
+        return (tr(s, "Nhấn $k xuống để đi qua mốc 1 rồi 2. Thả tay để đi ngược qua mốc 3 rồi 4. Mỗi mốc chỉ gửi lệnh nếu bạn đã gán phím.", "Press $k through points 1 and 2, then release through 3 and 4. Only assigned points send a key."), tip)
     }
     if topic == HELP_MODTAP {
-        return (tr(s, "Thời gian bạn giữ $k quyết định máy nhận phím nào. Quá ngưỡng ${e.ms} ms sẽ chuyển từ bấm nhanh sang giữ lâu.", "How long you hold $k determines which key is sent."),
+        return (tr(s, "Thời gian bạn giữ $k quyết định máy nhận phím nào.", "How long you hold $k determines which key is sent."),
             tr(s, "Thả trước ${e.ms} ms để gửi ${e.tap}. Giữ từ ${e.ms} ms trở lên để gửi ${e.hold}.", "Release before ${e.ms} ms to send ${e.tap}. Hold for ${e.ms} ms or longer to send ${e.hold}."))
     }
     if e.mode == 5 {
@@ -240,7 +240,7 @@ fn tap_example(s: State, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
 
 fn toggle_example(s: State, e: Example, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let hold = e.mode != 5
-    let states = if hold { [tr(s, "Đang giữ", "Held"), tr(s, "Vẫn giữ", "Still held"), tr(s, "Đã nhả", "Released")] } else { [tr(s, "Nhấn lặp", "Repeating"), tr(s, "Vẫn lặp", "Still firing"), tr(s, "Đã dừng", "Stopped")] }
+    let states = if hold { [tr(s, "Đang giữ", "Held"), tr(s, "Vẫn giữ", "Still held"), tr(s, "Đã nhả", "Released")] } else { [tr(s, "Nhấn lặp", "Repeating"), tr(s, "Vẫn lặp", "Still repeating"), tr(s, "Đã dừng", "Stopped")] }
     let steps = [tr(s, "Bấm lần 1", "First press"), tr(s, "Thả tay", "Lift"), tr(s, "Bấm lần 2", "Second press")]
     let st = v.style(ui.Style { radius: 11.0, bg: .Some(p.inset), border_w: 1.0, border: .Some(p.edge) })
     v.row("example", ui.Box { style: st, w: px(w), gap: 8.0, pad: ui.Insets.all(13.0) }) { mut v =>

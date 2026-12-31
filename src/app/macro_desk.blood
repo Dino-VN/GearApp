@@ -388,7 +388,7 @@ fn macro_edit(mut s: State, move edit: MacroEdit) {
         .TextDone => {
             let (keys, left) = text_keys(s.desk.text, TEXT_PACE)
             if keys.is_empty() {
-                if !left.is_empty() { show_toast(mut s, tr(s, "Bàn phím không có phím cho: $left", "No key writes: $left")) }
+                if !left.is_empty() { show_toast(mut s, tr(s, "Bàn phím không có phím cho: $left", "No key can type: $left")) }
                 return
             }
             let one = text_step(s.desk.text)
@@ -491,7 +491,7 @@ fn assign_macro(mut s: State, id: u64) {
     let body = if s.macros.find(old) is .Some(gone) {
         tr(s, "Bộ nhớ macro của bàn phím đã đầy. “${gone.name}” sẽ bị thay trong bàn phím; phím ở hồ sơ khác đang dùng nó sẽ chạy macro mới. Thư viện của bạn không đổi.", "The macro memory of the keyboard is full. “${gone.name}” will be replaced there; keys of other profiles that use it will play the new macro. Your library does not change.")
     } else if unread {
-        tr(s, "Bàn phím này không cho đọc macro đang có trong máy. Lần ghi đầu tiên sẽ xoá các macro bạn đã tạo bằng phần mềm của AULA.", "This keyboard does not let apps read the macros it holds. The first write removes those you made with AULA's own software.")
+        tr(s, "Bàn phím này không cho đọc macro đang có trong máy. Lần ghi đầu tiên sẽ xóa các macro bạn đã tạo bằng phần mềm của AULA.", "This keyboard does not let apps read the macros it holds. The first write removes those you made with AULA's own software.")
     } else if macro_held(s.macros, d, slot) == .None {
         tr(s, "App không đọc được bộ nhớ macro của bàn phím nên không biết ở đó đã có gì. Nếu có, một macro cũ sẽ bị ghi đè.", "The app could not read the macro memory of the keyboard, so it does not know what is there. If there is anything, one old macro will be overwritten.")
     } else {
@@ -513,10 +513,10 @@ fn assign_to_button(mut s: State, d: Device, m: Macro) {
 fn unfit_text(s: State, fit: MacroFit) -> str {
     match fit {
         .Fits => ""
-        .Mode => tr(s, "Chuột này không chạy được macro theo số lần. Hãy chọn lặp trong lúc giữ hoặc lặp đến khi nhấn lại.", "This mouse does not play a macro a number of times. Use repeat while held or repeat until pressed again.")
-        .Often { most } => tr(s, "Thiết bị này lặp nhiều nhất $most lần. Hãy giảm số lần của macro.", "This device repeats a macro $most times at most. Lower the number of times.")
+        .Mode => tr(s, "Chuột này không chạy được macro theo số lần. Hãy chọn lặp trong lúc giữ hoặc lặp đến khi nhấn lại.", "This mouse cannot repeat a macro a set number of times. Use repeat while held or repeat until pressed again.")
+        .Often { most } => tr(s, "Thiết bị này lặp nhiều nhất $most lần. Hãy giảm số lần của macro.", "This device repeats a macro up to $most times. Lower the number.")
         .Slow { most } => tr(s, "Chuột này chỉ chờ tối đa ${most / 1000} giây giữa hai bước. Hãy rút ngắn khoảng chờ.", "This mouse waits ${most / 1000} seconds at most between two steps. Shorten the wait.")
-        .Crowded { need, room } => tr(s, "Bộ nhớ macro của bàn phím này chỉ còn chỗ cho $room lần nhấn và thả, macro này cần $need.", "The macro memory of this keyboard has room for $room more presses and releases, this macro needs $need.")
+        .Crowded { need, room } => tr(s, "Bộ nhớ macro của bàn phím này chỉ còn chỗ cho $room lần nhấn và thả, macro này cần $need.", "This keyboard has macro memory for $room more presses and releases. This macro needs $need.")
         .Long { need, room } => if room == 0 {
             tr(s, "Macro dài hơn bộ nhớ của bàn phím này. Bớt vài bước, hoặc đổi sang nhịp đều dưới 128 ms.", "Too long for the memory of this keyboard. Remove some steps, or use even timing below 128 ms.")
         } else {

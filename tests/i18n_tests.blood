@@ -56,3 +56,15 @@ test "t follows the chosen language" {
     assert t(s, "nav.devices") == "Devices"
     assert tf(s, "overview.profile_n", [("n", "3")]).contains("3")
 }
+
+test "What the updater says is Vietnamese, with what the system added" {
+    assert vietnamese("Download failed: http status: 404") == "Không tải được bản cập nhật, máy chủ báo lỗi 404"
+    assert vietnamese("Update check failed: timed out") == "Không kiểm tra được bản cập nhật: timed out"
+    assert vietnamese("GearApp v2.5.0 needs macOS 15 or newer") == "GearApp v2.5.0 cần macOS 15 trở lên"
+    assert vietnamese("ATK F1") == "ATK F1"
+}
+
+test "Names of light effects that begin with another word are English as a whole" {
+    assert english("Cuộn sóng") == "Scrolling" && english("Con thoi") == "Shuttle" && english("Tia laser") == "Laser"
+    assert english("Cuộn ↑3") == "Scroll ↑3"
+}

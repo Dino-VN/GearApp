@@ -277,7 +277,7 @@ fn Core.request(mut core: Core, mut s: State, move request: Request, now: u64) {
         let waits = false
         for d in s.snapshot.devices { if d.id == request.id { for x in s.drafts { if x.key == key && x.fits(d) { waits = true } } } }
         if waits {
-            show_toast(mut s, tr(s, "Phím này còn thay đổi đang chờ. Hãy áp dụng hoặc hoàn tác trước.", "This key has a change that waits. Apply or undo it first."))
+            show_toast(mut s, tr(s, "Phím này còn thay đổi đang chờ. Hãy áp dụng hoặc hoàn tác trước.", "This key has a pending change. Apply or undo it first."))
             return
         }
     }
@@ -626,7 +626,7 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
         }
         .Bar { why } => {
             if !why.is_empty() { core.step("bar", "refused: $why") }
-            show_toast(mut s, if why.is_empty() { bar_added(s) } else { tr(s, "${bar_name(s.bar)} không nhận widget của GearApp.", "${bar_name(s.bar)} did not take the widget of GearApp.") })
+            show_toast(mut s, if why.is_empty() { bar_added(s) } else { tr(s, "Không thêm được widget GearApp vào ${bar_name(s.bar)}.", "The GearApp widget could not be added to ${bar_name(s.bar)}.") })
         }
         .Access { why } => {
             s.asks_access = false
@@ -698,11 +698,11 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 core.jobs.push(.News)
             }
             .SendReport => core.send_report(mut s, if s.report_topic == .Update { "${core.place}\n${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}" } else { "" }, now)
-            .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, if s.access_failed { tr(s, "Chưa cấp được quyền. Lệnh để cấp đã được sao chép, hãy dán vào terminal.", "Access was not granted. The command for it is copied: paste it into a terminal.") } else { tr(s, "Đã sao chép", "Copied") }); s.access_failed = false } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
+            .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, if s.access_failed { tr(s, "Chưa cấp được quyền. Lệnh cấp quyền đã được sao chép, hãy dán vào terminal.", "Access was not granted. The command to grant it is copied, paste it into a terminal.") } else { tr(s, "Đã sao chép", "Copied") }); s.access_failed = false } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
             .AddToBar => core.jobs.push(.Bar { bar: s.bar })
             .TellHidden => if !core.told_hidden {
                 core.told_hidden = true
-                core.notices.push(Notice { tag: "gearapp-hidden", title: tr(s, "GearApp vẫn đang chạy", "GearApp is still running"), body: tr(s, "Mở lại từ menu ứng dụng. Muốn thoát hẳn, vào Cài đặt của GearApp rồi chọn Thoát.", "Open it again from the menu of your apps. To end it, choose Quit in its settings.") })
+                core.notices.push(Notice { tag: "gearapp-hidden", title: tr(s, "GearApp vẫn đang chạy", "GearApp is still running"), body: tr(s, "Mở lại từ menu ứng dụng. Muốn thoát hẳn, vào Cài đặt của GearApp rồi chọn Thoát.", "Open it again from your app menu. To quit, choose Quit in Settings.") })
             }
             .OpenLink => { let _ = gearapp.process.open(std.mem.take(mut s.link)) }
             .GrantAccess => if std.os.target() is .Linux { if !s.asks_access { s.asks_access = true; core.jobs.push(.Access) } } else { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }

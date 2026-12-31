@@ -275,14 +275,14 @@ fn kb_lighting(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         let knob = num(d, "aula_knob_mode")
         let labels: Vec<str> = if s75 { [tr(s, "Tắt", "Off"), tr(s, "Bật", "On")] } else { [tr(s, "Tắt", "Off"), tr(s, "Dải sáng", "Stream"), tr(s, "Nhịp thở", "Breathing"), tr(s, "Sáng tĩnh", "Static")] }
         kb_group(mut v, "bar", p) { mut v =>
-            kb_title(mut v, if s75 { tr(s, "Đèn viền cạnh", "Side lights") } else { tr(s, "Đèn thanh trạng thái", "Side light bar") }, p)
+            kb_title(mut v, if s75 { tr(s, "Đèn viền cạnh", "Side lights") } else { tr(s, "Thanh đèn bên", "Side light bar") }, p)
             option_grid(mut v, "o", labels.len(), 5.0, 32.0, w, labels, if s75 { std.num.min(now, 1) } else { now }, p) { i => write(d, "KbSetAulaExtras", "{\"knob_mode\":$knob,\"side_bar_mode\":$i}") }
         }
     }
     if d.n.contains("side_rgb.mode") {
         kb_group(mut v, "side", p) { mut v =>
-            kb_title(mut v, tr(s, "Đèn viền cạnh", "Side RGB"), p)
-            chip_flow(mut v, "modes", 5.0, w, [tr(s, "Tắt", "Off"), tr(s, "Tĩnh", "Static"), tr(s, "Nhịp thở", "Breath"), "Neon", tr(s, "Sóng", "Wave")], num(d, "side_rgb.mode"), p) { i => kb_light(d, "side_rgb", "mode", i) }
+            kb_title(mut v, tr(s, "Đèn viền cạnh", "Side lights"), p)
+            chip_flow(mut v, "modes", 5.0, w, [tr(s, "Tắt", "Off"), tr(s, "Tĩnh", "Static"), tr(s, "Nhịp thở", "Breathing"), "Neon", tr(s, "Sóng", "Wave")], num(d, "side_rgb.mode"), p) { i => kb_light(d, "side_rgb", "mode", i) }
             let level = num(d, "side_rgb.brightness")
             kb_slider(mut v, "level", s, d, tr(s, "Độ sáng viền", "Side brightness"), KbSlide { which: .SideBrightness, value: level, lo: 0, hi: 4, step: 1 }, w, p)
         }

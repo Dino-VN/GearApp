@@ -16,7 +16,7 @@ fn polling_note(s: State, d: Device) -> str {
     if !is_wired(d) && d.n.contains("remaining_hours") {
         return "$cycle · ${tr(s, "Pin ước tính", "Est. battery")} ~${num(d, "remaining_hours")} ${tr(s, "giờ", "hrs")}"
     }
-    if d.n.contains("full_hours") { return "$cycle · ${tr(s, "Pin đầy", "Full charge")} ~${num(d, "full_hours")}h" }
+    if d.n.contains("full_hours") { return "$cycle · ${tr(s, "Pin đầy", "Full charge")} ~${num(d, "full_hours")} ${tr(s, "giờ", "hrs")}" }
     "${tr(s, "Chu kỳ:", "Interval:")} $cycle"
 }
 
@@ -36,7 +36,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
     if !logitech && !flag(d, "no_debounce") {
         group(mut v, "debounce", false, p) { mut v =>
             let ms = num(d, "debounce_ms")
-            section_head(mut v, "head", tr(s, "Độ trễ chống dội phím", "Debounce time"), .Some(help_msg(HELP_DEBOUNCE)), "$ms ms", p)
+            section_head(mut v, "head", tr(s, "Độ trễ chống dội", "Debounce time"), .Some(help_msg(HELP_DEBOUNCE)), "$ms ms", p)
             let choices: Vec<u64> = if txt(d, "usb_kind") == "Shark" { [4, 6, 8, 12, 16, 24] } else { [0, 1, 2, 4, 8, 15] }
             let labels: Vec<str> = []
             let at: u64 = 255
@@ -63,7 +63,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
         section_head(mut v, "head", tr(s, "Xử lý chuyển động", "Motion processing"), .None, "", p)
         if !logitech && !flag(d, "no_motion_sync") {
             let on = flag(d, "motion_sync")
-            toggle_row(mut v, "sync", "Motion Sync", tr(s, "Đồng bộ tín hiệu cảm biến theo chu kỳ USB", "Sync sensor reads to USB polling ticks"),
+            toggle_row(mut v, "sync", "Motion Sync", tr(s, "Đồng bộ tín hiệu cảm biến theo chu kỳ USB", "Sync sensor reads with USB reports"),
                 .Some(help_msg(HELP_MOTION)), on, w, p, set_flag(d, "SetMotionSync", !on))
         }
         if !logitech && !flag(d, "no_ripple") {
@@ -78,7 +78,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
         }
         if flag(d, "has_long_range") {
             let far = flag(d, "long_range_mode")
-            toggle_row(mut v, "range", tr(s, "Chế độ tầm xa", "Long Range Mode"), tr(s, "Tăng công suất sóng 2.4 GHz khi nhiều nhiễu", "Boost 2.4 GHz radio stability"),
+            toggle_row(mut v, "range", tr(s, "Chế độ tầm xa", "Long Range Mode"), tr(s, "Tăng sóng 2.4 GHz khi ngồi xa đầu thu", "Stronger 2.4 GHz signal at a distance"),
                 .Some(help_msg(HELP_RANGE)), far, w, p, set_flag(d, "SetLongRange", !far))
         }
     } }
