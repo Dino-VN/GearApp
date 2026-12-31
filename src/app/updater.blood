@@ -4,7 +4,7 @@ namespace gearapp.updater
 
 pub const GITHUB_REPO: str = "Dino-VN/GearApp"
 /// Keep equal to `version` in package.blood (Blood has no `env!("CARGO_PKG_VERSION")`).
-pub const CURRENT_VERSION: str = "2.3.6"
+pub const CURRENT_VERSION: str = "2.4.0"
 const MAX_UPDATE_BYTES: u64 = 134_217_728
 /// Shown as it is, and translated like a label.
 pub const UNTRUSTED: str = "Không kết nối an toàn được tới GitHub. Kiểm tra phần mềm diệt virus hoặc mạng."
