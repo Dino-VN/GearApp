@@ -253,6 +253,7 @@ fn mouse_request(d: Device, op: str, args: str) -> Option<MouseArgs> {
             else if logitech { !logi_key_entry(request.bind).is_empty() }
             else if kind == "BitMouse" { !bit_key_entry(request.bind).is_empty() }
             else if kind == "Bloody" { !bloody_key_entry(request.bind).is_empty() }
+            else if kind == "SharkR" { !shark_r_entry(request.bind).is_empty() }
             else if kind == "Shark" { !shark_key_entry(request.bind).is_empty() }
             else { !compx_key_entry(request.bind).is_empty() }
         if !known || !mouse_slot_list(d).contains(slot) { return .None }
