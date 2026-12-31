@@ -357,3 +357,51 @@ test "prints: the picture holds every shape, and they land where the photos show
     assert mag.parts[0].diffuse.x < 0.05 && mag.parts[PART_SHELL.to_u64()].diffuse.x > 0.8
     assert mag.parts[1].diffuse.x > mag.parts[0].diffuse.x + 0.3
 }
+
+test "the skates follow the raised surfaces on every paint of the original mice" {
+    for name in ["ATK A9", "ATK A9 Air", "ATK A9 Mag", "ATK A9 Sprigatito", "ATK A9 Wireless Charging", "ATK F1", "ATK F1 V2",
+            "ATK F1 V3", "VXE R1", "ATK X1", "ATK X1 Air", "ATK X1 Ultra Max", "Logitech G102", "Logitech G203", "Logitech G403",
+            "Logitech G502 HERO", "Logitech G502 X", "Logitech G502 X Plus", "Attack Shark X3", "Attack Shark X6", "Attack Shark R1", "Attack Shark X11", "Bloody A60"] {
+        let shape = shape_of(model_slug(name))
+        for (color, rgb) in color_variants(name) {
+            let look = dressing(shape, name, color, rgb, PART_NONE, 0)
+            assert look.shape == shape
+            let down = M3 { y: -1.0 }
+            let raised = dress(look, Art {}, PART_BASE, M3 { y: -19.95, z: 43.0 }, down)
+            let flat = dress(look, Art {}, PART_BASE, M3 { y: -19.1, z: 43.0 }, down)
+            assert raised.diffuse.x != flat.diffuse.x
+            if shape == .G102 {
+                let logo = dress(look, Art {}, G403_LIGHT, M3 { y: 15.0, z: -42.0 }, M3 { y: 1.0 })
+                assert logo.live && logo.glow > 0.0 && (logo.diffuse.z > logo.diffuse.x) == (color == "white")
+                look.glow = MouseGlow { kind: .Band, mode: LED_NONE }
+                assert dress(look, Art {}, G403_LIGHT, M3 {}, M3 { y: 1.0 }).glow == 0.0
+            }
+            if shape == .G502Hero || shape == .G502X {
+                let target = dress(look, Art {}, PART_SNIPER, M3 { x: 26.0, y: -8.1, z: 14.6 }, M3 { x: 1.0 })
+                assert target.diffuse.x < 0.003
+            }
+            if shape == .A60 {
+                for part in [PART_DPI_UP, PART_DPI_DOWN, PART_PROFILE] {
+                    let cap = dress(look, Art {}, part, M3 { x: -3.4, y: 16.0, z: 13.5 }, M3 { y: 1.0 })
+                    assert cap.diffuse.x > 0.08
+                }
+            }
+        }
+    }
+}
+
+test "the X3 has the fin on its thumb side and the X6 has two DPI buttons and a lower lamp" {
+    assert model_slug("Attack Shark X3") == "attack-x3" && model_slug("Attack Shark X6") == "attack-x6"
+    for (color, rgb) in color_variants("Attack Shark X3") {
+        let x3 = dressing(.Marked, "Attack Shark X3", color, rgb, PART_NONE, 0)
+        let x6 = dressing(.Marked, "Attack Shark X6", color, rgb, PART_NONE, 0)
+        assert x3.shark_ink != 0 && x3.rim_at < 4.0 && x6.rim_at < 4.0
+        let p = M3 { x: 29.0, y: -11.35, z: 31.4 }
+        let fin = dress(x3, Art {}, PART_SHELL, p, M3 { x: 1.0 })
+        assert fin.diffuse.x == linear_rgb(x3.shark_ink).x
+        assert dress(x3, Art {}, PART_SHELL, p, M3 { x: -1.0 }).diffuse.x != fin.diffuse.x
+        let .Some(above) = x3.spot else { assert false; return }
+        let .Some(below) = x6.spot else { assert false; return }
+        assert above.v < 0.4 && below.v > 0.55
+    }
+}

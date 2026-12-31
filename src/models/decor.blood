@@ -51,6 +51,8 @@ struct Looks {
     parts: [Finish; 11]
     loft: bool = false
     lettering: u32 = 0
+    shark_ink: u32 = 0
+    shape: Shape = Shape.Marked
     decals: Vec<Decal> = []
     rim: Finish = Finish {}
     rim_at: f32 = 99.0
@@ -134,6 +136,7 @@ fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
 /// The finish at a point of the model, in the common reference box.
 fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     let f = dress_part(looks, art, part, p, n)
+    if !looks.loft { f = small_marks(looks, part, p, n, f) }
     let .Some(at) = looks.spot else { return f }
     if looks.glow.kind != .Dot || part == PART_WHEEL || n.y < 0.05 { return f }
     spot_finish(f, looks.spot_off, at, looks.glow, 0.5 - p.x / 64.245, 0.5 - p.z / 127.671)
@@ -148,9 +151,24 @@ fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
             return finish(if std.f32.abs(p.y + 12.6) < 0.38 && std.f32.abs(p.x) < 3.4 { 0x797a7e } else { 0x08090a }, 0.48, 0.05, 0.0)
         }
     }
-    if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
+    if part == PART_WHEEL {
+        if std.f32.abs(p.x) > looks.rim_at { return looks.rim }
+        let rubber = looks.parts[2]
+        if looks.shape == .A60 {
+            let t = p.z - 0.65 * std.f32.abs(p.x + 1.15)
+            return dimmed(rubber, 0.8 + 0.4 * std.f32.cos(t * 2.9))
+        }
+        if looks.shape == .G502X {
+            return dimmed(rubber, 0.85 + 0.15 * std.f32.sin((p.z+p.x)*5.1) * std.f32.sin((p.z-p.x)*5.1))
+        }
+        return rubber
+    }
     if looks.lamps && part == A60_LIGHT { return Finish { live: true, ..a60_lamp(p, looks.glow) } }
     if looks.band && part == G403_LIGHT {
+        if looks.glow.kind == .Unknown {
+            let color = if looks.parts[PART_SHELL.to_u64()].diffuse.x > 0.75 { 0x47a7d4u32 } else { 0xffdb56u32 }
+            return Finish { live: true, ..lamp(color) }
+        }
         let unlit = looks.parts[G403_LIGHT.to_u64()]
         let shown = if looks.glow.kind == .Band && looks.glow.mode != LED_NONE { g102_lamp(looks.glow, unlit, p) } else { unlit }
         return Finish { live: true, ..shown }
@@ -326,7 +344,7 @@ fn on_grip(p: M3) -> bool {
 const LED_OFF: u32 = 0xcfcfcf
 
 fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u32) -> Looks {
-    let looks = Looks { parts: finishes(shape, rgb, PART_NONE, 0) }
+    let looks = Looks { shape, parts: finishes(shape, rgb, PART_NONE, 0) }
     let shell = looks.parts[PART_SHELL.to_u64()]
     let silver = finish(0xb9bcc0, 0.32, 0.16, 0.35)
     let gold = finish(0xc5ac69, 0.40, 0.10, 0.64)
@@ -399,6 +417,8 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
         "g502-x" => {
             let white = color == "white"
             looks.decals.push(Decal { on: .Shell, skew: -0.2, round: 0.12, ..stamp(ART_BOX, [0.484, -0.2, 0.653, 0.553], if white { 0xadaeb0 } else { 0x16171a }) })
+            // The narrow indicator in front of the wheel.
+            looks.decals.push(Decal { on: .Shell, skew: -0.11, ..led(0.574, 0.105, 0.073, 0.009, finish(0x636469, 0.6, 0.04, 0.0)) })
             // The switch that frees the wheel, in front of the profile button.
             looks.decals.push(Decal { on: .Shell, round: 0.2, ..stamp(ART_BOX, [0.529, 0.372, 0.604, 0.440], if white { 0xf0f1f2 } else { 0x3a3c3f }) })
             if white { looks.grip = .Some(finish(0xa6a8aa, 0.75, 0.02, 0.0)) }
@@ -411,6 +431,7 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
         }
         "shark-x11" => looks.decals.push(Decal { on: .All, ..led(0.5, 0.509, 0.066, 0.0095, lamp(0x35e4ee)) })
         "shark-x3" => {
+            looks.shark_ink = match color { "white" => 0x696974, "black" => 0x96979b, _ => 0x501f27 }
             if color == "black" { looks.decals.push(Decal { on: .Shell, ink: finish(0x0a0a0b, 0.3, 0.06, 0.0), ..stamp(ART_BOX, [0.432, 0.10, 0.568, 0.393], 0) }) }
             looks.decals.push(Decal { on: .All, ..led(0.5, 0.364, 0.022, 0.026, lamp(if color == "black" { 0xf03030 } else { 0x35e4ee })) })
         }

@@ -13,6 +13,7 @@ fn lettering(code: u8) -> str {
         70 => "200635"
         71 => "2006688554"
         72 => "062835"
+        73 => "021768"
         75 => "06642448"
         76 => "0668"
         77 => "60044228"
@@ -24,6 +25,7 @@ fn lettering(code: u8) -> str {
         86 => "0772"
         88 => "0826"
         89 => "044247"
+        48 => "02288660"
         49 => "311768"
         50 => "0225533668"
         51 => "02283568"
@@ -81,4 +83,100 @@ fn v3_detail(f: Finish, p: M3, n: M3, part: u8, ink: u32, shell: Finish) -> Fini
         }
     }
     legend(dimmed(shell, 0.85), x-16.5, 10.5-z, "123", 4.0, 1.9, ink)
+}
+
+/// Wheel tilt arrows, the two rows of numbered switches, and the target on
+/// the thumb paddle. On HERO the ratchet release is mechanical.
+fn logitech_marks(f: Finish, part: u8, p: M3, n: M3, hero: bool) -> Finish {
+    let ink = 0x08090bu32
+    if part == PART_BACK || part == PART_FORWARD {
+        if n.x < 0.4 { return f }
+        let back = part == PART_BACK
+        return legend(f, (if back { -14.0f32 } else { 4.0f32 })-p.z, p.y-(if back { 5.65f32 } else { 3.35f32 }), if back { "G4" } else { "G5" }, 1.7, 1.6, ink)
+    }
+    if part == PART_SNIPER && n.x > 0.45 {
+        let (x, y) = (p.z-14.6, p.y+8.1)
+        let r = sq(x)+sq(y)
+        if std.f32.abs(r-5.25) < 1.0 || (r < 10.0 && std.f32.min(std.f32.abs(x), std.f32.abs(y)) < 0.23) { return finish(ink, 0.56, 0.03, 0.0) }
+    }
+    if n.y < 0.35 { return f }
+    if part == PART_DPI_DOWN || part == PART_DPI_UP {
+        let up = part == PART_DPI_UP
+        let z = (if up { 33.8f32 } else { 24.4f32 }) + (if hero { 0.0f32 } else { 2.6f32 })
+        return legend(f, 18.65-p.x, p.z-z, if up { "G8" } else { "G7" }, 1.6, 1.65, ink)
+    }
+    if part == PART_PROFILE { return legend(f, (if hero { -5.6f32 } else { -4.4f32 })-p.x, p.z-4.0, "G9", 1.65, 1.65, ink) }
+    if part < PART_WHEEL {
+        let d = std.f32.abs(p.x+(if hero { 4.7f32 } else { 4.4f32 })) - 7.2
+        if d > 0.0 && d + std.f32.abs(p.z - 31.4) < 1.35 { return finish(ink, 0.5, 0.02, 0.0) }
+    }
+    if part == PART_SHELL && p.z > 9.0 && p.z < 18.0 {
+        let x = p.x + (if hero { 5.25f32 } else { 4.35f32 })
+        let y = p.z - 13.5
+        let ring = sq(x) + sq(y)
+        if ring > 1.15 && ring < 2.5 && std.f32.abs(x*y) > 0.12 { return finish(ink, 0.5, 0.02, 0.0) }
+    }
+    f
+}
+
+/// Above the bottom edge, in front of the thumb. The shark fin and
+/// italic wordmark are laid out in the side view, not projected from above.
+fn shark_mark(f: Finish, p: M3, ink: u32) -> Finish {
+    let x = 34.0-p.z
+    let y = p.y+11.35
+    if x < 0.0 || x > 24.0 || std.f32.abs(y) > 3.0 { return f }
+    if x < 6.5 {
+        if inside(x, y, [(0.0, -2.65), (1.8, 0.0), (4.0, 1.8), (6.45, 2.9), (5.2, 1.25), (5.2, -2.5),
+            (3.35, -2.5), (3.65, -1.45), (4.2, -1.45), (4.1, 0.4), (2.75, -0.95), (1.55, -2.65)]) {
+            return finish(ink, 0.56, 0.035, 0.0)
+        }
+        return f
+    }
+    legend(f, x-15.2-y*0.27, y, "ATTACK SHARK", 1.44, 1.7, ink)
+}
+
+/// Skates in the original models stand proud of the rest of the sole.
+/// Use their actual outlines, including the curved sensor rings.
+fn sole_finish(s: Shape, p: M3, f: Finish) -> Finish {
+    let x = std.f32.abs(p.x)
+    let z = p.z
+    let foot = match s {
+        .A9 | .R1 | .G502Hero | .G502X | .A60 => p.y < -19.65
+        _ => p.y < -19.9
+    }
+    if s == .G502X && z > -13.0 && z < 13.0 && p.x < 8.0 {
+        let lens = rounded_box(p.x+4.7, z, 5.8, 6.9, 4.7)
+        if lens < 0.0 && lens > -1.5 { return finish(0xd9dbd9, 0.61, 0.04, 0.0) }
+        return f
+    }
+    if foot {
+        return match s {
+            .A60 => finish(0xac3024, 0.42, 0.08, 0.18)
+            .G102 | .G403 | .G502Hero => finish(0x333639, 0.64, 0.03, 0.0)
+            _ => finish(0xd9dbd9, 0.61, 0.04, 0.0)
+        }
+    }
+    if s == .G502Hero {
+        if z < -24.0 && z > -30.0 { return legend(f, p.x+5.5, z+27.0, "G502 HERO", 1.95, 2.35, 0x49c5eb) }
+        if z < -15.0 && z > -23.0 { return legend(f, p.x+5.5, z+19.0, "LOGITECH G", 2.1, 2.5, 0x49c5eb) }
+    }
+    if s == .G102 && sq(p.x-0.8)+sq(z+1.2) < 10.0 { return finish(0x06070a, 0.24, 0.04, 0.0) }
+    f
+}
+
+fn small_marks(looks: Looks, part: u8, p: M3, n: M3, f: Finish) -> Finish {
+    if p.y < -17.0 && n.y < -0.65 { return sole_finish(looks.shape, p, f) }
+    if part == PART_SHELL && n.x > 0.6 && looks.shark_ink != 0 {
+        return shark_mark(f, p, looks.shark_ink)
+    }
+    if looks.shape == .G502Hero || looks.shape == .G502X {
+        return logitech_marks(f, part, p, n, looks.shape == .G502Hero)
+    }
+    if looks.shape == .A60 && part >= PART_DPI_DOWN && part <= PART_PROFILE && n.y > 0.4 {
+        let (label, z) = match part { PART_DPI_UP => ("1", 21.5f32), PART_DPI_DOWN => ("N", 13.45f32), _ => ("3", 5.8f32) }
+        let key = if p.x < -1.1 { over(f, finish(0x818996, 0.34, 0.045, 0.0), 0.68) } else { f }
+        return legend(key, -1.1-p.x, p.z-z, label, 2.9, 2.0, 0xc0cad8)
+    }
+    if looks.shape == .G102 && part == PART_SNIPER && n.y < 0.8 { return finish(0x101214, 0.44, 0.04, 0.0) }
+    f
 }
