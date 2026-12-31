@@ -1,0 +1,154 @@
+namespace gearapp
+
+/// A simulated Zuoya GMK87: its keycodes by layer, its light, and what was written.
+struct FakeVia { version: u8 = 11, keys: Vec<u8> = [], light: Vec<u8> = [9, 5, 2, 0, 0], reply: Vec<u8> = [], writes: Vec<Vec<u8>> = [], no_keys: bool = false, deaf: bool = false }
+
+priv layer ViaKb(state: u64): KbPort {
+    fn feature(h: u64, b: [u8]) -> i32 { -1 }
+    fn get_feature(h: u64, mut b: [u8]) -> i32 { -1 }
+    fn write(h: u64, b: [u8]) -> i32 {
+        let k = std.hot.box_take<FakeVia>(state)
+        let r = b[1..33].to_vec()
+        match b[1] {
+            1 => { r[1] = 0; r[2] = k.version }
+            0x12 => if k.no_keys { r[0] = 1; r[2] = 9 } else { for i in 0..b[4].to_u64() { r[4 + i] = k.keys[b[2].to_u64() * 256 + b[3].to_u64() + i] } }
+            5 => {
+                let at = (b[2].to_u64() * 120 + b[3].to_u64() * 15 + b[4].to_u64()) * 2
+                k.keys[at] = b[5]
+                k.keys[at + 1] = b[6]
+                k.writes.push(b[1..7].to_vec())
+            }
+            8 => { r[3] = k.light[b[3].to_u64() - 1]; if b[3] == 4 { r[4] = k.light[4] } }
+            7 => { k.light[b[3].to_u64() - 1] = b[4]; if b[3] == 4 { k.light[4] = b[5] }; k.writes.push(b[1..6].to_vec()) }
+            _ => { k.writes.push(b[1..3].to_vec()) }
+        }
+        k.reply = move r
+        std.hot.box_put<FakeVia>(state, move k)
+        33
+    }
+    fn read(h: u64, mut b: [u8], ms: i32) -> i32 {
+        let k = std.hot.box_take<FakeVia>(state)
+        for i in 0..32u64 { b[i] = k.reply[i] }
+        let n = if k.deaf { 0i32 } else { 32 }
+        std.hot.box_put<FakeVia>(state, move k)
+        n
+    }
+    fn wait(ms: i64) {}
+    fn tell(what: Told) {}
+}
+
+priv fn via_set(mut keys: Vec<u8>, layer: u64, slot: u64, code: u64) {
+    let at = (layer * 120 + slot) * 2
+    keys[at] = mbyte(code / 256)
+    keys[at + 1] = mbyte(code)
+}
+
+/// Key 17 is "2", key 1 is F1 with music on its Fn layer; the knob is on row 7.
+priv fn via_new(version: u8) -> u64 {
+    let keys = Vec.filled<u8>(480, 0)
+    for layer in 0..2u64 {
+        via_set(mut keys, layer, 17, 0x1f)
+        via_set(mut keys, layer, 1, 0x3a)
+        via_set(mut keys, layer, 85, 0x5f10)
+        via_set(mut keys, layer, 105, 0xaa)
+        via_set(mut keys, layer, 14, 0x0104)
+    }
+    via_set(mut keys, 1, 1, 0xaf)
+    via_set(mut keys, 1, 31, if version == 11 { 0x7f01 } else { 0x5f81 })
+    via_set(mut keys, 1, 32, 0x7e07)
+    std.hot.box_new<FakeVia>(FakeVia { version, keys })
+}
+
+priv fn via_writes(state: u64) -> Vec<Vec<u8>> {
+    let k = std.hot.box_take<FakeVia>(state)
+    let out = std.mem.take(mut k.writes)
+    std.hot.box_put<FakeVia>(state, move k)
+    move out
+}
+
+priv fn via_unit() -> Device {
+    let d = Device { id: "via", kind: "keyboard", online: true }
+    d.n.insert("vendor_id", 0x320f)
+    d.n.insert("product_id", 0x5055)
+    move d
+}
+
+/// As the worker sends it.
+priv fn via_run(mut d: Device, op: str, args: str) -> bool needs { KbPort } {
+    let next = d.clone()
+    if !apply_command(mut next, op, args) { return false }
+    let slot = arg(std.json.Value.parse(args) ?? .Null, "matrix_index", 255)
+    via_send(1, d, next, op, slot) && apply_command(mut d, op, args)
+}
+
+priv fn via_bind(slot: u64, entry: str) -> str { "{\"matrix_index\":$slot,\"entry\":$entry}" }
+
+test "every function of a GMK87 has one keycode in both firmwares" {
+    for modern in [true, false] {
+        let seen: Vec<u64> = []
+        for (_, entry) in kb_actions("Zuoya") {
+            let code = via_code(entry, modern) ?? 0
+            assert code != 0 && !seen.contains(code) && via_entry(code, modern) == entry
+            seen.push(code)
+        }
+        for (entry, _, _) in via_codes() { assert via_entry(via_code(entry, modern) ?? 0, modern) == entry }
+        assert via_code("[0,5,4,0]", modern) == .Some(0x504) && via_entry(0x504, modern) == "[0,5,4,0]" && via_code(NO_KEY_ENTRY, modern) == .Some(0)
+        for bad in ["[0,16,4,0]", "[0,1,0,0]", "[0,0,200,0]", "[0,0,4,5]", "[9,0,0,0]", "[3,0,1,9]", "[11,0,126,7]", "[2,0,155,0]"] { assert via_code(bad, modern) is .None }
+    }
+    // The numbers of the two do not mix.
+    assert via_code("[1,0,240,0]", true) == .Some(0xd1) && via_code("[1,0,240,0]", false) == .Some(0xf4) && via_entry(0x7f01, false) == "[11,0,127,1]"
+}
+
+test "a Zuoya GMK87 tells its keys, its Fn layer and its light" {
+    let state = via_new(11)
+    provide { ViaKb(state) } {
+        let d = via_unit()
+        assert via_probe(1, mut d, demo_devices()) && via_writes(state).is_empty()
+        assert txt(d, "keymap.17") == "[0,0,31,0]" && txt(d, "keymap.14") == "[0,1,4,0]" && txt(d, "keymap.105") == "[3,0,234,0]" && txt(d, "keymap.85") == "[10,1,0,0]"
+        // The same code on both layers is no function of the Fn layer.
+        assert txt(d, "fn_keymap.17") == NO_KEY_ENTRY && txt(d, "fn_keymap.1") == "[3,0,131,1]" && txt(d, "fn_keymap.31") == "[11,0,0,5]" && txt(d, "fn_keymap.32") == "[11,0,126,7]"
+        assert num(d, "rgb.brightness") == 9 && num(d, "rgb.mode") == 5 && num(d, "rgb.speed") == 2 && num(d, "rgb.color.0") == 255 && num(d, "rgb.color.1") == 255
+        assert default_entry(d, 14) == "[3,0,226,0]" && default_entry(d, 85) == "[10,1,0,0]" && kb_factory(d, 7, true) == "[3,0,205,0]" && flag(d, "no_rainbow")
+
+        assert via_run(mut d, "KbSetRgb", r#"{"rgb":{"mode":6,"brightness":4,"speed":1,"dazzle":false,"option":0,"color":[0,0,255]}}"#)
+        assert via_writes(state) == [[7u8, 3, 2, 6, 0], [7u8, 3, 1, 4, 0], [7u8, 3, 3, 1, 0], [7u8, 3, 4, 170, 255], [9u8, 3]]
+        let again = via_unit()
+        assert via_probe(1, mut again, demo_devices()) && [num(again, "rgb.color.0"), num(again, "rgb.color.1"), num(again, "rgb.color.2")] == [0u64, 0, 255]
+    }
+    std.hot.box_drop<FakeVia>(state)
+    // Without the command that reads keys it still takes them.
+    state = via_new(9)
+    provide { ViaKb(state) } {
+        let k = std.hot.box_take<FakeVia>(state)
+        k.no_keys = true
+        std.hot.box_put<FakeVia>(state, move k)
+        let d = via_unit()
+        assert via_probe(1, mut d, demo_devices()) && !flag(d, "via_read") && !d.t.contains("keymap.17") && via_writes(state).is_empty()
+        assert via_run(mut d, "KbSetKeyBinding", via_bind(17, "[11,0,0,5]")) && via_writes(state) == [[5u8, 0, 1, 2, 0x5f, 0x81]]
+        assert !via_run(mut d, "KbSetRgb", r#"{"rgb":{"mode":6,"brightness":4,"speed":1,"dazzle":false,"option":0,"color":[0,0,255]}}"#)
+    }
+    std.hot.box_drop<FakeVia>(state)
+}
+
+test "a key of a GMK87 gets a function, and an emptied Fn key the one of the main layer" {
+    let state = via_new(11)
+    provide { ViaKb(state) } {
+        let d = via_unit()
+        assert via_probe(1, mut d, demo_devices())
+        // The copy on the Fn layer goes along, but not where that key has a function of its own.
+        assert via_run(mut d, "KbSetKeyBinding", via_bind(17, "[3,0,205,0]")) && via_writes(state) == [[5u8, 0, 1, 2, 0, 0xae], [5u8, 1, 1, 2, 0, 0xae]]
+        assert via_run(mut d, "KbSetKeyBinding", via_bind(1, "[0,1,6,0]")) && via_writes(state) == [[5u8, 0, 0, 1, 1, 6]]
+        assert via_run(mut d, "KbSetFnKeyBinding", via_bind(1, NO_KEY_ENTRY)) && via_writes(state) == [[5u8, 1, 0, 1, 1, 6]]
+        assert via_run(mut d, "KbSetFnKeyBinding", via_bind(106, "[1,0,240,0]")) && via_writes(state) == [[5u8, 1, 7, 1, 0, 0xd1]]
+        assert via_run(mut d, "KbSetKeyBinding", via_bind(85, "[0,0,101,0]")) && via_writes(state) == [[5u8, 0, 5, 10, 0, 101]]
+        for (op, slot, entry) in [("KbSetFnKeyBinding", 85u64, "[0,0,4,0]"), ("KbSetKeyBinding", 120, "[0,0,4,0]"), ("KbSetKeyBinding", 17, "[9,0,0,0]")] { assert !via_run(mut d, op, via_bind(slot, entry)) }
+        assert via_writes(state).is_empty()
+        let again = via_unit()
+        assert via_probe(1, mut again, demo_devices()) && txt(again, "keymap.17") == "[3,0,205,0]" && txt(again, "fn_keymap.17") == NO_KEY_ENTRY && txt(again, "fn_keymap.1") == NO_KEY_ENTRY
+        let k = std.hot.box_take<FakeVia>(state)
+        k.deaf = true
+        std.hot.box_put<FakeVia>(state, move k)
+        assert !via_run(mut d, "KbSetKeyBinding", via_bind(17, "[0,0,4,0]")) && !via_probe(1, mut again, demo_devices())
+    }
+    std.hot.box_drop<FakeVia>(state)
+}

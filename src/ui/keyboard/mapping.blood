@@ -108,7 +108,7 @@ fn kb_mapping(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         cats.push(1)
         names.push("Media")
     }
-    if (flag(d, "has_hall_effect") || kb_sino(d) || proto == "Ek308") && !fitting_groups(s, d, 2, first, layer).is_empty() {
+    if (flag(d, "has_hall_effect") || kb_sino(d) || proto is "Ek308" | "Zuoya") && !fitting_groups(s, d, 2, first, layer).is_empty() {
         cats.push(2)
         names.push(tr(s, "Chuột", "Mouse"))
     }

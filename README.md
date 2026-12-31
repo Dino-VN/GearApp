@@ -130,7 +130,7 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 #### Zuoya
 
-- GMK87
+- GMK87: đèn và chức năng phím, cả lớp Fn. **Mới:** đọc lại phím và màu đèn từ bàn phím, gán được phím nhạc, chuột, Bluetooth và núm xoay. Chưa thử trên máy thật
 
 #### VGN
 

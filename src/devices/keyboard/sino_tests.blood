@@ -1000,7 +1000,7 @@ test "a function the keyboard does not have is refused and not written as off" {
         assert !kb_takes(d, 9, false, "[2,0,130,0]") && !kb_takes(d, 9, false, "[10,1,0,0]") && !kb_takes(d, 96, false, "[0,0,4,0]") && kb_takes(d, 9, false, "[0,0,4,0]")
     }
     let via = Device {}
-    assert kb_template(mut via, demo_devices(), "Zuoya", "GMK87") && !kb_takes(via, 9, false, "[3,0,205,0]") && !kb_takes(via, 105, false, "[0,0,4,0]")
+    assert kb_template(mut via, demo_devices(), "Zuoya", "GMK87") && kb_takes(via, 9, false, "[3,0,205,0]") && !kb_takes(via, 9, false, "[9,0,0,0]") && !kb_takes(via, 120, false, "[0,0,4,0]")
 }
 
 test "the factory Fn shortcuts of a MCHOSE can be written back as they were" {
