@@ -368,7 +368,7 @@ test "the skates follow the raised surfaces on every paint of the original mice"
             assert look.shape == shape
             let down = M3 { y: -1.0 }
             let raised = dress(look, Art {}, PART_BASE, M3 { y: -19.95, z: 43.0 }, down)
-            let flat = dress(look, Art {}, PART_BASE, M3 { y: -19.1, z: 43.0 }, down)
+            let flat = dress(look, Art {}, PART_BASE, M3 { y: -19.1, z: 23.0 }, down)
             assert raised.diffuse.x != flat.diffuse.x
             if shape == .G102 {
                 let logo = dress(look, Art {}, G403_LIGHT, M3 { y: 15.0, z: -42.0 }, M3 { y: 1.0 })

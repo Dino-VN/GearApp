@@ -149,7 +149,7 @@ fn sole_finish(looks: Looks, p: M3, f: Finish) -> Finish {
             (p.y < -19.65 && z > 37.0 && z < 57.0) ||
                 (p.y < -19.2 && z < -26.0 && std.f32.abs(distance-22.8) < 4.25)
         }
-        .R1 => if z > 34.0 { p.y < -19.2 && rounded_box(x, z-46.5, 21.5, 7.0, 4.0) < 0.0 } else { z < -22.0 && p.y < -19.65 }
+        .R1 => if z > 34.0 { rounded_box(x, z-46.5, 21.5, 7.0, 4.0) < 0.0 } else { z < -22.0 && p.y < -19.65 }
         .G502Hero | .G502X | .A60 => p.y < -19.65
         _ => p.y < -19.9
     }
