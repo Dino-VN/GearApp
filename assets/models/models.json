@@ -12,6 +12,7 @@
   {"slug": "g502-hero", "sha256": "c29a2ad303eafc66785adf75a709c31977999c7ce568dc789706aa8acb52fa58", "size": 788472, "app": "", "names": []},
   {"slug": "g502-x", "sha256": "44a29811f8e42e2710a487124785dee4ad087e8ba6059dbd46c897678ee87495", "size": 763292, "app": "", "names": []},
   {"slug": "r1", "sha256": "dc995d0f7213933c79316e5c99414106b7dfd2456f004dd1c019444c1d6488b5", "size": 200732, "app": "", "names": []},
+  {"slug": "v3", "sha256": "15fa371287e0483314a3f60e2c7e7613b9329400a7a3d7568f3fe8881e1d172d", "size": 312379, "app": "", "names": ["vxe v3 nk", "vxe v3 plus", "vxe v3 pro max", "vxe v3 pro nk", "vxe v3 pro silent nk", "vxe v3 silent nk", "vxe v3", "vxe v3 pro"]},
   {"slug": "x1-v2-standard", "sha256": "955a34f317cf21472d380306cd15eee0f6c52cd9facdf4688f9fc56cd071f51d", "size": 202640, "app": "", "names": []},
   {"slug": "x1-v2", "sha256": "e2a29308b323c15c04e411187ccb546fc79863d91df20a1a97eac747ff6f1c06", "size": 202518, "app": "", "names": []},
   {"slug": "x1", "sha256": "6b2c086c9d273efba58bfc40c96297a2f239ad7160edd488add559a29c2fb2fd", "size": 202438, "app": "", "names": []}

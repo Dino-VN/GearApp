@@ -1,0 +1,52 @@
+namespace gearapp
+
+test "marked mice have signed models with a separate pick region for every control" {
+    provide { std.sys.Host, Crypto, Vault } {
+        let index = read_model_index(std.sys.Fs.read_text("assets/models/models.json") ?? "", gearapp.updater.CURRENT_VERSION)
+        for (name, slug, dpi_on_top) in [
+            ("VXE V3 Pro NK", "v3", true),
+        ] {
+            assert model_slug(name) == slug && slug_for(index, name) == slug
+            let found = false
+            for e in index.models {
+                if e.slug != slug { continue }
+                assert !e.names.is_empty() && e.names.contains(std.text.lower(name))
+                for alias in e.names { assert model_slug(alias) == slug }
+                let file = read_model(model_roots(), slug)
+                assert model_fits(file, e) && !signed_model(file, "another")
+                found = true
+            }
+            assert found && shape_of(slug) == .Marked
+            // A public checkout can verify the signature without the publisher's secret.
+            if model_key(model_roots()).is_empty() { continue }
+            let raw = load_model(slug)
+            defer Crypto.wipe(mut raw)
+            let mesh = gm_mesh(raw, slug)
+            assert !mesh.vertices.is_empty() && mesh.parts.len() == mesh.vertices.len() && mesh.shades.len() == mesh.vertices.len()
+            for i in 0..mesh.indices.len() / 3 {
+                let a = mesh.parts[mesh.indices[3*i].to_u64()]
+                assert a == mesh.parts[mesh.indices[3*i+1].to_u64()] && a == mesh.parts[mesh.indices[3*i+2].to_u64()]
+            }
+            let views: Vec<((f32, f32), Vec<u8>)> = [(VIEW_TOP, [0u8, 1, PART_WHEEL, PART_SHELL]), (VIEW_SIDE, [PART_FORWARD, PART_BACK]),
+                    ((3.1415927f32, -1.35f32), [PART_BASE])]
+            for (view, required) in views {
+                let r = Raster {}
+                let pose = Pose { yaw: view.0, pitch: view.1, size: 192, fine: false }
+                let looks = dressing(mesh.shape, name, "black", 0x1e222b, PART_NONE, 0)
+                let (pixels, parts): (Vec<u8>, Vec<u8>) = ([], [])
+                render_mesh(mut r, mesh, pose, looks, Art {}, mut pixels, mut parts)
+                for part in required { assert parts.contains(part) }
+                if view != VIEW_SIDE { assert parts.contains(PART_SNIPER) == ((view == VIEW_TOP) == dpi_on_top) }
+            }
+        }
+    }
+}
+
+test "the V3 has a nose lamp, a V and contrasting pastel trim" {
+    assert model_slug("ATK F1 V3 Ultimate") == "f1-v3" && model_slug("Attack Shark V3") != "v3"
+    for (color, rgb) in v3_paints() {
+        let look = dressing(.Marked, "VXE V3", color, rgb, PART_NONE, 0)
+        assert look.spot.is_some() && look.decals[0].art == ART_VXE
+        assert (look.parts[2].diffuse.x > 0.2) == (color == "blue" || color == "purple" || color == "pink")
+    }
+}

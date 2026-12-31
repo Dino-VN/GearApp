@@ -19,6 +19,7 @@ const ART_CAT_FACE: u64 = 10
 const ART_ATK_GEAR: u64 = 11
 const ART_G: u64 = 12
 const ART_HANDS: u64 = 13
+const ART_VXE: u64 = 14
 
 fn own_colors(art: u64) -> bool { art == ART_CAT || art == ART_HANDS }
 
@@ -48,6 +49,7 @@ struct Decal { art: u64, u0: f32, v0: f32, u1: f32, v1: f32, ink: Finish, skew: 
 /// `rim` is the finish of the wheel beyond `rim_at` from its middle. `left` and `right` blend over the shell.
 struct Looks {
     parts: [Finish; 11]
+    loft: bool = false
     decals: Vec<Decal> = []
     rim: Finish = Finish {}
     rim_at: f32 = 99.0
@@ -99,6 +101,11 @@ fn over(below: Finish, ink: Finish, k: f32) -> Finish {
 
 /// Coverage and color of a shape around a point of it, over 3 x 3 pixels.
 fn art_at(art: Art, shape: u64, s: f32, t: f32) -> (f32, M3) {
+    // Two strokes of the V on the V3. Its right arm reaches the point.
+    if shape == ART_VXE {
+        let inside = if s < 0.35 { t < s / 0.35 * 0.55 } else { s < 1.0 - t * 0.65 && s > 0.66 - t * 0.65 }
+        return (if inside { 1.0 } else { 0.0 }, M3 {})
+    }
     if art.rgba.is_empty() { return (0.0, M3 {}) }
     let at = ART_AT[shape]
     let cx = (s * at[2].to_f32()).to_i64()
@@ -132,6 +139,17 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
 }
 
 fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
+    if looks.loft {
+        // The feet and lens are raised from the underside. The central
+        // recess and USB socket are dark even on a light shell.
+        if part == PART_BASE && n.y < -0.5 {
+            if rounded_box(p.x, p.z, 2.2, 3.0, 1.4) < 0.0 { return finish(0x030409, 0.2, 0.055, 0.0) }
+            if p.y < -19.75 { return finish(0xd2d3cf, 0.62, 0.045, 0.0) }
+        }
+        if part == PART_SHELL && p.z > 57.0 && n.z > 0.4 && rounded_box(p.x, p.y + 12.6, 5.7, 2.3, 1.65) < 0.0 {
+            return finish(if std.f32.abs(p.y + 12.6) < 0.38 && std.f32.abs(p.x) < 3.4 { 0x797a7e } else { 0x08090a }, 0.48, 0.05, 0.0)
+        }
+    }
     if part == PART_WHEEL { return if std.f32.abs(p.x) > looks.rim_at { looks.rim } else { looks.parts[2] } }
     if looks.lamps && part == A60_LIGHT { return Finish { live: true, ..a60_lamp(p, looks.glow) } }
     if looks.band && part == G403_LIGHT {
@@ -354,6 +372,20 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
                 rim(mut looks, finish(0xf2f2f2, 0.4, 0.09, 0.0))
             }
         }
+        "v3" => {
+            looks.loft = true
+            let pastel = color == "purple" || color == "blue" || color == "pink"
+            let ink = match color { "purple" => 0x9a538du32, "black" => 0x101010, _ => 0xffffff }
+            if pastel || color == "black" {
+                let coat = match color { "purple" => 0xc5cff7u32, "blue" => 0xc9dbf4, "pink" => rgb, _ => 0x252526 }
+                for i in [0u64, 1, 9] { looks.parts[i] = finish(coat, 0.5, 0.065, 0.0) }
+                let trim = finish(if color == "purple" { ink } else if color == "black" { 0x131416 } else { 0xf3f4fa }, 0.56, 0.04, 0.0)
+                for i in [2u64, 3, 4, 5] { looks.parts[i] = trim }
+            }
+            if color == "black" || pastel { rim(mut looks, silver) }
+            looks.decals.push(stamp(ART_VXE, [0.392, 0.74, 0.64, 0.837], ink))
+            looks.decals.push(led(0.5, 0.0545, 0.060, 0.008, finish(if color == "white" { LED_OFF } else { 0x242424 }, 0.5, 0.05, 0.0)))
+        }
         "r1" => {
             looks.decals.push(led(0.5, 0.080, 0.060, 0.0092, if color == "white" { finish(0x8f8f8f, 0.5, 0.05, 0.0) } else { finish(0xf4f4f4, 0.5, 0.05, 0.0) }))
             rim(mut looks, silver)
@@ -396,7 +428,7 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
         let c = shell.diffuse
         looks.spot_off = finish(if c.x + c.y + c.z > 0.9 { 0x9da0a4 } else { 0x4a4c50 }, 0.5, 0.05, 0.0)
     }
-    if shape == .Marked { dress_shark(mut looks, mouse_series(name).id, color, silver) }
+    if shape == .Marked && !looks.loft { dress_shark(mut looks, mouse_series(name).id, color, silver) }
     highlight(mut looks.parts, hover, pressed)
     if hover == PART_WHEEL || (pressed >> 2) & 1 != 0 { looks.rim_at = 99.0 }
     if looks.blended && (hover < PART_WHEEL || pressed & 3 != 0) { looks.blended = false }

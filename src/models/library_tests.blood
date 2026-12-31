@@ -51,7 +51,7 @@ test "the list of models gives newer ones, and nothing that harms" {
 test "the list has the hash of every model" {
     provide { std.sys.Host } {
         let index = read_model_index(std.sys.Fs.read_text("assets/models/models.json") ?? "", "99.0.0")
-        assert index.models.len() == 16
+        assert index.models.len() == 17
         for e in index.models { assert same_model(std.sys.Fs.read("assets/models/${e.slug}.gm3d.enc") ?? [], e) }
         let raw = std.sys.Fs.read("assets/models/a9.gm3d.enc") ?? []
         raw[2000] = raw[2000] ^ 1
