@@ -8,7 +8,7 @@ fn mouse_panel(s: State, d: Device, mut v: ui.View<Msg>) {
     if flag(d, "unread") {
         let p = pal(s)
         group(mut v, "asleep", true, p) { mut v =>
-            note(s, mut v, "unread", if d.online { tr(s, "Đang đọc cài đặt…", "Reading settings…") } else { tr(s, "Chuột đang ngủ. Di chuyển chuột để GearApp đọc cài đặt.", "The mouse sleeps. Move it so that GearApp can read its settings.") })
+            note(s, mut v, "unread", if d.online { tr(s, "Đang đọc cài đặt…", "Reading settings…") } else { tr(s, "Chuột đang ngủ. Di chuyển chuột để GearApp đọc cài đặt.", "The mouse is asleep. Move it so GearApp can read its settings.") })
         }
         mouse_tester(s, mut v)
         return

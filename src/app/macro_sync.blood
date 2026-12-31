@@ -55,8 +55,8 @@ fn Core.sync_saved(mut core: Core, mut s: State, id: u64, now: u64) {
     core.refresh_drafts(mut s, id, now)
     let done = core.sync_macros(mut s, id, now).len()
     let left = macro_away(s.macros, s.snapshot.devices, id, s.demo).len()
-    let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu và cập nhật thiết bị", "Saved, device updated") } else { tr(s, "Đã lưu và cập nhật $done thiết bị", "Saved, $done devices updated") }
-    if left > 0 { text = tr(s, "$text. $left cái chưa kết nối sẽ tự cập nhật sau", "$text. $left not connected, updated later") }
+    let text = if done == 0 { tr(s, "Đã lưu", "Saved") } else if done == 1 { tr(s, "Đã lưu, đang cập nhật thiết bị", "Saved, updating the device") } else { tr(s, "Đã lưu, đang cập nhật $done thiết bị", "Saved, updating $done devices") }
+    if left > 0 { text = tr(s, "$text. $left thiết bị chưa kết nối sẽ cập nhật sau", "$text. $left more will update when connected") }
     show_toast(mut s, move text)
 }
 
@@ -112,5 +112,5 @@ fn Core.sync_asked(mut core: Core, mut s: State, id: u64, device: str, now: u64)
 /// After devices came or woke up.
 fn Core.sync_plugged(mut core: Core, mut s: State, now: u64) {
     let done = core.sync_macros(mut s, 0, now)
-    if !done.is_empty() { show_toast(mut s, tr(s, "Đã cập nhật macro trong ${std.text.join(done, ", ")}", "Macros updated in ${std.text.join(done, ", ")}")) }
+    if !done.is_empty() { show_toast(mut s, tr(s, "Đang cập nhật macro trên ${std.text.join(done, ", ")}", "Updating macros on ${std.text.join(done, ", ")}")) }
 }

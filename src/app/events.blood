@@ -190,7 +190,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             if op == "RefreshDevice" { s.sync_at = AT_NEXT_TURN }
-            if op == "RefreshDevice" { show_toast(mut s, tr(s, "Đã làm mới dữ liệu thiết bị", "Device data refreshed")) }
+            if op == "RefreshDevice" { show_toast(mut s, tr(s, "Đang đọc lại thiết bị…", "Reading the device again…")) }
             enqueue(mut s, id, op, args)
         }
         .Apply => {

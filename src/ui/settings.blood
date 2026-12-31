@@ -139,8 +139,8 @@ fn interval_picker(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
 }
 
 fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let hint = if std.os.target() is .Linux && !s.tray { tr(s, "GearApp vẫn theo dõi pin và DPI. Mở lại từ menu ứng dụng.", "GearApp goes on watching battery and DPI. Open it again from the menu of your apps.") } else { tr(s, "GearApp vẫn theo dõi pin và DPI trong khay hệ thống.", "GearApp continues monitoring battery and DPI in the tray.") }
-    pref_row(mut v, "tray", PrefRow { label: tr(s, "Chạy nền khi đóng cửa sổ", if on_linux() { "Keep running when closed" } else { "Keep running in tray" }), hint }, p) { mut v =>
+    let hint = if std.os.target() is .Linux && !s.tray { tr(s, "GearApp vẫn theo dõi pin và DPI. Mở lại từ menu ứng dụng.", "GearApp keeps watching battery and DPI. Open it again from your app menu.") } else { tr(s, "GearApp vẫn theo dõi pin và DPI sau khi đóng cửa sổ.", "GearApp keeps watching battery and DPI after you close the window.") }
+    pref_row(mut v, "tray", PrefRow { label: tr(s, "Chạy nền khi đóng cửa sổ", "Keep running when closed"), hint }, p) { mut v =>
         pref_switch(s, mut v, .RunInBackground, true, p)
     }
 }
@@ -148,7 +148,7 @@ fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
 /// Linux: the way out where no tray has one.
 fn quit_row(s: State, p: Palette, mut v: ui.View<Msg>) {
     if !s.tray {
-        pref_row(mut v, "quit", PrefRow { label: tr(s, "Thoát GearApp", "Quit GearApp"), hint: tr(s, "Dừng hẳn, không theo dõi pin và DPI nữa.", "Ends it, with no more watching of battery and DPI.") }, p) { mut v => btn(mut v, "go", tr(s, "Thoát", "Quit"), p, .Hug, 32.0, .Quit) }
+        pref_row(mut v, "quit", PrefRow { label: tr(s, "Thoát GearApp", "Quit GearApp"), hint: tr(s, "Dừng hẳn, không theo dõi pin và DPI nữa.", "Stops GearApp and no longer watches battery and DPI.") }, p) { mut v => btn(mut v, "go", tr(s, "Thoát", "Quit"), p, .Hug, 32.0, .Quit) }
     }
 }
 
@@ -161,9 +161,9 @@ fn strip_ways(s: State, p: Palette, mut v: ui.View<Msg>) {
             strip_way(p, mut v, "hide", tr(s, "Rê lên thiết bị", "Point at a device"), tr(s, "Hiện nút ẩn hoặc hiện lại", "Shows the button to hide or bring back"))
         } else {
             strip_way(p, mut v, "drag", tr(s, "Kéo", "Drag"), tr(s, "Đổi thứ tự thiết bị", "Change the order"))
-            strip_way(p, mut v, "right", tr(s, "Chuột phải", "Right-click"), tr(s, "Chọn Bỏ ghim để cất khỏi thanh tác vụ", "Choose Unpin to take it off the taskbar"))
+            strip_way(p, mut v, "right", tr(s, "Chuột phải", "Right-click"), tr(s, "Chọn Bỏ ghim để ẩn khỏi thanh tác vụ", "Choose Unpin to take it off the taskbar"))
             strip_way(p, mut v, "drop", tr(s, "Kéo vào ···", "Drag onto ···"), tr(s, "Cũng bỏ ghim, ··· hiện ra khi bạn kéo", "Unpins too; ··· appears as you drag"))
-            strip_way(p, mut v, "more", tr(s, "Bấm ···", "Click ···"), tr(s, "Xem thiết bị đã cất, bấm ghim để đưa lại", "See those put away; click a pin to restore"))
+            strip_way(p, mut v, "more", tr(s, "Bấm ···", "Click ···"), tr(s, "Xem thiết bị đã bỏ ghim và ghim lại", "See unpinned devices and pin them again"))
         }
     }
 }
@@ -231,13 +231,13 @@ fn pref_switch(s: State, mut v: ui.View<Msg>, pref: Pref, usable: bool, p: Palet
 
 fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg>) {
     pref_group(mut v, "look", tr(s, "Giao diện", "Appearance"), true, p) { mut v =>
-        pref_row(mut v, "theme", PrefRow { label: tr(s, "Chủ đề", "Theme"), hint: tr(s, "GearApp ghi nhớ lựa chọn giao diện của bạn.", "GearApp remembers your theme choice.") }, p) { mut v =>
+        pref_row(mut v, "theme", PrefRow { label: tr(s, "Chủ đề", "Theme") }, p) { mut v =>
             v.row("cards", ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
                 theme_card(mut v, "light", false, !s.prefs.dark_mode, tr(s, "Sáng", "Light"), wide, p)
                 theme_card(mut v, "dark", true, s.prefs.dark_mode, tr(s, "Tối", "Dark"), wide, p)
             }
         }
-        pref_row(mut v, "language", PrefRow { label: tr(s, "Ngôn ngữ", "Language"), hint: tr(s, "Mở thư mục để thêm tệp dịch JSON tùy chỉnh.", "Open the folder to load custom JSON translations.") }, p) { mut v =>
+        pref_row(mut v, "language", PrefRow { label: tr(s, "Ngôn ngữ", "Language"), hint: tr(s, "Mở thư mục để thêm tệp dịch JSON tùy chỉnh.", "Open the folder to add your own JSON translations.") }, p) { mut v =>
             v.row("tools", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 language_picker(s, p, mut v)
                 btn_icon(mut v, "folder", .Folder, tr(s, "Mở thư mục", "Open folder"), 32.0, 15.0, p.sub, p.paper, p, .Run { effect: .OpenLocales })
@@ -251,7 +251,7 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
     let login = s.prefs.launch_at_login
     pref_group(mut v, "start", tr(s, "Khởi động và chạy nền", "Startup & background"), false, p) { mut v =>
         pref_row(mut v, "login", PrefRow { label: tr(s, "Khởi chạy cùng hệ thống", "Launch at login") }, p) { mut v => pref_switch(s, mut v, .LaunchAtLogin, true, p) }
-        let quiet = if login { tr(s, "Mở GearApp trong khay hệ thống mà không hiện cửa sổ.", "Open in the system tray without a window.") }
+        let quiet = if login { tr(s, "GearApp chạy nền khi khởi động, không hiện cửa sổ.", "GearApp starts in the background without a window.") }
             else { tr(s, "Cần bật Khởi chạy cùng hệ thống trước.", "Enable launch at login to use this option.") }
         pref_row(mut v, "hidden", PrefRow { label: tr(s, "Khởi động ẩn", "Start hidden"), hint: quiet, nested: true, disabled: !login }, p) { mut v => pref_switch(s, mut v, .StartMinimized, login, p) }
         background_row(s, p, mut v)
@@ -283,12 +283,12 @@ fn settings_alerts(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
     }
     pref_group(mut v, "mouse", tr(s, "Chuột", "Mouse"), false, p) { mut v =>
-        pref_row(mut v, "dpi", PrefRow { label: tr(s, "Thay đổi DPI", "DPI changes"), hint: tr(s, "Hiện mức nhạy mới khi bạn bấm nút DPI trên chuột.", "Show the active sensitivity when pressing the mouse DPI button.") }, p) { mut v =>
+        pref_row(mut v, "dpi", PrefRow { label: tr(s, "Thay đổi DPI", "DPI changes"), hint: tr(s, "Hiện mức DPI mới khi bạn bấm nút DPI trên chuột.", "Show the new DPI when you press the DPI button on the mouse.") }, p) { mut v =>
             pref_switch(s, mut v, .DpiChange, true, p)
         }
     }
     pref_group(mut v, "try", tr(s, "Xem thử", "Preview"), false, p) { mut v =>
-        pref_row(mut v, "sample", PrefRow { label: tr(s, "Thông báo mẫu", "Sample notification"), hint: tr(s, "Gửi thử một thông báo.", "Send a test notification.") }, p) { mut v =>
+        pref_row(mut v, "sample", PrefRow { label: tr(s, "Thông báo mẫu", "Sample notification") }, p) { mut v =>
             btn(mut v, "send", tr(s, "Gửi thử", "Send test"), p, .Hug, 32.0, .Run { effect: .TestNotification })
         }
     }
@@ -306,9 +306,9 @@ fn update_line(s: State, p: Palette) -> (str, ui.Color) {
             (tr(s, vi, en), p.deep)
         }
         .Downloading { version } => (tr(s, "Đang tải v$version…", "Downloading v$version…"), p.deep)
-        .InstalledRestarting { version } if !s.drafts.is_empty() => (tr(s, "Đã cài v$version. Áp dụng hoặc bỏ các thay đổi đang chờ để khởi động lại.", "Installed v$version. Apply or discard the waiting changes to restart."), p.deep)
+        .InstalledRestarting { version } if !s.drafts.is_empty() => (tr(s, "Đã cài v$version. Áp dụng hoặc bỏ các thay đổi đang chờ để khởi động lại.", "Installed v$version. Apply or discard the pending changes to restart."), p.deep)
         .InstalledRestarting { version } if !s.desk.edits.is_empty() || s.desk.recording => (tr(s, "Đã cài v$version. Lưu hoặc bỏ macro đang sửa để khởi động lại.", "Installed v$version. Save or discard the macro you are editing to restart."), p.deep)
-        .InstalledRestarting { version } if is_writing(s) => (tr(s, "Đã cài v$version. Gửi hoặc xóa đoạn chữ đang viết để khởi động lại.", "Installed v$version. Send or clear the text you are writing to restart."), p.deep)
+        .InstalledRestarting { version } if is_writing(s) => (tr(s, "Đã cài v$version. Hoàn tất hoặc xóa nội dung đang nhập để khởi động lại.", "Installed v$version. Finish or clear the text you are writing to restart."), p.deep)
         .InstalledRestarting { version } => (tr(s, "Đang khởi động lại lên v$version…", "Restarting into v$version…"), p.charge)
         .Error { message } => (label_for(s, message), p.danger)
     }
@@ -348,7 +348,7 @@ fn settings_updates(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let auto = s.prefs.auto_check_updates
     v.spacer("under-card", px(1.0), px(24.0))
     pref_group(mut v, "auto", tr(s, "Cập nhật tự động", "Automatic updates"), true, p) { mut v =>
-        pref_row(mut v, "check", PrefRow { label: tr(s, "Tự động kiểm tra cập nhật", "Check for updates automatically"), hint: tr(s, "Kiểm tra định kỳ khi GearApp đang chạy.", "Periodically check while GearApp is running.") }, p) { mut v =>
+        pref_row(mut v, "check", PrefRow { label: tr(s, "Tự động kiểm tra cập nhật", "Check for updates automatically") }, p) { mut v =>
             pref_switch(s, mut v, .AutoCheck, true, p)
         }
         pref_row(mut v, "every", PrefRow { label: tr(s, "Chu kỳ kiểm tra", "Check interval"), nested: true, disabled: !auto }, p) { mut v =>

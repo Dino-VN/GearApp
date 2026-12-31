@@ -73,7 +73,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         let code = core.report_crash(mut s, crashed, reports_dir(), private_folders())
         let _ = jobs.send(.SendReports { own: s.prefs.send_reports })
         if !code.is_empty() {
-            show_toast(mut s, if crash_reason(crashed).is_empty() { tr(s, "Lần trước GearApp bị treo. Mã báo cáo: $code.", "GearApp stopped answering last time. Report code: $code.") }
+            show_toast(mut s, if crash_reason(crashed).is_empty() { tr(s, "Lần trước GearApp bị treo. Mã báo cáo: $code.", "GearApp stopped responding last time. Report code: $code.") }
                 else { tr(s, "Lần trước GearApp bị đóng do lỗi. Mã báo cáo: $code.", "GearApp closed because of an error last time. Report code: $code.") })
         }
     }

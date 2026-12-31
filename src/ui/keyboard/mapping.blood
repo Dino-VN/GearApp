@@ -4,14 +4,29 @@ fn kb_entry(code: u64, mods: u64 = 0) -> str {
     if code == 0 { "[10,1,0,0]" } else { "[0,$mods,$code,0]" }
 }
 
+/// The name of a function in the language of the app; those that are the same in both, or unknown, stay.
+fn key_says(s: State, name: str) -> str {
+    let vi = match name {
+        "Battery" => "Xem pin", "Reset" => "Đặt lại", "Win Lock" => "Khóa Win", "Fn Lock" => "Khóa Fn", "Fn Layer" => "Lớp Fn", "OS Switch" => "Đổi hệ máy"
+        "Mic Mute" => "Tắt micro", "Mute" => "Tắt tiếng", "Sleep" => "Ngủ máy", "Wake" => "Đánh thức", "Power" => "Nguồn", "Search" => "Tìm kiếm"
+        "Mouse L" => "Chuột trái", "Mouse R" => "Chuột phải", "Mouse M" => "Chuột giữa", "Mouse Back" => "Lùi", "Mouse Fwd" => "Tiến"
+        "Play/Pause" => "Phát / Tạm dừng", "Stop" => "Dừng", "Next" => "Bài tiếp", "Prev" => "Bài trước", "Vol +" => "Tăng âm", "Vol −" => "Giảm âm"
+        "Bright +" => "Tăng sáng", "Bright −" => "Giảm sáng", "Calc" => "Máy tính tay", "Computer" => "Tệp tin", "Home" => "Trang chủ web"
+        "BT Pair" => "Ghép BT", "Profile Cycle" => "Đổi hồ sơ", "LED On/Off" => "Bật/tắt LED", "LED Mode" => "Kiểu LED", "LED Color" => "Màu LED"
+        "Profile 1" => "Hồ sơ 1", "Profile 2" => "Hồ sơ 2", "Profile 3" => "Hồ sơ 3", "Profile 4" => "Hồ sơ 4", "Profile 5" => "Hồ sơ 5"
+        _ => name.clone()
+    }
+    tr(s, vi, name)
+}
+
 // Media, mouse and firmware functions under headings: (heading, [(name, entry)]).
 fn action_groups(s: State, d: Device, cat: u64) -> Vec<(str, Vec<(str, str)>)> {
     if cat == 1 {
         return [
-            (tr(s, "Phát nhạc", "Playback"), [(tr(s, "Phát / Dừng", "Play / Pause"), "[3,0,205,0]"), (tr(s, "Bài trước", "Previous"), "[3,0,182,0]"), (tr(s, "Bài tiếp", "Next"), "[3,0,181,0]")])
+            (tr(s, "Phát nhạc", "Playback"), [(tr(s, "Phát / Tạm dừng", "Play / Pause"), "[3,0,205,0]"), (tr(s, "Bài trước", "Previous"), "[3,0,182,0]"), (tr(s, "Bài tiếp", "Next"), "[3,0,181,0]")])
             (tr(s, "Âm lượng", "Volume"), [(tr(s, "Giảm", "Down"), "[3,0,234,0]"), (tr(s, "Tăng", "Up"), "[3,0,233,0]"), (tr(s, "Tắt tiếng", "Mute"), "[3,0,226,0]")])
             (tr(s, "Màn hình", "Display"), [(tr(s, "Giảm sáng", "Dimmer"), "[3,0,112,0]"), (tr(s, "Tăng sáng", "Brighter"), "[3,0,111,0]"), (tr(s, "Ngủ máy", "Sleep"), "[2,0,130,0]")])
-            (tr(s, "Ứng dụng", "Apps"), [(tr(s, "Máy tính tay", "Calculator"), "[3,0,146,1]"), (tr(s, "Tệp tin", "My computer"), "[3,0,148,1]"), ("Email", "[3,0,138,1]"), (tr(s, "Tìm kiếm", "Search"), "[3,0,33,2]"), (tr(s, "Trang chủ web", "Web home"), "[3,0,35,2]")])
+            (tr(s, "Ứng dụng", "Apps"), [(tr(s, "Máy tính tay", "Calculator"), "[3,0,146,1]"), (tr(s, "Tệp tin", "Files"), "[3,0,148,1]"), ("Email", "[3,0,138,1]"), (tr(s, "Tìm kiếm", "Search"), "[3,0,33,2]"), (tr(s, "Trang chủ web", "Web home"), "[3,0,35,2]")])
         ]
     }
     if cat == 2 {
@@ -25,7 +40,7 @@ fn action_groups(s: State, d: Device, cat: u64) -> Vec<(str, Vec<(str, str)>)> {
     let profile: Vec<(str, str)> = []
     let system: Vec<(str, str)> = []
     for (name, entry) in kb_actions(txt(d, "proto")) {
-        let one = (name.clone(), entry.clone())
+        let one = (key_says(s, name), entry.clone())
         if name.starts_with("BT") || name is "2.4G" | "USB" { link.push(move one) } else if name.contains("LED") || name.starts_with("Spd") { lamp.push(move one) }
         else if name.starts_with("Profile") { profile.push(move one) } else { system.push(move one) }
     }

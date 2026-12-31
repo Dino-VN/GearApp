@@ -67,7 +67,7 @@ fn apply_bar(s: State, mapping: bool, w: f32, side: f32, p: Palette, mut v: ui.V
                     v.col("none", ui.Box { style: come }) { mut v => say_fill(mut v, "n", tr(s, "Không có thay đổi chờ", "No pending changes"), 12.0, F_REG, p.mut_text) }
                 }
             }
-            if any { v.row("back", ui.Box { w: .Hug, style: come }) { mut v => btn(mut v, "undo", tr(s, "Hoàn tác", "Undo all"), p, .Hug, 34.0, .Revert) } }
+            if any { v.row("back", ui.Box { w: .Hug, style: come }) { mut v => btn(mut v, "undo", tr(s, "Hoàn tác tất cả", "Undo all"), p, .Hug, 34.0, .Revert) } }
             btn_go(mut v, "go", tr(s, "Áp dụng", "Apply"), any, t, 34.0, p, .Apply)
         }
     }

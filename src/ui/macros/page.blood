@@ -170,7 +170,7 @@ fn macro_none(s: State, room: f32, p: Palette, mut v: ui.View<Msg>) {
         icon(mut v, "i", .Macro, 40.0, p.accent)
         say(mut v, "t", tr(s, "Chưa có macro nào", "No macros yet"), 18.0, F_SEMI, p.ink)
         let w: f32 = 430.0
-        let text = tr(s, "Macro là một chuỗi phím chạy bằng một phím. Bạn gõ một lần cho GearApp ghi lại, rồi gán vào phím nào cũng được.", "A macro plays a series of keys from a single key. Type it once while GearApp records, then give it to any key.")
+        let text = tr(s, "Macro là một chuỗi phím chạy bằng một phím. Bạn gõ một lần cho GearApp ghi lại, rồi gán cho phím hoặc nút chuột.", "A macro plays a series of keys from a single key. Type it once while GearApp records, then assign it to a key or mouse button.")
         para(mut v, "d", text, 13.0, F_REG, p.sub, w, line_h(13.0))
         v.spacer("s", px(1.0), px(4.0))
         btn_primary(mut v, "new", tr(s, "Tạo macro đầu tiên", "Create the first macro"), p, macro_send(.New))
@@ -423,7 +423,7 @@ fn macro_words(s: State, text: str, w: f32, p: Palette, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(13.0, F_REG) })
         v.field("field", tr(s, "Đoạn chữ cần gõ", "Text to type"), text, ui.FieldSpec { h: px(34.0), style: st }) { move next => macro_send(.RowText { text: move next }) }
         let (_, left) = text_keys(text, TEXT_PACE)
-        if !left.is_empty() { kb_hint(mut v, "left", tr(s, "Không có phím nào gõ được: $left. Máy sẽ bỏ qua các ký tự này.", "No key writes: $left. These characters are left out."), 12.0, w - 24.0, p) }
+        if !left.is_empty() { kb_hint(mut v, "left", tr(s, "Không có phím nào gõ được: $left. Máy sẽ bỏ qua các ký tự này.", "No key can type: $left. These characters are skipped."), 12.0, w - 24.0, p) }
     }
 }
 
@@ -514,7 +514,7 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
         let unsaved = is_unsaved(s, m.id)
         if unsaved && !s.macros.has(m.id) {
-            kb_hint(mut v, "new", tr(s, "Lưu macro trước, rồi gán vào phím.", "Save the macro first, then give it to a key."), 12.0, w, p)
+            kb_hint(mut v, "new", tr(s, "Lưu macro trước rồi mới gán.", "Save the macro first, then assign it."), 12.0, w, p)
             return
         }
         let away = macro_away(s.macros, s.snapshot.devices, m.id, s.demo)
@@ -532,7 +532,7 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
                 v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     v.col("t", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                         say_fill(mut v, "n", device_title(d), 13.0, F_MED, p.ink)
-                        say_fill(mut v, "k", if keys.is_empty() { if d.kind == "mouse" { tr(s, "Chưa gán nút nào", "No button yet") } else { tr(s, "Chưa gán phím nào", "No key yet") } } else { std.text.join(keys, ", ") }, 12.0, F_REG, if keys.is_empty() { p.mut_text } else { p.deep })
+                        say_fill(mut v, "k", if keys.is_empty() { if d.kind == "mouse" { tr(s, "Chưa gán nút nào", "No button assigned") } else { tr(s, "Chưa gán phím nào", "No key assigned") } } else { std.text.join(keys, ", ") }, 12.0, F_REG, if keys.is_empty() { p.mut_text } else { p.deep })
                     }
                     if fit == .Fits && !unsaved { btn(mut v, "go", if keys.is_empty() { if d.kind == "mouse" { tr(s, "Chọn nút", "Choose button") } else { tr(s, "Chọn phím", "Choose key") } } else { tr(s, "Đổi", "Change") }, p, .Hug, 30.0, macro_send(.ToKeys { device: d.id.clone() })) }
                 }
@@ -553,11 +553,11 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
             if here { kb_hint(mut v, "a$id", tr(s, "$name đang ngủ, bản mới tự ghi vào khi nó thức.", "$name is asleep and gets the saved macro when it wakes."), 12.0, w, p); continue }
             v.col("a$id", ui.Box { gap: 1.0 }) { mut v =>
                 say_fill(mut v, "n", if name.is_empty() { tr(s, "Một thiết bị khác", "Another device") } else { name.clone() }, 13.0, F_MED, p.sub)
-                say_fill(mut v, "k", tr(s, "Chưa cắm, tự cập nhật khi cắm lại", "Not connected, updated when it is back"), 12.0, F_REG, p.mut_text)
+                say_fill(mut v, "k", tr(s, "Tự cập nhật khi kết nối lại", "Updates when it is connected again"), 12.0, F_REG, p.mut_text)
             }
         }
         if unsaved && any { kb_hint(mut v, "save", tr(s, "Bấm Lưu để cập nhật mọi thiết bị đang dùng macro này.", "Save updates every device that uses this macro."), 12.0, w, p) }
-        if !any { kb_hint(mut v, "none", tr(s, "Chưa có thiết bị nào nhận macro đang kết nối.", "No connected device takes macros."), 12.0, w, p) }
+        if !any { kb_hint(mut v, "none", tr(s, "Chưa kết nối thiết bị nào hỗ trợ macro.", "No connected device supports macros."), 12.0, w, p) }
     }
 }
 
@@ -566,7 +566,7 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
 /// The name of what a key does, with the macros by the names the user gave them.
 fn key_does(s: State, d: Device, entry: str, disabled: str) -> str {
     if macro_entry(entry) is .Some((slot, _)) { if s.macros.find(macro_owner(s.macros, d, slot)) is .Some(m) { return macro_title(s, m) } }
-    kb_label(entry, disabled)
+    key_says(s, kb_label(entry, disabled))
 }
 
 /// The category "Macro" on the page that assigns keys or buttons. `now`: the place of the macro they play.
