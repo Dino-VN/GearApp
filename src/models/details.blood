@@ -1,0 +1,84 @@
+/// Small marks seen from the sides or underneath. Coordinates here are in the
+/// reference box, with positive X towards the thumb and positive Z forwards.
+namespace gearapp
+
+/// A stroke font for legends a few millimeters high. Each pair is a segment
+/// between two points of a 3 by 3 grid, numbered from the upper left.
+fn lettering(code: u8) -> str {
+    match code {
+        65 => "611835" // A
+        67 => "200668"
+        68 => "0668755220"
+        69 => "20063568"
+        70 => "200635"
+        71 => "2006688554"
+        72 => "062835"
+        75 => "06642448"
+        76 => "0668"
+        77 => "60044228"
+        78 => "600882"
+        79 => "02288660"
+        82 => "6002253548"
+        83 => "2003355886"
+        84 => "0217"
+        86 => "0772"
+        88 => "0826"
+        89 => "044247"
+        49 => "311768"
+        50 => "0225533668"
+        51 => "02283568"
+        52 => "033528"
+        53 => "2003355886"
+        54 => "2006688553"
+        55 => "0226"
+        56 => "0228866035"
+        57 => "0228860335"
+        _ => ""
+    }
+}
+
+fn glyph_edge(x: f32, y: f32, code: u8) -> f32 {
+    let path = lettering(code)
+    let edge = 9.0f32
+    for i in 0..path.len()/2 {
+        let a = path.byte(2*i) - 48
+        let b = path.byte(2*i+1) - 48
+        edge = std.f32.min(edge, stroke_edge(x, y, ((a%3).to_f32(), (a/3).to_f32(), 0.0), ((b%3).to_f32(), (b/3).to_f32(), 0.0)))
+    }
+    edge
+}
+
+/// Horizontal text centered at the origin, Y upwards. 'step' is the advance of one letter.
+fn legend(f: Finish, x: f32, y: f32, word: str, step: f32, height: f32, rgb: u32) -> Finish {
+    if std.f32.abs(y) > height * 0.66 { return f }
+    let s = x / step + 0.5 * word.len().to_f32()
+    if s < 0.0 || s >= word.len().to_f32() { return f }
+    let i = s.to_u64()
+    let edge = glyph_edge((s-i.to_f32())*3.0-0.5, 1.0-y*2.0/height, word.byte(i))
+    over(f, finish(rgb, 0.6, 0.02, 0.0), std.f32.clamp(1.35 - edge * 4.4, 0.0, 1.0))
+}
+
+fn v3_detail(f: Finish, p: M3, n: M3, part: u8, ink: u32, shell: Finish) -> Finish {
+    if part == PART_SHELL && p.y < -9.0 {
+        if n.x > 0.68 { return legend(f, 30.2-p.z, p.y+13.4, "VXE", 3.9, 2.4, ink) }
+        if n.x < -0.68 { return legend(f, p.z-24.6, p.y+13.4, "DRAGONFLY V3", 2.14, 2.35, ink) }
+    }
+    if part != PART_BASE || n.y > -0.5 { return f }
+    let x = p.x
+    let z = p.z
+    if rounded_box(x, z, 3.45, 6.0, 3.25) < 0.0 {
+        return finish(if std.f32.abs(z) < 1.6 { 0x434550 } else { 0x0b0c11 }, 0.23, 0.07, 0.0)
+    }
+    if p.y < -19.75 { return finish(0xe0e1df, 0.62, 0.045, 0.0) }
+    if rounded_box(x, z+32.5, 6.6, 7.8, 1.6) < 0.0 {
+        if std.f32.abs(z+26.5) < 0.42 { return finish(0x111217, 0.45, 0.04, 0.0) }
+        return dimmed(shell, 0.76)
+    }
+    if sq(x-16.5)+sq(z) < 18.0 || rounded_box(x+16.5, z, 4.0, 6.1, 3.8) < 0.0 { return dimmed(shell, if p.y < -19.47 { 0.66 } else { 0.42 }) }
+    if std.f32.abs(z-7.6) < 0.7 && std.f32.abs(x-16.5) < 5.5 {
+        for dx in [-4.0f32, 0.0, 4.0] {
+            if sq(x-16.5-dx)+sq(z-7.6) < 0.49 { return finish(0x292a2b, 0.5, 0.05, 0.0) }
+        }
+    }
+    legend(dimmed(shell, 0.85), x-16.5, 10.5-z, "123", 4.0, 1.9, ink)
+}

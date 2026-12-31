@@ -50,3 +50,16 @@ test "the V3 has a nose lamp, a V and contrasting pastel trim" {
         assert (look.parts[2].diffuse.x > 0.2) == (color == "blue" || color == "purple" || color == "pink")
     }
 }
+
+test "the V3 prints read towards the tail on the thumb side and the nose on the far side" {
+    for (color, rgb) in v3_paints() {
+        let look = dressing(.Marked, "VXE V3", color, rgb, PART_NONE, 0)
+        let art = Art {}
+        let side = dress(look, art, PART_SHELL, M3 { x: 31.0, y: -13.4, z: 30.2 }, M3 { x: 1.0 })
+        assert side.diffuse.x == linear_rgb(look.lettering).x
+        let sole = M3 { y: -1.0 }
+        let foot = dress(look, art, PART_BASE, M3 { y: -19.9, z: 45.0 }, sole)
+        let eye = dress(look, art, PART_BASE, M3 { y: -19.9, z: 2.0 }, sole)
+        assert foot.diffuse.x > 0.6 && eye.diffuse.x < 0.01
+    }
+}

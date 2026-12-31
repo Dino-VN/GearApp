@@ -50,6 +50,7 @@ struct Decal { art: u64, u0: f32, v0: f32, u1: f32, v1: f32, ink: Finish, skew: 
 struct Looks {
     parts: [Finish; 11]
     loft: bool = false
+    lettering: u32 = 0
     decals: Vec<Decal> = []
     rim: Finish = Finish {}
     rim_at: f32 = 99.0
@@ -140,11 +141,8 @@ fn dress(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
 
 fn dress_part(looks: Looks, art: Art, part: u8, p: M3, n: M3) -> Finish {
     if looks.loft {
-        // The feet and lens are raised from the underside. The central
-        // recess and USB socket are dark even on a light shell.
-        if part == PART_BASE && n.y < -0.5 {
-            if rounded_box(p.x, p.z, 2.2, 3.0, 1.4) < 0.0 { return finish(0x030409, 0.2, 0.055, 0.0) }
-            if p.y < -19.75 { return finish(0xd2d3cf, 0.62, 0.045, 0.0) }
+        if looks.lettering != 0 && p.y < -9.0 && (part == PART_BASE || p.z < 57.0) {
+            return v3_detail(looks.parts[part.to_u64()], p, n, part, looks.lettering, looks.parts[PART_SHELL.to_u64()])
         }
         if part == PART_SHELL && p.z > 57.0 && n.z > 0.4 && rounded_box(p.x, p.y + 12.6, 5.7, 2.3, 1.65) < 0.0 {
             return finish(if std.f32.abs(p.y + 12.6) < 0.38 && std.f32.abs(p.x) < 3.4 { 0x797a7e } else { 0x08090a }, 0.48, 0.05, 0.0)
@@ -374,6 +372,7 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
         }
         "v3" => {
             looks.loft = true
+            looks.lettering = if color == "white" { 0xa4a6ab } else if color == "black" { 0x6b6a6e } else { 0xe5deca }
             let pastel = color == "purple" || color == "blue" || color == "pink"
             let ink = match color { "purple" => 0x9a538du32, "black" => 0x101010, _ => 0xffffff }
             if pastel || color == "black" {

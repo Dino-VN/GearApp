@@ -187,6 +187,21 @@ class Mouse:
                       [sign, -1, 0], 2+6*(1-g.T)**6)
         mesh.grid(BASE, xyz(w*.883*.954*(2*line(23)-1), .8, z[:, -1:]), [0, -1, 0], 2)
 
+    def sole(self, mesh):
+        # Pairing button, channel indicators and mode slide, viewed from below.
+        for x, t, a, b in [(-15.8, 58.3, 2.6, 2.6), (15.7, 58, 2.4, 4.6),
+                           (15.7, 58, 1.95, 2.0), (0, 58.3, 7, 9.5)]:
+            pad(mesh, BASE, xyz(x, .78, t), [a, 0, 0], [0, 0, b], [0, -1, 0],
+                1, .72 if x == 0 else .49 if b == 2 else .28, 2.5)
+        # The front skate follows the swept nose. The back one is a U
+        # around the hatch for the receiver.
+        u = np.linspace(-1, 1, 91)[None, :]
+        f = line(13)[:, None]
+        outer = 8 + 12*u*u
+        mesh.grid(BASE, xyz(22*u, .05, outer + (24-outer)*f), [0, -1, 0])
+        a = np.pi/2*u
+        mesh.grid(BASE, xyz((22-7*f)*np.sin(a), .05, 83+(23-7*f)*np.cos(a)), [0, -1, 0])
+
     def controls(self, mesh):
         # Rubber tread, radiused edges and inset hubs.
         a = line(241)[:, None]*2*np.pi
@@ -203,13 +218,10 @@ class Mouse:
         for part, lo, hi, slope in [(4, front, mid-.49, .19), (3, mid+.49, back, .055)]:
             t, length = (hi+lo)/2, (hi-lo)/2
             pos = xyz(self.width_at(t)*.988, y+(t-mid)*slope, t)
-            pad(mesh, part, pos, [0, 2.6, 0], [0, length*slope, -length], [1, 0, 0], 1, 1.85)
+            pad(mesh, part, pos, [0, 2.6, 0], [0, length*slope, -length], [1, 0, 0], 1, 1.85, 5)
         if not self.dpi:
             pad(mesh, 5, xyz(12, .78, self.length*.54), [3, 0, 0], [0, 0, 3], [0, -1, 0], 1, .65, 2)
-        # Sensor bezel and the two skates.
-        for t, width, depth, power in [(.5, 6, 7, 2), (.17, 21, 7, 3), (.83, 20, 7, 3)]:
-            pad(mesh, BASE, xyz(0, .78, self.length*t), [width, 0, 0], [0, 0, depth],
-                [0, -1, 0], 1, .74, power)
+        self.sole(mesh)
 
     def build(self):
         mesh = Mesh()
@@ -220,9 +232,10 @@ class Mouse:
 
 
 models = {
-    "v3": Mouse(120, 65, 39, (27, 28.8, 30.2, 31, 31.8, 31, 29, 26, 21, 14, 7, .0002),
-                (17, 22, 28, 34, 37.5, 39, 37.6, 34, 28, 21, 15, 11),
-                11, 56, 0, 22.7, (36, 54, 74, 21.7), 44),
+    # www.atk.store/products/vxe-dragonfly-v3-series-lightweight-wireless-mouse
+    "v3": Mouse(116.6, 62.15, 38.2, (27, 28.8, 30.2, 31, 31.8, 31, 29, 26, 21, 14, 7, .0002),
+                (14.5, 20.7, 27, 34.6, 37.9, 37.6, 35.9, 32.9, 27.8, 22, 17, 12),
+                10, 54.5, 0, 22, (37, 55, 73, 21.8), 42.6),
 }
 
 if __name__ == "__main__":
