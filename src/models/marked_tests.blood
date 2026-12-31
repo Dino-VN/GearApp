@@ -109,3 +109,19 @@ test "only the X6 has DPI switches behind the wheel, and they select the driver 
         }
     }
 }
+
+fn v3_sole_red(look: Looks, x: f32) -> f32 { dress(look, Art {}, PART_BASE, M3 { x, y: -19.4, z: 7.6 }, M3 { y: -1.0 }).diffuse.x }
+
+test "the sole of the V3 has its button left of the lens with the nose up, and no letter is drawn as another" {
+    let look = dressing(.Marked, "VXE V3", "purple", 0xc5cff7, PART_NONE, 0)
+    // Three lamps over the round button, none over the switch on the thumb side.
+    assert v3_sole_red(look, -16.5) < 0.1 && v3_sole_red(look, 16.5) > 0.2
+
+    for a in 48..91u64 {
+        for b in 48..a { assert lettering(a.to_u8()).is_empty() || lettering(a.to_u8()) != lettering(b.to_u8()) || (a == 79 && b == 48) || (a == 83 && b == 53) }
+    }
+    // A D has no tail at the lower right.
+    assert glyph_edge(2.0, 2.0, 68) > 0.5 && glyph_edge(0.0, 1.0, 68) < 0.01
+    let black = dressing(.Marked, "VXE V3", "black", 0x252526, PART_NONE, 0)
+    assert black.rim_at > 50.0 && look.rim_at < 50.0
+}
