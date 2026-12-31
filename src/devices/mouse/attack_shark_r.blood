@@ -5,6 +5,8 @@ namespace gearapp
 // A command with the top bit set reads what the same command without it writes.
 
 const SHARK_R_LEN: u64 = 65
+/// As many as the program of the maker offers.
+const SHARK_R_PROFILES: u64 = 3
 
 fn shark_r_model(pid: u64) -> str {
     match pid { 0x0021 => "Attack Shark R6", 0x0022 => "Attack Shark R6", 0x0046 => "Attack Shark R5 Ultra", 0x0047 => "Attack Shark R5 Ultra", _ => "" }
@@ -110,8 +112,8 @@ fn shark_r_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
     mouse_defaults(mut d)
     mouse_set_model(mut d, UsbModel { name: shark_r_model(pid), sensor: "SharkPaw3950", led: false, far: false })
     mouse_set_link(mut d, if wired { 3 } else { 5 })
-    for (key, value) in [("profile_count", 4u64), ("no_sensor_mode", 1), ("dpi_count", 0)] { d.n.insert(key.clone(), value) }
-    // How these mice tell the functions of their buttons is not known, and writing them blindly would lose them.
+    for (key, value) in [("profile_count", SHARK_R_PROFILES), ("no_sensor_mode", 1), ("dpi_count", 0)] { d.n.insert(key.clone(), value) }
+    // Until the mouse has told what they do.
     d.t.insert("mouse_slots", "")
     d.t.insert("dongle_firmware", radio)
     if !awake { mouse_set_sleeping(mut d); return true }
@@ -128,6 +130,7 @@ fn shark_r_probe(h: u64, mut d: Device) -> bool needs { MousePort } {
 fn shark_r_read(h: u64, mut d: Device, profile: u64) -> bool needs { MousePort } {
     if profile == 0 { return false }
     d.n.insert("profile_index", profile - 1)
+    d.n.insert("profile_count", std.num.max(profile, SHARK_R_PROFILES))
     let stages = shark_r_stages(h, d)
     d.n.insert("dpi_count", 0)
     if !stages.is_empty() {
@@ -154,7 +157,187 @@ fn shark_r_read(h: u64, mut d: Device, profile: u64) -> bool needs { MousePort }
         d.n.insert(missing.clone(), mflag(r.is_empty()))
         if !r.is_empty() { d.n.insert(key.clone(), mflag(r[1] != 0)) }
     }
+    shark_r_read_buttons(h, mut d)
     true
+}
+
+// ---- Buttons and macros. From the web driver of the maker (R6, R8, R5 Ultra, M5 Ultra), kept at
+// github.com/nyan2d/attack-shark-web-driver-dump; the actions it does not offer are named in its lists and were
+// checked against github.com/Zyd93/attackshark-r6-linux. Buttons count from 1 in the order of `mouse_slots`.
+
+/// Left, right, middle, back and forward: the program gives the DPI button of these two mice no other function.
+const SHARK_R_BUTTONS: u64 = 5
+/// The most of a macro that goes into one report.
+const SHARK_R_CHUNK: u64 = 51
+/// Three macros has the web driver and 29 the Windows program. The app keeps to places behind those three.
+const SHARK_R_FIRST: u64 = 4
+const SHARK_R_LAST: u64 = 29
+
+/// The function and what belongs to it, nothing for what these mice do not have.
+fn shark_r_entry(b: MouseBind) -> Vec<u8> {
+    let usage = media_usage(b.name)
+    if usage > 0 { return [5, mbyte(usage / 256), mbyte(usage)] }
+    match b.name {
+        "Disabled" => [0], "LeftClick" => [1, 1], "RightClick" => [1, 2], "MiddleClick" => [1, 3], "SideBack" => [1, 4], "SideForward" => [1, 5]
+        "ScrollUp" => [1, 16], "ScrollDown" => [1, 17]
+        // The left button twice, 100 ms apart.
+        "DoubleClick" => [2, 1, 1, 2, 0, 100]
+        "KeyCombo" => [4, mbyte(b.mods), mbyte(b.key)]
+        "DpiUp" => [7, 1], "DpiDown" => [7, 2], "DpiCycle" => [7, 6], "ProfileCycle" => [8, 3]
+        _ => []
+    }
+}
+
+fn shark_r_bind(e: [u8]) -> MouseBind {
+    if e.len() == 3 && e[0] == 4 { return MouseBind { name: "KeyCombo", mods: mval(e, 1), key: mval(e, 2) } }
+    if e.len() == 3 && e[0] == 5 { let name = media_name(mbe(e, 1)); return MouseBind { name: if name.is_empty() { "Other" } else { name } } }
+    for name in ["Disabled", "LeftClick", "RightClick", "MiddleClick", "SideBack", "SideForward", "ScrollUp", "ScrollDown", "DoubleClick", "DpiUp", "DpiDown", "DpiCycle", "ProfileCycle"] {
+        if shark_r_entry(MouseBind { name: name.clone() }) == e { return MouseBind { name: name.clone() } }
+    }
+    MouseBind { name: "Other" }
+}
+
+/// The function of a button and what belongs to it, nothing when the mouse does not say. 0xff: none was ever chosen.
+fn shark_r_button(h: u64, d: Device, slot: u64) -> Vec<u8> needs { MousePort } {
+    let profile = mbyte(num(d, "profile_index") + 1)
+    let r = shark_r(h, 2, 3, 0x80, 15, [profile, mbyte(slot + 1), 0, 0xff, 10])
+    if r.len() < 5 || mval(r, 1) != slot + 1 || r[4] > 10 { return [] }
+    if r[3] == 0xff { return [0xff] }
+    let out: Vec<u8> = [r[3]]
+    for i in 0..mval(r, 4) { out.push(r[5 + i]) }
+    move out
+}
+
+fn shark_r_set_button(h: u64, d: Device, slot: u64, entry: [u8]) -> bool needs { MousePort } {
+    if slot >= SHARK_R_BUTTONS || entry.is_empty() { return false }
+    let data: Vec<u8> = [mbyte(num(d, "profile_index") + 1), mbyte(slot + 1), 0, entry[0], mbyte(entry.len() - 1)]
+    for b in entry[1..] { data.push(b) }
+    let _answer = shark_r(h, 2, 3, 0, mbyte(data.len()), data)
+    if shark_r_button(h, d, slot) != entry.to_vec() { MousePort.tell(.Fault("what is read back is another value")); return false }
+    true
+}
+
+fn shark_r_read_buttons(h: u64, mut d: Device) needs { MousePort } {
+    let slots: Vec<str> = []
+    for slot in 0..SHARK_R_BUTTONS {
+        let e = shark_r_button(h, d, slot)
+        mouse_drop_macro(mut d, slot)
+        if e.is_empty() { continue }
+        slots.push("$slot")
+        if e[0] >= 16 && e[0] <= 18 && e.len() >= 3 {
+            let m = shark_r_read_macro(h, mbe(e, 1))
+            m.mode = [PLAY_TIMES, PLAY_HOLD, PLAY_TOGGLE][mval(e, 0) - 16]
+            if m.mode == PLAY_TIMES && e.len() > 3 { m.times = std.num.max(mval(e, 3), 1) }
+            mouse_keep_macro(mut d, slot, m)
+        } else { d.t.insert("binding_$slot", mouse_bind_text(shark_r_bind(e))) }
+    }
+    d.t.insert("mouse_slots", std.text.join(slots, " "))
+}
+
+/// The steps as the mouse keeps them, nothing for what it cannot play: it lets go of all its buttons at once.
+fn shark_r_macro_bytes(m: Macro) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let held: u64 = 0
+    for one in m.steps {
+        if one.key >= MACRO_MOUSE {
+            if one.down == (held > 0) { return [] }
+            held = if one.down { mouse_bit(one.key) } else { 0 }
+            out.push(1)
+            out.push(mbyte(held))
+        } else if one.key >= 224 {
+            out.push(if one.down { 9 } else { 10 })
+            out.push([1u8, 2, 4, 8, 16, 32, 64, 128][one.key - 224])
+        } else {
+            out.push(if one.down { 2 } else { 3 })
+            out.push(mbyte(one.key))
+        }
+        if one.ms > 65535 { return [] }
+        if one.ms > 255 { for b in [0x21u8, mbyte(one.ms / 256), mbyte(one.ms)] { out.push(b) } } else if one.ms > 0 { out.push(0x20); out.push(mbyte(one.ms)) }
+    }
+    move out
+}
+
+/// The other way round; without steps when one is not known to the app.
+fn shark_r_macro_steps(b: [u8]) -> Macro {
+    let m = Macro {}
+    let held: u64 = 0
+    let at: u64 = 0
+    while at + 1 < b.len() {
+        let op = b[at]
+        let code = mval(b, at + 1)
+        if op is 0x20 | 0x21 {
+            let long = op == 0x21
+            if m.steps.is_empty() || (long && at + 2 >= b.len()) { return Macro {} }
+            m.steps[m.steps.len() - 1].ms += if long { mbe(b, at + 1) } else { code }
+            at += if long { 3 } else { 2 }
+            continue
+        }
+        let key: u64 = 0
+        match op {
+            1 => { key = if code == 0 { held } else { mouse_of_bit(code) }; held = if code == 0 { 0 } else { key } }
+            2 | 3 => if code >= 4 && code < 224 { key = code }
+            9 | 10 => for i in 0..8u64 { if code == (1u64 << i) { key = 224 + i } }
+            _ => {}
+        }
+        if key == 0 { return Macro {} }
+        m.steps.push(MacroStep { key, down: if op == 1 { code != 0 } else { op is 2 | 9 } })
+        at += 2
+    }
+    move m
+}
+
+fn shark_r_macro_raw(h: u64, id: u64) -> Vec<u8> needs { MousePort } {
+    let place = [mbyte(id / 256), mbyte(id)]
+    let told = shark_r(h, 2, 4, 0x81, 6, place)
+    // More than the app ever writes is not one of its own.
+    if told.len() < 6 || mbe(told, 2) > 0 || mbe(told, 4) > 1024 { return [] }
+    let size = mbe(told, 4)
+    let out: Vec<u8> = []
+    while out.len() < size {
+        let at = out.len()
+        let n = std.num.min(size - at, SHARK_R_CHUNK)
+        let r = shark_r(h, 2, 4, 0x83, mbyte(7 + n), [place[0], place[1], 0, 0, mbyte(at / 256), mbyte(at), mbyte(n)])
+        if r.len() < 7 + n || mbe(r, 4) != at { return [] }
+        for i in 0..n { out.push(r[7 + i]) }
+    }
+    move out
+}
+
+fn shark_r_read_macro(h: u64, id: u64) -> Macro needs { MousePort } { shark_r_macro_steps(shark_r_macro_raw(h, id)) }
+
+/// Writes the steps and only then gives them to the button.
+fn shark_r_set_macro(h: u64, d: Device, slot: u64, data: str) -> bool needs { MousePort } {
+    let .Some(m) = macro_of(data) else { return false }
+    let steps = shark_r_macro_bytes(m)
+    if steps.is_empty() || slot >= SHARK_R_BUTTONS { return false }
+    // Each button of each profile has its place, unless another program gave that to another button of this profile.
+    let id = SHARK_R_FIRST + num(d, "profile_index") * SHARK_R_BUTTONS + slot
+    let taken: Vec<u64> = []
+    for other in 0..SHARK_R_BUTTONS {
+        if other == slot { continue }
+        let e = shark_r_button(h, d, other)
+        if e.is_empty() { return false }
+        if e[0] >= 16 && e[0] <= 18 && e.len() >= 3 { taken.push(mbe(e, 1)) }
+    }
+    while taken.contains(id) { id += 1 }
+    if id > SHARK_R_LAST { return false }
+    let place = [mbyte(id / 256), mbyte(id)]
+    if shark_r(h, 2, 4, 1, 6, [place[0], place[1], 0, 0, mbyte(steps.len() / 256), mbyte(steps.len())]).is_empty() { MousePort.tell(.Fault("the mouse has no room for the macro")); return false }
+    let at: u64 = 0
+    while at < steps.len() {
+        let n = std.num.min(steps.len() - at, SHARK_R_CHUNK)
+        let part: Vec<u8> = [place[0], place[1], 0, 0, mbyte(at / 256), mbyte(at), mbyte(n)]
+        for b in steps[at..at + n] { part.push(b) }
+        // It may still be busy with the part before.
+        let done = false
+        for _try in 0..4u64 { if !done { done = !shark_r(h, 2, 4, 3, mbyte(part.len()), part).is_empty() } }
+        if !done { return false }
+        at += n
+    }
+    if shark_r_macro_raw(h, id) != steps { MousePort.tell(.Fault("the macro reads back as another one")); return false }
+    let entry: Vec<u8> = [match m.mode { PLAY_HOLD => 17, PLAY_TOGGLE => 18, _ => 16 }, place[0], place[1]]
+    if m.mode == PLAY_TIMES { entry.push(mbyte(std.num.clamp(m.times, 1, 255))) }
+    shark_r_set_button(h, d, slot, entry)
 }
 
 // What the buttons on the mouse can change.
@@ -249,6 +432,8 @@ fn shark_r_send(h: u64, d: Device, op: str, a: MouseArgs) -> bool needs { MouseP
             let secs = if a.enabled { a.secs } else { 0xffff }
             shark_r_put(h, d, 0, 7, [mbyte(secs / 256), mbyte(secs)], [])
         }
+        "SetButtonBinding" => shark_r_set_button(h, d, a.slot, shark_r_entry(a.bind))
+        "SetButtonMacro" => shark_r_set_macro(h, d, a.slot, a.bind.data)
         "SetProfile" => {
             let _answer = shark_r(h, 2, 0, 5, 1, [mbyte(a.profile + 1)])
             let now = shark_r(h, 2, 0, 0x85, 1, [])

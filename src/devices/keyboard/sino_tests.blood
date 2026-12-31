@@ -43,7 +43,7 @@ struct FakeSino {
 
 priv fn fake_store(mut k: FakeSino, cmd: u8, sub: u8, move data: Vec<u8>) {
     if cmd == 4 { for i in 0..128u64 { k.block[i] = data[i] } }
-    if cmd == 5 { for i in 0..data.len() { k.macros[i] = data[i] } }
+    if cmd == 5 && k.pages > 0 { for i in 0..data.len() { k.macros[i] = data[i] } }
     if cmd == 10 { for i in 0..483u64 { k.tab[i] = data[i] } }
     if cmd == 6 { for i in 0..378u64 { k.colors[i] = data[i] } }
     if cmd == 3 && sub == 5 && !k.mac_fn.is_empty() { for i in 0..std.num.min(data.len(), 504) { k.mac_fn[i] = data[i] } }
@@ -63,6 +63,17 @@ priv layer FakeSinoKb(state: u64): KbPort {
         if k.dongle || b.len() != 520 || b[0] != k.rid { return -1 }
         let size = b[6].to_u64() + b[7].to_u64() * 256
         if b[1] == 0x11 { k.reset = true; return 520 }
+        if k.rid == 9 && b[1] is 5 | 0x85 | 0x82 && b[2] == 0 {
+            // The UT98 and G98 V2: one page, asked for with another number.
+            if b[1] == 0x85 || b[4] != 1 || b[5] != 0 { k.bad += 1 }
+            if b[1] == 5 { fake_store(mut k, 5, 0, fake_part(b, 8, 8 + size)); return 520 }
+            if k.shy { return -1 }
+            let r = Vec.filled<u8>(520, 0)
+            for i in 0..8u64 { r[i] = b[i] }
+            for i in 0..512u64 { r[8 + i] = k.macros[i] }
+            k.reply = move r
+            return 520
+        }
         if b[1] is 5 | 0x85 {
             let from = b[5].to_u64() * 512
             if b[1] == 5 {
@@ -120,7 +131,8 @@ priv layer FakeSinoKb(state: u64): KbPort {
         if cmd == 6 { k.reset = true; return 20 }
         let table: u8 = match cmd & 0x0f { 1 => 3, 2 => 6, 3 => 5, 9 => 10, 10 => 7, _ => 4 }
         if cmd >= 0x40 {
-            let frames = sino_frames(cmd, 0, fake_table(k, table, b[4] / 16 + b[3] / 128 * 4), .Full)
+            if cmd == 0x43 && k.shy { return 20 }
+            let frames = if cmd == 0x43 { sino_frames(0x41, 0, k.macros.slice(0, 518), .Full) } else { sino_frames(cmd, 0, fake_table(k, table, b[4] / 16 + b[3] / 128 * 4), .Full) }
             // Last part first, an event in the middle, and an old answer to something else.
             k.queue.push(sino_frame(1, 1, 0, 0, []))
             for i in 0..frames.len() {
@@ -864,6 +876,62 @@ test "an AULA of the F series gets its macros in one table" {
     }
 }
 
+test "the MCHOSE UT98 and G98 V2 get macros on both links, the other models do not" {
+    for (id, dongle) in [(0x0a000000002bu64, true), (0x0a0000000018, false)] {
+        let k = fake_sino(id, dongle)
+        for i in 0..512u64 { k.macros[i] = (i % 199).to_u8() }
+        let state = std.hot.box_new<FakeSino>(move k)
+        provide { FakeSinoKb(state) } {
+            let d = if dongle { sino_unit(0x41e4, 0x2004, 0xff00, "") } else { sino_unit(0x41e4, 0x2203, 0xff00, "") }
+            assert sino_probe(1, mut d, demo_devices()) && sino_load(1, mut d) && macro_room(d) == 16 && table_macros(d)
+            let lib = MacroLibrary {}
+            let once = Macro { times: 1, ..aula_macro(1) }
+            assert sino_run(mut d, "KbWriteMacro", give(mut lib, d, 1, once))
+            k = std.hot.box_take<FakeSino>(state)
+            assert k.bad == 0 && k.macros[0..8] == [64u8, 0, 5, 0, 69, 0, 29, 0] && k.macros[74..78] == [0x10u8, 0, 20, 0xe1]
+            // Only the table is sent, and the rest of the page stays.
+            assert k.writes[k.writes.len() - 1].0 == 5 && k.macros[120] == 120 && k.macros[511] == 113
+            let held = k.macros.clone()
+            // A table that does not arrive is reported, and one that cannot be read is not replaced.
+            k.pages = 0
+            std.hot.box_put<FakeSino>(state, move k)
+            assert !sino_run(mut d, "KbWriteMacro", give(mut lib, d, 2, once))
+            k = std.hot.box_take<FakeSino>(state)
+            assert k.macros == held
+            k.pages = 8
+            k.shy = true
+            let count = k.writes.len()
+            std.hot.box_put<FakeSino>(state, move k)
+            assert !sino_run(mut d, "KbWriteMacro", give(mut lib, d, 2, once))
+            k = std.hot.box_take<FakeSino>(state)
+            assert k.writes.len() == count && k.macros == held
+            k.shy = false
+            std.hot.box_put<FakeSino>(state, move k)
+            for (mode, wire) in [(PLAY_TIMES, [3u8, 1, 1, 1]), (PLAY_HOLD, [3, 4, 1, 1])] {
+                assert macro_fit(lib, d, Macro { mode, ..once.clone() }) is .Fits
+                assert sino_run(mut d, "KbSetKeyBinding", "{\"matrix_index\":9,\"entry\":${macro_bind_entry(d, Macro { mode, ..once.clone() }, 1)}}")
+                k = std.hot.box_take<FakeSino>(state)
+                assert k.keys[0][36..40] == wire && table_mode(d, wire[1].to_u64()) == mode
+                std.hot.box_put<FakeSino>(state, move k)
+            }
+            assert macro_fit(lib, d, Macro { mode: PLAY_TOGGLE, ..once.clone() }) is .Stop
+            assert macro_fit(lib, d, aula_macro(1)) is .Often { .. }
+            // Menu and the keys after it are of the second kind here.
+            let menu = sino_macro_table([Macro { steps: [MacroStep { key: 101, down: true, ms: 1 }, MacroStep { key: 99, down: true, ms: 1 }] }], 100)
+            assert menu[14] == 0x10 && menu[18] == 0
+            let huge = ""
+            for _ in 0..60u64 { huge.push("a") }
+            assert macro_fit(lib, d, Macro { id: 3, steps: [text_step(huge)] }) is .Crowded { .. }
+        }
+        std.hot.box_drop<FakeSino>(state)
+    }
+    for id in [0x0a0000000003u64, 0x0a0000000001, 0x030000000132] {
+        let d = Device {}
+        sino_defaults(mut d, sino_model(id))
+        assert macro_room(d) == 0
+    }
+}
+
 test "a macro that does not fit into an AULA is taken out again" {
     let k = fake_sino(0x0300000000cd, false)
     k.pages = 1
@@ -1000,7 +1068,7 @@ test "a function the keyboard does not have is refused and not written as off" {
         assert !kb_takes(d, 9, false, "[2,0,130,0]") && !kb_takes(d, 9, false, "[10,1,0,0]") && !kb_takes(d, 96, false, "[0,0,4,0]") && kb_takes(d, 9, false, "[0,0,4,0]")
     }
     let via = Device {}
-    assert kb_template(mut via, demo_devices(), "Zuoya", "GMK87") && !kb_takes(via, 9, false, "[3,0,205,0]") && !kb_takes(via, 105, false, "[0,0,4,0]")
+    assert kb_template(mut via, demo_devices(), "Zuoya", "GMK87") && kb_takes(via, 9, false, "[3,0,205,0]") && !kb_takes(via, 9, false, "[9,0,0,0]") && !kb_takes(via, 120, false, "[0,0,4,0]")
 }
 
 test "the factory Fn shortcuts of a MCHOSE can be written back as they were" {

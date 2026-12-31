@@ -171,6 +171,8 @@ test "catalog differentiates interface and receiver families" {
     assert compx_model(1, 32).led
     assert compx_model(2, 42).name == "ATK F1 Ultimate"
     assert compx_model(2, 42).far
+    // The maker lists this one without a name too.
+    assert compx_model(1, 95).sensor == "Paw3955Master" && !compx_model(1, 95).led
     assert bitmouse_pid(0x11db).name == "ATK A9 Pro Max 2.0 NK"
     assert bitmouse_model(2, 1).sensor == "Paw3395Ultra"
     assert !bitmouse_model(2, 1).led

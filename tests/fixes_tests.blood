@@ -235,9 +235,9 @@ test "a key is only offered what its keyboard can do" {
         kb_apply(mut page, .Bind { entry: sleep.clone() })
         assert page.queue.len() == if able { 1 } else { 0 } && page.toast.is_empty() == able
     }
-    // A keyboard that speaks VIA has plain keys only, and no key above the 90 of its layout.
+    // A keyboard that speaks VIA has keys, media and mouse, and nothing above the 120 places of its matrix.
     let via = fix_board("Zuoya")
-    assert fitting_groups(s, via, 1, 1, false).is_empty() && fitting_groups(s, via, 2, 1, false).is_empty() && !kb_takes(via, 105, false, "[0,0,4,0]")
+    assert !fitting_groups(s, via, 1, 1, false).is_empty() && !fitting_groups(s, via, 2, 1, false).is_empty() && kb_takes(via, 105, false, sleep) && !kb_takes(via, 120, false, "[0,0,4,0]")
     assert !kb_resets(via) && kb_options_of(via).is_empty() && !kb_options_of(fix_board("Ry5088")).contains("win_key_lock") && !kb_options_of(fix_board("Yc3121")).contains("anti_mistouch")
     via.n.insert("supports_keymap", 1)
     assert tools_for(via).contains(Tool.Light)

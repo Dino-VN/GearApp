@@ -2,6 +2,7 @@ namespace gearapp
 
 fn kb_usb_match(vid:u64,pid:u64,page:u64,usage:u64)->bool {
     if rk_match(vid, pid, page, usage) { return true }
+    if evision_match(vid, pid, page, usage) { return true }
     if vid == 0x320f && (pid is 0x5055 | 0x5088) { return page == 0xff60 && usage == 0x61 }
     if ek_match(vid, pid, page) || plain_match(vid, pid, page) { return true }
     if vid == 0xc45 && pid == 0x800a { return page == 0xff13 && usage == 1 }
@@ -19,6 +20,7 @@ fn kb_rank(vid: u64, pid: u64, page: u64, usage: u64) -> u64 {
 /// Whether a product name may belong to a supported keyboard, for IDs other products use as well.
 fn kb_product(vid: u64, page: u64, product: str) -> bool {
     if vid == 0x5ac && page != 0xff60 { return sino_not_apple(product) }
+    if vid == 0x320f && page == 0xff1c { return evision_product(product) }
     if vid is 0x5ac | 0xc45 { return s75_product(product, vid == 0x5ac) }
     true
 }
@@ -72,7 +74,8 @@ fn kb_usb_probe(h:u64,mut d:Device,demos:Snapshot,known:bool=false)->bool needs 
         return true
     }
     if plain_match(vid,pid,num(d,"usage_page")) { return plain_probe(mut d,usb_reports(h)) }
-    if vid == 0x320f { return via_probe(h,mut d,demos) }
+    if evision_match(vid,pid,num(d,"usage_page"),num(d,"usage")) { return provide { KbPort.Hid } { evision_probe(h,mut d,demos) } }
+    if vid == 0x320f { return provide { KbPort.Hid } { via_probe(h,mut d,demos) } }
     if vid is 0x3151 | 0x38ee | 0x39ab { return provide { KbPort.Hid } { ry_probe(h,mut d,demos) } }
     if vid == 0xc45 && pid == 0x8006 { return provide { KbPort.Hid } { ek_probe(h,mut d,demos) } }
     if vid == 0xc45 || num(d,"usage_page") == 0xff60 { return provide { KbPort.Hid } { s75_probe(h,mut d,demos) } }
@@ -100,7 +103,8 @@ fn kb_usb_send(h:u64,mut d:Device,op:str,args:str)->bool needs { Usb, std.sys.Cl
         "Plain" => plain_send(op)
         "RoyalKludge" => rk_send(h,next,op)
         "Yc3121" | "Ry5088" => provide { KbPort.Hid } { ry_send(h,mut d,mut next,op,slot,args) }
-        "Zuoya" => via_send(h,next,op,slot)
+        "Zuoya" => provide { KbPort.Hid } { via_send(h,d,next,op,slot) }
+        "Evision" => provide { KbPort.Hid } { evision_send(h,mut d,next,op) }
         "Ek308" => provide { KbPort.Hid } { ek_send(h,mut d,mut next,op,slot) }
         "AulaS75Pro" => provide { KbPort.Hid } { s75_send(h,mut d,mut next,op,slot,args) }
         _ => provide { KbPort.Hid } { sino_send(h,mut d,next,op,slot,args) }
@@ -114,7 +118,7 @@ fn kb_takes(d: Device, slot: u64, layer: bool, entry: str) -> bool {
     for x in entry_bytes(entry) { if x > 255 { return false }; e.push(x.to_u8()) }
     if e.len() != 4 { return false }
     let off = e[0] == 0 && e[1] == 0 && e[2] == 0
-    if txt(d, "proto") == "Zuoya" { return e[0] == 0 && e[1] <= 15 && e[3] == 0 }
+    if txt(d, "proto") == "Zuoya" { return !(layer && slot == VIA_FN_SLOT) && via_code(entry, via_modern(d)) is .Some(_) }
     if txt(d, "proto") is "AulaS75Pro" | "Ek308" { return off || (!layer && entry == default_entry(d, slot)) || s75_encode_key(e) != [0u8, 0, 0, 0] }
     if kb_sino(d) { return !sino_wire(sino_model(num(d, "psd")), slot, e).is_empty() }
     true
@@ -123,7 +127,7 @@ fn kb_takes(d: Device, slot: u64, layer: bool, entry: str) -> bool {
 /// Whether the key can have another function at all.
 fn kb_free(d: Device, slot: u64) -> bool {
     match txt(d, "proto") {
-        "Zuoya" => slot < 90
+        "Zuoya" => slot < VIA_SLOTS
         "AulaS75Pro" | "Ek308" => slot < 128 && slot != 96
         _ => {
             if !kb_sino(d) { return true }

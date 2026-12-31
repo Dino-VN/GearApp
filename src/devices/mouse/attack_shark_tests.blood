@@ -232,8 +232,10 @@ test "Attack Shark macros go in three reports, then to their button" {
         assert !shark_send(1, 2, mut d, "SetButtonMacro", mouse_macro_args(0, 4, mouse_macro_data(m), false))
         assert writes_of(state).is_empty()
         d.n.insert("shark_model", 0x4d)
+        shark_identify(mut d)
         assert macro_fit(MacroLibrary {}, d, m) == .Mode
         d.n.insert("shark_model", 0x85)
+        shark_identify(mut d)
         assert mouse_macro_room(d) == 0
     }
     std.hot.box_drop<FakeShark>(state)
@@ -304,7 +306,179 @@ test "Attack Shark mice of the shared model byte are told apart by their setting
         let _named = shark_hear(mut d, [3, 0x10, 0x40, 1, 10])
         assert d.name == "Attack Shark" && num(d, "battery") == 100
         assert shark_send(1, 2, mut d, "RefreshDevice", "{}")
-        assert d.name == "Attack Shark X3 / X6" && !mouse_supports(d, "SetAngleSnapping") && mouse_supports(d, "SetMotionSync")
+        // Its table of buttons is that of an X6.
+        assert d.name == "Attack Shark X6" && mouse_supports(d, "SetAngleSnapping") && mouse_supports(d, "SetMotionSync")
+        assert shark_shared(d) && txt(d, "shark_told") == "X6" && mouse_slot_list(d) == [0u64, 1, 2, 3, 4, 7, 6]
+    }
+    std.hot.box_drop<FakeShark>(state)
+}
+
+// An X3 of the shared model byte, as its program writes it: no DPI + and DPI -, 0x3c in the place of the first.
+priv fn x3() -> FakeShark {
+    let m = x6()
+    m.model = 0x10
+    m.reports[0] = hex("04 38 01 00 00 3f 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 02 $COLORS 01 0e 7d 00000000")
+    m.reports[2] = hex("08 3b 01 020000 030000 040000 0d0000 3c0000 0f0000 060000 050000 3c0000 010000 010000 010000 010000 010000 010000 010000 0a0000 090000 00c2")
+    move m
+}
+
+// One that says nothing about itself: an X6 whose DPI + became another key.
+priv fn x3_or_x6() -> FakeShark {
+    let m = x6()
+    m.model = 0x10
+    m.reports[2][15] = 1
+    shark_seal(mut m.reports[2])
+    move m
+}
+
+priv fn read_shark(state: u64, pid: u64) -> Device needs { MousePort } {
+    let d = found(pid)
+    let _named = shark_hear(mut d, [3, 0x10, 0x40, 1, 10])
+    assert shark_send(1, 2, mut d, "RefreshDevice", "{}")
+    let _none = writes_of(state)
+    move d
+}
+
+priv fn pick_args(d: Device, series: str) -> str { "{\"kept\":\"${shark_answer_text(d, series)}\"}" }
+
+test "an Attack Shark X3 and X6 are known by model byte, cable and table of buttons" {
+    let state = std.hot.box_new<FakeShark>(x3())
+    provide { SharkPort(state) } {
+        let d = read_shark(state, 0xfa60)
+        assert d.name == "Attack Shark X3" && txt(d, "shark_told") == "X3" && mouse_slot_list(d) == [0u64, 1, 2, 3, 4]
+        assert num(d, "lod_count") == 2 && mouse_macro_room(d) == 50 && mouse_series(d.name).id == "shark-x3"
+        // Here the lift-off distance is where the X6 has a second angle switch.
+        assert shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}")
+        let snap = writes_of(state)[0].clone()
+        assert snap[3] == 0 && snap[6] == 1
+        assert shark_send(1, 2, mut d, "SetLod", "{\"level\":2}")
+        let lift = writes_of(state)[0].clone()
+        assert lift[3] == 1 && lift[6] == 1
+        // Its own byte tells without a table.
+        assert shark_hear(mut d, [3, 0x4d, 0x40, 1, 10]) && flag(d, "unread")
+        change(state) { mut m => { m.model = 0x4d; m.reports[2][15] = 1; shark_seal(mut m.reports[2]) } }
+        assert shark_send(1, 2, mut d, "RefreshDevice", "{}") && d.name == "Attack Shark X3" && !shark_shared(d)
+    }
+    std.hot.box_drop<FakeShark>(state)
+    for (pid, name) in [(0xfa50u64, "Attack Shark X3"), (0xfa56, "Attack Shark X6")] {
+        let state = std.hot.box_new<FakeShark>(x3_or_x6())
+        provide { SharkPort(state) } {
+            // The mouse says 0x10 on it, which must not hide what the cable tells.
+            let d = read_shark(state, pid)
+            assert d.name == name && !shark_shared(d) && mouse_supports(d, "SetAngleSnapping")
+            assert !shark_send(1, 2, mut d, "SetSharkSeries", "{}")
+        }
+        std.hot.box_drop<FakeShark>(state)
+    }
+}
+
+test "somebody tells the app whether it is an X3 or an X6, which writes nothing" {
+    let state = std.hot.box_new<FakeShark>(x3_or_x6())
+    provide { SharkPort(state) } {
+        let d = read_shark(state, 0xfa60)
+        assert d.name == "Attack Shark X3 / X6" && !mouse_supports(d, "SetAngleSnapping") && num(d, "lod_count") == 0
+        assert mouse_slot_list(d) == [0u64, 1, 2, 3, 4] && mouse_macro_room(d) == 0
+        assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X6")) && writes_of(state).is_empty()
+        // Nothing says which one this is: only the name follows. On an X3 the byte of the angle snapping is the lift-off distance.
+        assert d.name == "Attack Shark X6" && mouse_series(d.name).id == "shark-x6" && mouse_slot_list(d) == [0u64, 1, 2, 3, 4]
+        assert !mouse_supports(d, "SetAngleSnapping") && !shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}") && writes_of(state).is_empty()
+        assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X3")) && writes_of(state).is_empty()
+        assert d.name == "Attack Shark X3" && !mouse_supports(d, "SetAngleSnapping") && num(d, "lod_count") == 0 && mouse_macro_room(d) == 0
+        assert !shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}") && !shark_send(1, 2, mut d, "SetLod", "{\"level\":2}")
+        for bad in ["{}", "x", "{\"kept\":\"X9|\"}"] { assert !shark_send(1, 2, mut d, "SetSharkSeries", bad) }
+        // Read again, the answer stays.
+        assert shark_send(1, 2, mut d, "RefreshDevice", "{}") && d.name == "Attack Shark X3"
+        assert writes_of(state).is_empty()
+    }
+    std.hot.box_drop<FakeShark>(state)
+    // A wrong answer about a sure X3 changes its name and closes what an X6 keeps elsewhere.
+    state = std.hot.box_new<FakeShark>(x3())
+    provide { SharkPort(state) } {
+        let d = read_shark(state, 0xfa60)
+        assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X6")) && d.name == "Attack Shark X6"
+        assert !mouse_supports(d, "SetAngleSnapping") && num(d, "lod_count") == 0 && mouse_slot_list(d) == [0u64, 1, 2, 3, 4]
+        assert !shark_send(1, 2, mut d, "SetAngleSnapping", "{\"enabled\":true}") && writes_of(state).is_empty()
+        assert shark_send(1, 2, mut d, "SetSharkSeries", pick_args(d, "X3")) && d.name == "Attack Shark X3" && mouse_supports(d, "SetAngleSnapping")
+    }
+    std.hot.box_drop<FakeShark>(state)
+}
+
+test "the answer about an X3 or X6 is kept over a restart and dropped when another mouse shows up" {
+    let state = std.hot.box_new<FakeShark>(x3_or_x6())
+    provide { SharkPort(state) } {
+        let d = read_shark(state, 0xfa60)
+        let core = Core {}
+        let s = State {}
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, MS)
+        assert core.outbox.is_empty() && s.prefs.shark_series.is_empty()
+        core.request(mut s, Request { id: "test", op: "SetSharkSeries", args: pick_args(d, "X6") }, MS)
+        assert s.snapshot.devices[0].name == "Attack Shark X6"
+        let _ = core.turn(mut s, 1000 * MS)
+        assert s.prefs.shark_series.lookup("test") == .Some("X6|")
+        for r in std.mem.take(mut core.outbox) { assert shark_send(1, 2, mut d, r.op, r.args) }
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 5000 * MS)
+        assert core.outbox.is_empty() && d.name == "Attack Shark X6"
+
+        // The app starts again: the mouse sleeps at first and is told before it is read.
+        let next = Core {}
+        let after = State {}
+        after.prefs = gearapp.settings.AppSettings.parse(std.json.encode(s.prefs))
+        let again = found(0xfa60)
+        next.on_devices(mut after, Snapshot { devices: [again.clone()] }, MS)
+        for r in std.mem.take(mut next.outbox) { assert shark_send(1, 2, mut again, r.op, r.args) }
+        let _named = shark_hear(mut again, [3, 0x10, 0x40, 1, 10])
+        assert shark_send(1, 2, mut again, "RefreshDevice", "{}") && again.name == "Attack Shark X6" && writes_of(state).is_empty()
+        // A search for devices makes a new entry, which knows it too.
+        let list: Vec<Device> = [found(0xfa60)]
+        scan_remember(mut list, [again.clone()])
+        assert txt(list[0], "shark_choice") == "X6|"
+
+        // An X3 with the same byte on the receiver: noticed when its buttons are read.
+        change(state) { mut m => m.reports = x3().reports }
+        again.n.insert("shark_turn", 3)
+        assert shark_send(1, 2, mut again, "Review", "{}") && flag(again, "unread")
+        assert shark_send(1, 2, mut again, "RefreshDevice", "{}") && again.name == "Attack Shark X3" && !again.t.contains("shark_choice")
+        next.on_devices(mut after, Snapshot { devices: [again.clone()] }, 9000 * MS)
+        assert after.prefs.shark_series.is_empty() && next.outbox.is_empty()
+    }
+    std.hot.box_drop<FakeShark>(state)
+
+    // One that tells its own model proves the answer wrong, or is another mouse.
+    for (model, name) in [(0x4du8, "Attack Shark X3"), (0x85, "Attack Shark X6"), (0x55, "Attack Shark X11")] {
+        let state = std.hot.box_new<FakeShark>(x3_or_x6())
+        provide { SharkPort(state) } {
+            let d = read_shark(state, 0xfa60)
+            let core = Core {}
+            let s = State {}
+            s.prefs.shark_series.insert("test", if model == 0x4d { "X6|" } else { "X3|" })
+            core.on_devices(mut s, Snapshot { devices: [d.clone()] }, MS)
+            for r in std.mem.take(mut core.outbox) { assert shark_send(1, 2, mut d, r.op, r.args) }
+            assert d.name != "Attack Shark X3 / X6"
+            if model == 0x55 { change(state) { mut m => m.reports = x11().reports } }
+            assert shark_hear(mut d, [3, model, 0x40, 1, 10])
+            assert shark_send(1, 2, mut d, "RefreshDevice", "{}") && d.name == name
+            core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 5000 * MS)
+            assert s.prefs.shark_series.is_empty() && core.outbox.is_empty()
+        }
+        std.hot.box_drop<FakeShark>(state)
+    }
+}
+
+test "an X6 known by its buttons stays one when they get other functions" {
+    let mouse = x6()
+    mouse.model = 0x10
+    let state = std.hot.box_new<FakeShark>(move mouse)
+    provide { SharkPort(state) } {
+        let d = read_shark(state, 0xfa60)
+        let core = Core {}
+        let s = State {}
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, MS)
+        assert s.prefs.shark_series.lookup("test") == .Some("X6|X6")
+        for r in std.mem.take(mut core.outbox) { assert shark_send(1, 2, mut d, r.op, r.args) }
+        assert shark_send(1, 2, mut d, "SetButtonBinding", r#"{"slot":"DpiUp","binding":"Mute"}"#)
+        assert shark_send(1, 2, mut d, "RefreshDevice", "{}") && txt(d, "shark_told") == "" && d.name == "Attack Shark X6" && txt(d, "binding_7") == "Mute"
+        core.on_devices(mut s, Snapshot { devices: [d.clone()] }, 5000 * MS)
+        assert s.prefs.shark_series.len() == 1
     }
     std.hot.box_drop<FakeShark>(state)
 }
@@ -353,7 +527,31 @@ test "Attack Shark mouse that sleeps, refuses or answers nonsense is not harmed"
 }
 
 // R6 and R5 Ultra: values by group and command, the profile number in front.
-struct FakeR { fault: u64 = 0, store: Vec<(u64, Vec<u8>)> = [], reply: Vec<u8> = [], busy: u64 = 0, awake: bool = true, writes: u64 = 0 }
+struct FakeR { fault: u64 = 0, store: Vec<(u64, Vec<u8>)> = [], reply: Vec<u8> = [], busy: u64 = 0, awake: bool = true, writes: u64 = 0, buttons: Vec<Vec<u8>> = [], macros: Vec<(u64, Vec<u8>)> = [], full: bool = false, garble: bool = false }
+
+/// Buttons by profile and number, macros by their place.
+priv fn r_onboard(mut m: FakeR, b: [u8], mut r: Vec<u8>) {
+    if b[5] == 3 && !m.buttons.is_empty() {
+        let at = mval(b, 7) * 8 + mval(b, 8)
+        if b[6] == 0x80 { r[10] = 0xff; r[11] = 0; for i in 0..m.buttons[at].len() { if i == 0 { r[10] = m.buttons[at][0]; r[11] = (m.buttons[at].len() - 1).to_u8() } else { r[11 + i] = m.buttons[at][i] } } }
+        if b[6] == 0 { m.writes += 1; let e: Vec<u8> = [b[10]]; for i in 0..mval(b, 11) { e.push(b[12 + i]) }; m.buttons[at] = move e }
+    }
+    if b[5] != 4 { return }
+    let id = mbe(b, 7)
+    let place: u64 = 99
+    for i in 0..m.macros.len() { if m.macros[i].0 == id { place = i } }
+    match b[6] {
+        1 => {
+            if m.full { r[1] = 0xa4; return }
+            let room = Vec.filled<u8>(mbe(b, 11), 0)
+            if place == 99 { m.macros.push((id, move room)) } else { m.macros[place].1 = move room }
+        }
+        3 => for i in 0..mval(b, 13) { m.macros[place].1[mbe(b, 11) + i] = if m.garble { 0 } else { b[14 + i] } }
+        0x81 => { let n = if place == 99 { 0 } else { m.macros[place].1.len() }; r[9] = 0; r[10] = 0; r[11] = (n / 256).to_u8(); r[12] = (n % 256).to_u8() }
+        0x83 => for i in 0..mval(b, 13) { r[14 + i] = m.macros[place].1[mbe(b, 11) + i] }
+        _ => {}
+    }
+}
 
 priv layer RPort(state: u64): MousePort {
     fn write(h: u64, b: [u8]) -> i32 { -1 }
@@ -373,7 +571,7 @@ priv layer RPort(state: u64): MousePort {
                 m.store[i].1 = [b[7 + k] for k in 0..mval(b, 4)]
             }
         }
-        if b[3] == 0 { r[8] = 2 }
+        if b[3] == 0 { r[8] = 2 } else { r_onboard(mut m, b, mut r) }
         m.reply = move r
         m.busy = 1
         std.hot.box_put<FakeR>(state, move m)
@@ -406,7 +604,7 @@ test "Attack Shark R6 reads and writes one value at a time" {
         assert d.online && d.name == "Attack Shark R6" && d.connection == "2.4G 8K" && num(d, "battery") == 77 && num(d, "profile_index") == 1
         assert num(d, "dpi_count") == 3 && num(d, "dpi_1") == 800 && num(d, "dpi_2") == 42000 && num(d, "active_dpi_index") == 1 && num(d, "color_1") == 0x00ff00
         assert num(d, "polling_rate_hz") == 8000 && num(d, "lod_level") == 3 && num(d, "sleep_secs") == 300 && num(d, "motion_sync") == 1 && txt(d, "firmware") == "1.2.3.4"
-        assert !tools_for(d).contains(Tool.Buttons) && has_profiles(d) && !mouse_supports(d, "SetButtonBinding")
+        assert has_profiles(d) && num(d, "profile_count") == 3 && !mouse_usb_send(1, mut d, "SetProfile", "{\"profile\":3}")
         assert mouse_usb_send(1, mut d, "SetStageDpi", "{\"stage_index\":0,\"dpi\":1200}")
         assert mouse_usb_send(1, mut d, "SetPollingRate", "{\"hz\":4000}") && mouse_usb_send(1, mut d, "SetLod", "{\"level\":1}")
         assert mouse_usb_send(1, mut d, "SetStageColor", "{\"stage_index\":1,\"color\":[7,8,9]}") && mouse_usb_send(1, mut d, "SetSleep", "{\"enabled\":false}")
@@ -427,6 +625,111 @@ test "Attack Shark R6 reads and writes one value at a time" {
         std.hot.box_put<FakeR>(state, move m)
         assert mouse_usb_send(1, mut d, "PollStatus", "{}") && !d.online
         assert !mouse_usb_send(1, mut d, "SetPollingRate", "{\"hz\":1000}")
+    }
+    std.hot.box_drop<FakeR>(state)
+}
+
+priv fn r_with_buttons() -> FakeR {
+    let m = FakeR { store: [(3, [0, 77]), (5, [2]), (1, [1, 2, 3, 4]), (0x101, [2, 1, 3, 0x20, 3, 0x20]), (0x102, [2, 1]), (0x100, [2, 1])], buttons: Vec.filled<Vec<u8>>(40, [1, 1]) }
+    for i in 0..5u64 { m.buttons[17 + i] = [1, (i + 1).to_u8()] }
+    move m
+}
+
+priv fn r_mouse(pid: u64) -> Device {
+    let d = Device { id: "r6", kind: "mouse" }
+    d.t.insert("usb_kind", "SharkR")
+    d.n.insert("vendor_id", 0x373e)
+    d.n.insert("usb_pid", pid)
+    move d
+}
+
+test "the buttons of an R6 and an R5 Ultra are read and written" {
+    for pid in [0x22u64, 0x46] {
+        let device = r_with_buttons()
+        // A key with Ctrl, one another program gave a function the app does not know, and one nobody ever set.
+        device.buttons[19] = [4, 1, 6]
+        device.buttons[20] = [7, 5, 3, 0x20, 3, 0x20]
+        device.buttons[21] = []
+        let state = std.hot.box_new<FakeR>(move device)
+        provide { RPort(state) } {
+            let d = r_mouse(pid)
+            assert mouse_usb_probe(1, mut d) && d.online && tools_for(d).contains(Tool.Buttons) && mouse_slot_list(d) == [0u64, 1, 2, 3, 4]
+            assert txt(d, "binding_0") == "LeftClick" && txt(d, "binding_1") == "RightClick" && txt(d, "binding_2") == "KeyCombo { modifiers: 1, keycode: 6 }" && txt(d, "binding_3") == "Other" && txt(d, "binding_4") == "Other"
+            let asked: Vec<(str, Vec<u8>)> = [
+                ("SideBack", [1, 4]), ("ScrollUp", [1, 16]), ("DoubleClick", [2, 1, 1, 2, 0, 100]), ("VolumeUp", [5, 0, 0xe9]), ("DpiCycle", [7, 6]), ("DpiUp", [7, 1]), ("DpiDown", [7, 2]), ("ProfileCycle", [8, 3]), ("Disabled", [0]),
+            ]
+            for (name, bytes) in asked {
+                assert mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Back", std.json.encode(name))) && txt(d, "binding_3") == name
+                let m = std.hot.box_take<FakeR>(state)
+                assert m.buttons[20] == bytes
+                std.hot.box_put<FakeR>(state, move m)
+                assert mouse_usb_send(1, mut d, "RefreshDevice", "{}") && txt(d, "binding_3") == name
+            }
+            assert mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Forward", mouse_combo(5, 0x1d)))
+            // Neither the DPI button nor functions these mice do not have.
+            assert !mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Dpi", "\"LeftClick\""))
+            for name in ["PollingRateCycle", "ScrollLeft", "DpiShift", "Other", "FireMode1"] { assert !mouse_usb_send(1, mut d, "SetButtonBinding", mouse_binding_args("Back", std.json.encode(name))) }
+            let m = std.hot.box_take<FakeR>(state)
+            assert m.buttons[21] == [4u8, 5, 0x1d] && m.writes == 10
+            // The other profiles stay as they are.
+            for i in 0..40u64 { if i < 17 || i > 21 { assert m.buttons[i] == [1u8, 1] } }
+            std.hot.box_put<FakeR>(state, move m)
+        }
+        std.hot.box_drop<FakeR>(state)
+    }
+}
+
+test "macros of an R6 go into places of their own and are read back" {
+    let device = r_with_buttons()
+    // Another program gave the place the app would take to the right button.
+    device.buttons[18] = [16, 0, 12, 1]
+    device.macros.push((12, [2, 4, 3, 4]))
+    let state = std.hot.box_new<FakeR>(move device)
+    provide { RPort(state) } {
+        let d = r_mouse(0x22)
+        assert mouse_usb_probe(1, mut d) && txt(d, "binding_1") == "Macro" && macro_room(d) > 0
+        let m = Macro { id: 4, mode: PLAY_TIMES, times: 3, steps: [
+            MacroStep { key: 224, down: true, ms: 10 }, MacroStep { key: 6, down: true, ms: 300 }, MacroStep { key: 6, down: false }, MacroStep { key: 224, down: false, ms: 60000 }
+            MacroStep { key: 242, down: true, ms: 255 }, MacroStep { key: 242, down: false }
+        ] }
+        assert mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(3, 4, mouse_macro_data(m), false)) && txt(d, "binding_3") == "Macro"
+        let f = std.hot.box_take<FakeR>(state)
+        assert f.buttons[20] == [16u8, 0, 13, 3] && f.macros.len() == 2 && f.macros[0].1 == [2u8, 4, 3, 4] && f.macros[1].0 == 13
+        assert f.macros[1].1 == [9u8, 1, 0x20, 10, 2, 6, 0x21, 1, 44, 3, 6, 10, 1, 0x21, 0xea, 0x60, 1, 4, 0x20, 255, 1, 0]
+        std.hot.box_put<FakeR>(state, move f)
+        let data = txt(d, "macros.3")
+        assert mouse_usb_send(1, mut d, "RefreshDevice", "{}") && macro_of(txt(d, "macros.3")) == macro_of(data)
+
+        // The longest one, in many reports, and the two other ways to play.
+        let long = Macro { id: 5, mode: PLAY_HOLD }
+        for i in 0..35u64 { for down in [true, false] { long.steps.push(MacroStep { key: 4 + i % 20, down, ms: 1000 + i }) } }
+        assert mouse_macro_need(d, long) == mouse_macro_room(d) && mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(4, 5, mouse_macro_data(long), false))
+        f = std.hot.box_take<FakeR>(state)
+        assert f.buttons[21] == [17u8, 0, 14] && f.macros[2].1.len() == 350
+        std.hot.box_put<FakeR>(state, move f)
+        assert mouse_usb_send(1, mut d, "RefreshDevice", "{}")
+        let back = macro_of(txt(d, "macros.4")) ?? Macro {}
+        assert back.steps == long.steps && back.mode == PLAY_HOLD
+        m.mode = PLAY_TOGGLE
+        assert mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(4, 4, mouse_macro_data(m), false))
+        f = std.hot.box_take<FakeR>(state)
+        assert f.buttons[21] == [18u8, 0, 14]
+
+        // Two buttons held together the mouse would let go together. One that has no room, or keeps something else, gets no macro.
+        let kept = f.buttons.clone()
+        std.hot.box_put<FakeR>(state, move f)
+        let both = Macro { id: 6, steps: [MacroStep { key: 240, down: true }, MacroStep { key: 241, down: true }, MacroStep { key: 240, down: false }, MacroStep { key: 241, down: false }] }
+        assert !mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(3, 6, mouse_macro_data(both), false))
+        for way in 0..2u64 {
+            f = std.hot.box_take<FakeR>(state)
+            f.full = way == 0
+            f.garble = way == 1
+            std.hot.box_put<FakeR>(state, move f)
+            assert !mouse_usb_send(1, mut d, "SetButtonMacro", mouse_macro_args(2, 4, mouse_macro_data(m), false)) && txt(d, "binding_2") == "MiddleClick"
+        }
+        f = std.hot.box_take<FakeR>(state)
+        assert f.buttons == kept
+        std.hot.box_put<FakeR>(state, move f)
     }
     std.hot.box_drop<FakeR>(state)
 }

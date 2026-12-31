@@ -30,6 +30,12 @@ fn glow_of(proto: str, mode: u64) -> Glow {
             17 => .React, _ => .Pulse
         }
     }
+    if proto == "Evision" {
+        return match mode {
+            1 => .Wave, 2 => .Cloud, 3 => .Storm, 4 => .Spectrum, 5 => .Breathe, 6 => .Static, 7 => .React, 8 => .Ripple
+            9 => .Laser, 10 => .Stars, 11 => .Blossom, 12 => .Scroll, 13 => .Sine, 14 => .Rows, 15 => .Rain, _ => .Scan
+        }
+    }
     if proto.starts_with("Aula") || proto.starts_with("Mchose") {
         return match mode {
             1 => .Static, 2 => .Breathe, 3 => .Spectrum, 4 => .Ray, 12 => .React, 5 => .Rain, 6 => .Windmill, 7 => .Ripple, 8 => .Stars
@@ -46,6 +52,7 @@ fn glow_of(proto: str, mode: u64) -> Glow {
 // Effects which always run through all colors.
 fn glow_rainbow(proto: str, mode: u64) -> bool {
     if proto == "Zuoya" { return mode is 4 | 11 | 12 | 18 }
+    if proto == "Evision" { return mode is 4 | 11 | 12 }
     if proto == "AulaS75Pro" || proto == "Ek308" { return mode is 6 | 8 }
     if proto.starts_with("Mchose") { return mode is 3 | 6 | 15 | 16 | 17 }
     if proto.starts_with("Aula") { return mode == 3 }

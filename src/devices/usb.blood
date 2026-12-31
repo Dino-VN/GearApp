@@ -450,6 +450,7 @@ fn scan_remember(mut found: Vec<Device>, old: Vec<Device>) {
         if flag(found[i], "profile_silent") {
             for past in old { if past.id == found[i].id && num(past, "mouse_id") == num(found[i], "mouse_id") && flag(past, "profile_told") { found[i].n.insert("profile_told", 1); found[i].n.insert("profile_silent", 0); mouse_set_sleeping(mut found[i]) } }
         }
+        for past in old { if past.id == found[i].id && past.t.contains("shark_choice") { found[i].t.insert("shark_choice", txt(past, "shark_choice")) } }
         if found[i].online || found[i].n.contains("battery") { continue }
         for past in old {
             if past.id != found[i].id || past.kind != found[i].kind || !past.n.contains("battery") { continue }

@@ -45,6 +45,8 @@ pub struct AppSettings {
     /// The unit of each device by its id: the same mouse has another id on its cable than on its receiver. All else is kept by unit.
     pub device_keys: Map<str, str> = Map.new()
     pub mouse_colors: Map<str, str> = Map.new()
+    /// Which mouse an Attack Shark receiver or cable has that sends the byte of both the X3 and the X6, by its id: see `shark_answer_text`.
+    pub shark_series: Map<str, str> = Map.new()
     /// Crashes and the other faults of `ReportKind` are reported without asking.
     pub send_reports: bool = true
     /// The last ones, the newest first.

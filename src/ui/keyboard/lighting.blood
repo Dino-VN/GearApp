@@ -62,6 +62,7 @@ fn hidden_light(d: Device) -> (bool, bool, bool) {
     if proto == "AulaS75Pro" || proto == "Ek308" { return (false, mode is 0 | 1 || own, mode is 0 | 6 | 8) }
     if proto.starts_with("Aula") { return (false, mode is 0 | 1 || own, mode is 0 | 3 | 15 | 16 | 17) }
     if proto == "Zuoya" { return (false, mode is 0 | 6, mode is 4 | 11 | 12 | 18) }
+    if proto == "Evision" { return (false, mode == 6, glow_rainbow(proto, mode)) }
     (false, false, false)
 }
 
@@ -169,7 +170,7 @@ fn color_choice(s: State, d: Device, own: bool, w: f32, p: Palette, mut v: ui.Vi
     let now = rgb_at(d, "rgb.color")
     let rainbow = flag(d, "rgb.dazzle") && !own
     section_head(mut v, "head", tr(s, "Màu", "Color"), .None, if rainbow { "" } else { hex_color(now) }, p)
-    if !own { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, rainbow, w, p, kb_light(d, "rgb", "dazzle", 0)) }
+    if !own && !flag(d, "no_rainbow") { toggle_row(mut v, "rainbow", tr(s, "Cầu vồng", "Rainbow"), tr(s, "Để hiệu ứng tự chạy qua mọi màu", "Lets the effect run through every color"), .None, rainbow, w, p, kb_light(d, "rgb", "dazzle", 0)) }
     // A color of one's own only counts without the rainbow.
     let away = lit(mut v, "away", rainbow)
     v.col("own", ui.Box { gap: 10.0 }) { mut v => own_color(mut v, KB_SWATCHES, now, !rainbow, 0.7 * away, w, p) { rgb => kb_light(d, "rgb", "color", 0, rgb_parts(rgb)) } }

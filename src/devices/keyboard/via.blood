@@ -1,47 +1,161 @@
+/// The Zuoya GMK87, which speaks VIA: its two layers of keys and, from VIA 3 on, its light. Port of
+/// src/providers/zuoya of version 1. A key is a 16-bit QMK keycode at row * 15 + column.
 namespace gearapp
 
-fn via_query(h:u64,body:Vec<u8>)->Vec<u8> needs {Usb} {
+const VIA_SLOTS: u64 = 120
+const VIA_FN_SLOT: u64 = 85
+const VIA_CHUNK: u64 = 28
+
+fn via_query(h:u64,body:Vec<u8>)->Vec<u8> needs {KbPort} {
     if body.is_empty() || body.len()>32 { return [] }
     let pkt = Vec.filled<u8>(33,0)
     for i in 0..body.len() { pkt[1+i] = body[i] }
-    usb_tell(.Command(body[0].to_u64()))
-    if Usb.write(h,pkt) != 33 { return [] }
+    KbPort.tell(.Command(body[0].to_u64()))
+    if KbPort.write(h,pkt) != 33 { return [] }
     let reply = Vec.filled<u8>(33,0)
     for _i in 0..3u64 {
-        let n = Usb.read(h,mut reply,100)
+        let n = KbPort.read(h,mut reply,100)
         if n < 32 { return [] }
         let off = if n == 33 && reply[0] == 0 { 1u64 } else { 0u64 }
-        if reply[off] == body[0] { usb_tell(.State(0)); return reply.slice(off,off+32) }
+        if reply[off] == body[0] { KbPort.tell(.State(0)); return reply.slice(off,off+32) }
     }
     []
 }
 
-fn via_probe(h:u64,mut d:Device,demos:Snapshot)->bool needs {Usb} {
+/// The functions with a keycode of their own: the entry, the code of VIA 3 and that of the firmware V0104 with VIA 2.
+fn via_codes() -> [(str, u64, u64); 41] {
+    [
+        ("[2,0,129,0]", 0xa5, 0xa5), ("[2,0,130,0]", 0xa6, 0xa6), ("[2,0,131,0]", 0xa7, 0xa7), ("[3,0,226,0]", 0xa8, 0xa8)
+        ("[3,0,233,0]", 0xa9, 0xa9), ("[3,0,234,0]", 0xaa, 0xaa), ("[3,0,181,0]", 0xab, 0xab), ("[3,0,182,0]", 0xac, 0xac)
+        ("[3,0,183,0]", 0xad, 0xad), ("[3,0,205,0]", 0xae, 0xae), ("[3,0,131,1]", 0xaf, 0xaf), ("[3,0,138,1]", 0xb1, 0xb1)
+        ("[3,0,146,1]", 0xb2, 0xb2), ("[3,0,148,1]", 0xb3, 0xb3), ("[3,0,33,2]", 0xb4, 0xb4), ("[3,0,35,2]", 0xb5, 0xb5)
+        ("[3,0,36,2]", 0xb6, 0xb6), ("[3,0,39,2]", 0xb9, 0xb9), ("[3,0,111,0]", 0xbd, 0xbd), ("[3,0,112,0]", 0xbe, 0xbe)
+        ("[1,0,240,0]", 0xd1, 0xf4), ("[1,0,241,0]", 0xd2, 0xf5), ("[1,0,242,0]", 0xd3, 0xf6), ("[1,0,243,0]", 0xd4, 0xf7), ("[1,0,244,0]", 0xd5, 0xf8)
+        ("[1,0,245,1]", 0xd9, 0xf9), ("[1,0,245,255]", 0xda, 0xfa)
+        ("[10,1,0,0]", 0x5f10, 0x5f10), ("[11,0,0,8]", 0x7f00, 0x5f80), ("[11,0,0,5]", 0x7f01, 0x5f81), ("[11,0,0,6]", 0x7f02, 0x5f82)
+        ("[11,0,0,7]", 0x7f03, 0x5f83), ("[11,0,0,1]", 0x7f04, 0x5f84), ("[11,0,0,4]", 0x7c00, 0x5c00), ("[11,0,0,11]", 0x7820, 0x5cc2)
+        ("[12,0,0,0]", 0x7821, 0x5cc3), ("[12,2,0,0]", 0x7823, 0x5cc5), ("[12,3,1,0]", 0x7827, 0x5cc9), ("[12,3,2,0]", 0x7828, 0x5cca)
+        ("[12,4,1,0]", 0x7829, 0x5ccb), ("[12,4,2,0]", 0x782a, 0x5ccc)
+    ]
+}
+
+/// The light of the logo has two more, which exist under other numbers in both.
+fn via_logo(entry: str, modern: bool) -> u64 {
+    match entry { "[12,0,0,2]" => if modern { 0x7f05 } else { 0x5f87 }, "[12,2,0,2]" => if modern { 0x7f06 } else { 0x5f88 }, _ => 0 }
+}
+
+fn via_modern(d: Device) -> bool { num(d, "via", 11) >= 11 }
+
+fn via_plain(code: u64) -> bool { (code >= 4 && code <= 0xa4) || (code >= 0xe0 && code <= 0xe7) }
+
+/// The keycode of an entry, nothing for what this keyboard does not know. 0 switches the key off.
+fn via_code(entry: str, modern: bool) -> Option<u64> {
+    let logo = via_logo(entry, modern)
+    if logo != 0 { return .Some(logo) }
+    for (one, new, old) in via_codes() { if one == entry { return .Some(if modern { new } else { old }) } }
+    let e = entry_bytes(entry)
+    if e[0] != 0 || e[3] != 0 || e[1] > 15 || (!via_plain(e[2]) && e[1] + e[2] != 0) { return .None }
+    .Some(e[1] * 256 + e[2])
+}
+
+/// The other way round. What the app has no name for keeps its number and cannot be given to another key.
+fn via_entry(code: u64, modern: bool) -> str {
+    if code is 0 | 1 | 0xffff { return NO_KEY_ENTRY }
+    for name in ["[12,0,0,2]", "[12,2,0,2]"] { if via_logo(name, modern) == code { return name.clone() } }
+    for (one, new, old) in via_codes() { if code == (if modern { new } else { old }) { return one.clone() } }
+    if via_plain(code % 256) && code < 0x1000 { return "[0,${code / 256},${code % 256},0]" }
+    "[11,0,${code / 256},${code % 256}]"
+}
+
+/// Both layers as the keyboard has them, or nothing.
+fn via_read_keys(h:u64)->Vec<u8> needs {KbPort} {
+    let out: Vec<u8> = []
+    while out.len() < VIA_SLOTS*4 {
+        let at = out.len()
+        let size = std.num.min(VIA_CHUNK, VIA_SLOTS*4 - at)
+        let r = via_query(h,[0x12,mbyte(at/256),mbyte(at),mbyte(size)])
+        if r.is_empty() || mbe(r,1) != at { return [] }
+        for i in 0..size { out.push(r[4+i]) }
+    }
+    move out
+}
+
+/// A key of the Fn layer that does nothing of its own has the code of the main layer there.
+fn via_take_keys(mut d:Device,raw:Vec<u8>) {
+    let modern = via_modern(d)
+    for slot in kb_slots(d) {
+        if slot >= VIA_SLOTS { continue }
+        let base = mbe(raw,slot*2)
+        let deep = mbe(raw,(VIA_SLOTS+slot)*2)
+        d.t.insert("keymap.$slot",via_entry(base,modern))
+        d.t.insert("fn_keymap.$slot",if deep == base || slot == VIA_FN_SLOT { NO_KEY_ENTRY.clone() } else { via_entry(deep,modern) })
+    }
+    d.n.insert("via_read",1)
+}
+
+fn via_probe(h:u64,mut d:Device,demos:Snapshot)->bool needs {KbPort} {
     let reply = via_query(h,[1])
     if reply.len()<3 || reply[1]!=0 || !(reply[2] is 9 | 11) { return false }
     if !kb_template(mut d,demos,"Zuoya","Zuoya GMK87") { return false }
+    // What the keys do when new; the knob and Fn have no HID code.
+    for src in demos.devices {
+        if txt(src,"proto") != "Zuoya" { continue }
+        for row in src.rows { for cap in row {
+            if cap.code == 0 { d.t.insert("factory.${cap.slot}",txt(src,"keymap.${cap.slot}")) }
+            d.t.insert("factory_fn.${cap.slot}",txt(src,"fn_keymap.${cap.slot}"))
+        } }
+    }
     d.n.insert("via",reply[2].to_u64())
+    // VIA has the color of the light but no switch for the rainbow.
+    d.n.insert("no_rainbow",1)
     d.rates = []
     d.n.insert("polling_rate_hz",1000)
+    let keys = via_read_keys(h)
+    if !keys.is_empty() { via_take_keys(mut d,keys) }
     if reply[2]==11 {
         let names: Vec<str> = ["brightness","mode","speed"]
         for i in 0..3u64 {
             let r = via_query(h,[8,3,(i+1).to_u8()])
             if r.len()>=4 && r[1]==3 && r[2].to_u64()==i+1 { d.n.insert("rgb.${names[i]}",r[3].to_u64()) }
         }
+        let r = via_query(h,[8,3,4])
+        if r.len()>=5 && r[1]==3 && r[2]==4 { let rgb = via_rgb(mval(r,3),mval(r,4)); for i in 0..3u64 { d.n.insert("rgb.color.$i",rgb[i]) } }
     }
     true
 }
 
-fn via_send(h:u64,d:Device,op:str,slot:u64)->bool needs {Usb} {
+/// Hue and saturation of 0 to 255 at full brightness.
+fn via_rgb(hue:u64,sat:u64)->[u64; 3] {
+    let low = 255 - sat
+    let place = hue * 6
+    let part = place % 255
+    let up = low + (sat * part + 127) / 255
+    let down = 255 - (sat * part + 127) / 255
+    match place / 255 % 6 { 0 => [255,up,low], 1 => [down,255,low], 2 => [low,255,up], 3 => [low,down,255], 4 => [up,low,255], _ => [255,low,down] }
+}
+
+fn via_put_key(h:u64,layer:u8,slot:u64,code:u64)->bool needs {KbPort} {
+    !via_query(h,[5,layer,mbyte(slot/15),mbyte(slot%15),mbyte(code/256),mbyte(code)]).is_empty()
+}
+
+/// `was`: the keyboard before the command, `d`: after it.
+fn via_send(h:u64,was:Device,d:Device,op:str,slot:u64)->bool needs {KbPort} {
+    let modern = via_modern(d)
     if op is "KbSetKeyBinding" | "KbSetFnKeyBinding" {
         let layer = op == "KbSetFnKeyBinding"
-        let e = kb_binding(d,slot,layer)
-        if e.is_empty() || slot>=90 || e[0]!=0 || e[1]>15 || e[3]!=0 { return false }
-        let reply = via_query(h,[5,if layer {1} else {0},(slot/15).to_u8(),(slot%15).to_u8(),e[1],e[2]])
-        return !reply.is_empty()
+        if !kb_takes(was,slot,layer,txt(d,if layer { "fn_keymap.$slot" } else { "keymap.$slot" })) { return false }
+        // 1 lets the key through to the layer below, for one whose function there has no name here.
+        let base = via_code(kb_bound(d,slot,false),modern) ?? 1
+        if !layer {
+            if !via_put_key(h,0,slot,base) { return false }
+            // The Fn layer has a copy of the old function, which would stay.
+            if !flag(d,"via_read") || slot == VIA_FN_SLOT || txt(was,"fn_keymap.$slot") != NO_KEY_ENTRY { return true }
+            return via_put_key(h,1,slot,base)
+        }
+        let entry = txt(d,"fn_keymap.$slot")
+        return via_put_key(h,1,slot,if entry == NO_KEY_ENTRY { if base == 0 { 1 } else { base } } else { via_code(entry,modern) ?? return false })
     }
-    if op!="KbSetRgb" || num(d,"via")!=11 { return false }
+    if op!="KbSetRgb" || !modern { return false }
     let r = num(d,"rgb.color.0")
     let g = num(d,"rgb.color.1")
     let b = num(d,"rgb.color.2")

@@ -1,4 +1,4 @@
-/// Macros of the AULA keyboards. They keep all macros in one table that is always written whole, and the
+/// Macros of the AULA keyboards, and of the MCHOSE UT98 and G98 V2. They keep all macros in one table that is always written whole, and the
 /// key says how a macro plays. The app cannot read the table, so what it holds comes from the links of
 /// the library. The F series is told presses and waits in one record, the S75 Pro in two.
 namespace gearapp
@@ -12,16 +12,29 @@ const SINO_AIR_BYTES: u64 = 1778
 /// The S75 Pro counts records of eight bytes, and one for the head of each macro.
 const S75_MACRO_RECORDS: u64 = 337
 
-fn table_macros(d: Device) -> bool { txt(d, "proto").starts_with("Aula") && flag(d, "supports_macros") }
+/// All the UT98 and the G98 V2 have for macros. Writes beyond the first 512 bytes ended up in other places
+/// when OpenMHub tried them.
+const MCHOSE_MACRO_BYTES: u64 = 512
+
+fn table_macros(d: Device) -> bool { (txt(d, "proto").starts_with("Aula") || table_mchose(d)) && flag(d, "supports_macros") }
+
+fn table_mchose(d: Device) -> bool { txt(d, "proto") == "MchoseRid9" }
+
+/// Whether these keyboards play this mode. MCHOSE has "until another key is pressed" where others stop at the same key.
+fn table_plays(d: Device, mode: u64) -> bool { !(table_mchose(d) && mode == PLAY_TOGGLE) }
+
+/// How often a key can play its macro. The byte of MCHOSE that could be a count is only known as 1.
+fn table_times(d: Device) -> u64 { if table_mchose(d) { 1 } else { 255 } }
 
 /// How many presses and releases a table has room for when nothing else is in it.
-fn table_space(d: Device) -> u64 { if txt(d, "proto") == "AulaS75Pro" { S75_MACRO_RECORDS } else { ((if flag(d, "is_dongle") { SINO_AIR_BYTES } else { SINO_MACRO_BYTES }) - 16 * 4 - 5) / 4 } }
+fn table_space(d: Device) -> u64 { if txt(d, "proto") == "AulaS75Pro" { S75_MACRO_RECORDS } else { ((if table_mchose(d) { MCHOSE_MACRO_BYTES } else if flag(d, "is_dongle") { SINO_AIR_BYTES } else { SINO_MACRO_BYTES }) - 16 * 4 - 5) / 4 } }
 
 /// What a macro takes of that: one for the head on the S75 Pro, on the F series two for its name.
 fn table_need(d: Device, m: Macro) -> u64 { m.played().len() + if txt(d, "proto") == "AulaS75Pro" { 1 } else { 2 } }
 
 /// The key entry that plays a macro: these keyboards number the ways to play it differently, and one byte holds the count.
 fn table_bind_entry(d: Device, m: Macro, slot: u64) -> str {
+    if table_mchose(d) { return if m.mode == PLAY_HOLD { "[9,4,$slot,1]" } else { "[9,1,$slot,1]" } }
     let times = std.num.clamp(m.times, 1, 255)
     let s75 = txt(d, "proto") == "AulaS75Pro"
     let (mode, count) = match m.mode {
@@ -35,6 +48,7 @@ fn table_bind_entry(d: Device, m: Macro, slot: u64) -> str {
 /// The other way round: how a macro plays, from the number in the entry of a key.
 fn table_mode(d: Device, mode: u64) -> u64 {
     if txt(d, "proto") == "AulaS75Pro" { return if mode == 2 { PLAY_TOGGLE } else if mode == 3 { PLAY_HOLD } else { PLAY_TIMES } }
+    if table_mchose(d) { return if mode == 4 { PLAY_HOLD } else if mode == 2 { PLAY_TOGGLE } else { PLAY_TIMES } }
     if mode == 4 { PLAY_TOGGLE } else if mode == 2 { PLAY_HOLD } else { PLAY_TIMES }
 }
 
@@ -68,7 +82,8 @@ fn put_le(mut b: Vec<u8>, at: u64, value: u64) {
 
 /// Place and size of each macro, then the macros: the bytes of the name, the name, and four bytes for
 /// each press or release with the wait after it. An empty place points to a release of no key.
-fn sino_macro_table(places: Vec<Macro>) -> Vec<u8> {
+/// Keys from `other` on are marked as being of the second kind.
+fn sino_macro_table(places: Vec<Macro>, other: u64 = 224) -> Vec<u8> {
     let count = places.len()
     let out = Vec.filled<u8>(count * 4, 0)
     let idle = out.len()
@@ -80,7 +95,7 @@ fn sino_macro_table(places: Vec<Macro>) -> Vec<u8> {
         for b in [4u8, 77, 0, 65 + i.to_u8(), 0] { out.push(b) }
         for one in places[i].steps {
             let mouse = mouse_bit(one.key)
-            let kind: u8 = if mouse != 0 { 2 } else if one.key >= 224 { 1 } else { 0 }
+            let kind: u8 = if mouse != 0 { 2 } else if one.key >= other { 1 } else { 0 }
             out.push((if one.down { 0u8 } else { 0x80 }) + kind * 16 + (one.ms / 65536).to_u8())
             out.push((one.ms / 256 % 256).to_u8())
             out.push((one.ms % 256).to_u8())
@@ -95,6 +110,7 @@ fn sino_macro_table(places: Vec<Macro>) -> Vec<u8> {
 fn sino_write_macros(mut l: SinoLink, d: Device, next: Device, args: str) -> bool needs { KbPort } {
     let places = table_places(next, args)
     if places.is_empty() { return false }
+    if l.mchose { return mchose_write_macros(mut l, sino_macro_table(places, 100)) }
     let table = sino_macro_table(places)
     if l.dongle { return sino_air_write(mut l, 3, 0, table, .Bytes) }
     let used = (table.len() + 511) / 512
@@ -136,6 +152,32 @@ fn sino_is_table(page: [u8]) -> bool {
         if at < 64 || size < 5 || at + size > SINO_MACRO_TABLE { return false }
     }
     true
+}
+
+/// The UT98 and the G98 V2, whose table is one page that can be read on both links. What is there is read first and
+/// comes back when the new table does not hold. Facts from OpenMHub (MIT), which tried the receiver on a UT98 and
+/// has the cable from the web driver of MCHOSE.
+fn mchose_write_macros(mut l: SinoLink, table: [u8]) -> bool needs { KbPort } {
+    if table.len() > MCHOSE_MACRO_BYTES { return false }
+    let first = mchose_read_macros(mut l)
+    if first.is_empty() { KbPort.tell(.Fault("the macros cannot be read")); return false }
+    let size = table.len()
+    if first[0..size] == table { return true }
+    let sent = mchose_put_macros(mut l, table)
+    let now = mchose_read_macros(mut l)
+    if sent && !now.is_empty() && now[0..size] == table { return true }
+    if now != first { let _ = mchose_put_macros(mut l, first) }
+    KbPort.tell(.Fault("the macros read back are others"))
+    false
+}
+
+/// The receiver answers this question under the number of the key table.
+fn mchose_read_macros(mut l: SinoLink) -> Vec<u8> needs { KbPort } {
+    if l.dongle { sino_air_read(mut l, 0x43, 0, MCHOSE_MACRO_BYTES, 3, 0x41) } else { sino_cable_read(l, 0x82, 0, MCHOSE_MACRO_BYTES, 3) }
+}
+
+fn mchose_put_macros(mut l: SinoLink, table: [u8]) -> bool needs { KbPort } {
+    if l.dongle { sino_air_write(mut l, 3, 0, table, .Bytes) } else { sino_cable_write(l, 5, 0, table.len(), table) }
 }
 
 fn sino_put_macros(l: SinoLink, table: [u8]) -> bool needs { KbPort } {

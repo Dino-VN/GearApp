@@ -291,6 +291,48 @@ fn shark_key_at(d: Device, slot: u64) -> u64 {
     3 + place * 3
 }
 
+// ---- X3 or X6. Both send the model byte 0x10 in some batches, on the receiver and on the shared cable ID.
+
+/// Whether the mouse was read and is an X3 or an X6 that does not tell which.
+fn shark_shared(d: Device) -> bool { txt(d, "usb_kind") == "Shark" && num(d, "shark_model") is 0x10 | 0 && txt(d, "shark_layout") == "linear" }
+
+/// Which of the two the table of buttons speaks for. The X3 has no button at the fifth place, where the program of its maker
+/// always writes 0x3c, and mice read back say the same; the X6 has DPI + and DPI - there and next to it. Seen in the captures of
+/// several public drivers of each: int3rrobang, prodmutant, DevITJAX, upspal, AeonArcHQ for the X3, blak0p, Abosmra, SharkBar for the X6.
+fn shark_told(keys: Vec<u8>) -> str {
+    if keys.len() < 57 { return "" }
+    if keys[15] == 0x3c { "X3" } else if keys[15] == 14 && keys[18] == 15 { "X6" } else { "" }
+}
+
+/// What is kept of an answer: the model and what the table said at that time, "X6|".
+fn shark_answer_text(d: Device, series: str) -> str { "$series|${txt(d, "shark_told")}" }
+
+/// Whether a kept answer cannot be about the mouse that is there now: it told its own model, or its table speaks for the other one
+/// and did not when the question was answered.
+fn shark_outdated(d: Device, kept: str) -> bool {
+    if kept.is_empty() { return false }
+    if !shark_shared(d) { return !(num(d, "shark_model") is 0x10 | 0) || txt(d, "shark_layout") == "table" }
+    let parts = kept.split("|")
+    let told = txt(d, "shark_told")
+    parts.len() != 2 || (!told.is_empty() && told != parts[0] && told != parts[1])
+}
+
+/// Takes the answer to "which mouse is this": nothing is written to the mouse. Kept for later when it was not read yet.
+fn shark_choose(mut d: Device, args: str) -> bool {
+    let a = std.json.Value.parse(args) ?? return false
+    let kept = if a.get_view("kept") is .Some(v) { v.as_str() ?? "" } else { "" }
+    if txt(d, "usb_kind") != "Shark" || !(kept.split("|")[0] is "X3" | "X6") { return false }
+    // Another mouse came in the meantime.
+    if shark_outdated(d, kept) { return true }
+    d.t.insert("shark_choice", kept)
+    if shark_shared(d) && !flag(d, "unread") {
+        shark_identify(mut d)
+        shark_read_keys(mut d, shark_kept(d, SHARK_KEYS))
+        mouse_describe(mut d)
+    }
+    true
+}
+
 // The sensor, limits and buttons which the model and the layout of its settings tell.
 fn shark_identify(mut d: Device) {
     let model = num(d, "shark_model")
@@ -298,6 +340,7 @@ fn shark_identify(mut d: Device) {
     let name = shark_model(model)
     let sensor = ""
     let slots = "0 1 2 3 4"
+    let series = if model == 0x4d { "X3" } else if model == 0x85 { "X6" } else { "" }
     if layout == "table" {
         sensor = "SharkPaw3311"
         if model is 0x55 | 0x07 { slots = "0 1 2 3 4 5"; d.n.insert("shark_dpi_key", 5) }
@@ -305,12 +348,24 @@ fn shark_identify(mut d: Device) {
     } else {
         if model == 0x4d { sensor = "Paw3395" }
         if model == 0x85 { sensor = "SharkPaw3395"; slots = "0 1 2 3 4 7 6" }
-        if model is 0x10 | 0 && layout == "linear" { sensor = "SharkPaw3395"; name = "Attack Shark X3 / X6" }
+        if shark_shared(d) {
+            if shark_outdated(d, txt(d, "shark_choice")) { let _other = d.t.remove("shark_choice") }
+            let told = txt(d, "shark_told")
+            let choice = txt(d, "shark_choice").split("|")[0].clone()
+            series = if choice.is_empty() { told.clone() } else { move choice }
+            name = "Attack Shark ${if series.is_empty() { "X3 / X6" } else { series.clone() }}"
+            // An answer the mouse never bore out gives the name only: what the two keep in different places stays closed, so a
+            // wrong one cannot do harm. The X6 may have borne it out before its buttons got other functions.
+            if told != series && !(series == "X6" && txt(d, "shark_choice") == "X6|X6") { series = "" }
+            sensor = if series == "X3" { "Paw3395" } else { "SharkPaw3395" }
+            if series == "X6" { slots = "0 1 2 3 4 7 6" }
+        }
     }
+    d.t.insert("shark_series", series.clone())
     mouse_set_model(mut d, UsbModel { name, sensor, led: flag(d, "has_dpi_led"), far: false })
     d.t.insert("mouse_slots", slots)
     // X3 and X6 of the shared model byte keep different things in the same place.
-    d.n.insert("no_angle_snapping", mflag(layout.is_empty() || (layout == "linear" && !(model is 0x4d | 0x85))))
+    d.n.insert("no_angle_snapping", mflag(layout.is_empty() || (layout == "linear" && series.is_empty())))
     if layout.is_empty() { d.n.insert("lod_count", 0) }
     d.n.insert("no_motion_sync", mflag(layout != "linear"))
     d.n.insert("no_ripple", mflag(layout.is_empty()))
@@ -362,7 +417,12 @@ fn shark_review(h: u64, mut d: Device) -> bool needs { MousePort } {
         shark_read_stages(mut d, b)
     }
     if id == SHARK_LIGHT { shark_read_light(mut d, b) }
-    if id == SHARK_KEYS { shark_read_keys(mut d, b) }
+    if id == SHARK_KEYS {
+        // Speaks for the other one now: another mouse on this receiver.
+        let told = shark_told(b)
+        if shark_shared(d) && !told.is_empty() && told != txt(d, "shark_told") { d.n.insert("unread", 1); return true }
+        shark_read_keys(mut d, b)
+    }
     if id != SHARK_RATE { shark_keep(mut d, b) }
     mouse_describe(mut d)
     turn == 3
@@ -401,6 +461,7 @@ fn shark_read(h: u64, mut d: Device) -> bool needs { MousePort } {
     d.n.insert("has_dpi_led", mflag(!light.is_empty() && !txt(d, "shark_layout").is_empty()))
     d.n.insert("no_debounce", mflag(light.is_empty()))
     d.n.insert("supports_mouse_sleep", mflag(!light.is_empty()))
+    d.t.insert("shark_told", shark_told(keys))
     shark_identify(mut d)
     if !light.is_empty() { shark_read_light(mut d, light) }
     for id in [SHARK_DPI, SHARK_LIGHT, SHARK_KEYS] { let _old = d.t.remove("shark_report_$id") }
@@ -424,6 +485,9 @@ fn shark_hear(mut d: Device, b: [u8]) -> bool {
     let a = mval(b, 3)
     let v = mval(b, 4)
     let model = mval(b, 1)
+    // A cable with an ID of its own knows better than the byte both share.
+    let cable = shark_cable_model(num(d, "usb_pid"))
+    if cable != 0 && model is 0x10 | 0 { model = cable }
     let asleep = b[2] == 0x40 && a == 0
     if model != num(d, "shark_model") && b[2] is 0x40 | 0x10 && !asleep {
         // Another mouse on this receiver, or the first word of this one.
@@ -513,7 +577,7 @@ fn shark_edit(d: Device, op: str, a: MouseArgs, move b: Vec<u8>) -> Vec<u8> {
         "SetAngleSnapping" => {
             if !table { b[6] = mbyte(on) }
             // On the X3 this byte is the lift-off distance.
-            if model != 0x4d { b[3] = mbyte((mval(b, 3) & 0xf0) + on) }
+            if txt(d, "shark_series") != "X3" { b[3] = mbyte((mval(b, 3) & 0xf0) + on) }
         }
         "SetSleep" => b[9] = mbyte(a.secs / 30)
         "SetDebounceMs" => b[10] = mbyte(a.ms / 2)
@@ -552,6 +616,7 @@ fn shark_round(mut a: MouseArgs, op: str) {
 
 fn shark_send(h: u64, m: u64, mut d: Device, op: str, args: str) -> bool needs { MousePort } {
     if op == "Review" { return shark_review(h, mut d) }
+    if op == "SetSharkSeries" { return shark_choose(mut d, args) }
     // Battery, sleep and what the buttons change arrive by themselves.
     if op == "PollStatus" || (op == "SyncDeviceOnOpen" && !flag(d, "unread")) || (op is "SyncDeviceOnOpen" | "RefreshDevice" && !d.online) { return true }
     if op is "SyncDeviceOnOpen" | "RefreshDevice" { return shark_read(h, mut d) }

@@ -145,6 +145,7 @@ fn compx_model(cid:u64, mid:u64) -> UsbModel {
         0x015b => UsbModel { name: "ATK A9 Mini SPRIGATITO Edition", sensor: "Paw3955Master", led: false, far: true }
         0x015c => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
         0x015e => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
+        0x015f => UsbModel { name: "Mouse", sensor: "Paw3955Master", led: false, far: true }
         0x0201 => UsbModel { name: "ATK Dragonfly F1 PRO", sensor: "Paw3395", led: true, far: true }
         0x0202 => UsbModel { name: "ATK Dragonfly F1 PRO", sensor: "Paw3395", led: true, far: true }
         0x0203 => UsbModel { name: "ATK Dragonfly F1 PRO MAX", sensor: "Paw3395", led: true, far: true }

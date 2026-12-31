@@ -514,6 +514,7 @@ fn unfit_text(s: State, fit: MacroFit) -> str {
     match fit {
         .Fits => ""
         .Mode => tr(s, "Chuột này không chạy được macro theo số lần. Hãy chọn lặp trong lúc giữ hoặc lặp đến khi nhấn lại.", "This mouse cannot repeat a macro a set number of times. Use repeat while held or repeat until pressed again.")
+        .Stop => tr(s, "Bàn phím này không lặp macro đến khi nhấn lại được. Hãy chọn chạy một lần hoặc lặp trong lúc giữ.", "This keyboard cannot repeat a macro until pressed again. Play it once or repeat while held.")
         .Often { most } => tr(s, "Thiết bị này lặp nhiều nhất $most lần. Hãy giảm số lần của macro.", "This device repeats a macro up to $most times. Lower the number.")
         .Slow { most } => tr(s, "Chuột này chỉ chờ tối đa ${most / 1000} giây giữa hai bước. Hãy rút ngắn khoảng chờ.", "This mouse waits ${most / 1000} seconds at most between two steps. Shorten the wait.")
         .Crowded { need, room } => tr(s, "Bộ nhớ macro của bàn phím này chỉ còn chỗ cho $room lần nhấn và thả, macro này cần $need.", "This keyboard has macro memory for $room more presses and releases. This macro needs $need.")

@@ -25,7 +25,17 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
     let w = panel_width(mut v)
     let logitech = flag(d, "is_logitech")
     let hz = num(d, "polling_rate_hz")
-    if !d.rates.is_empty() { group(mut v, "polling", true, p) { mut v =>
+    let shared = shark_shared(d) && !flag(d, "unread")
+    if shared { group(mut v, "series", true, p) { mut v =>
+        section_head(mut v, "head", tr(s, "Đây là chuột nào?", "Which mouse is this?"), .None, "", p)
+        let at: u64 = if d.name.ends_with(" X3") { 0 } else if d.name.ends_with(" X6") { 1 } else { 255 }
+        segments_fill(mut v, "which", w, ["Attack Shark X3", "Attack Shark X6"], at, p) { i =>
+            if i == at { .Dismiss } else { write(d, "SetSharkSeries", "{\"kept\":${std.json.encode(shark_answer_text(d, ["X3", "X6"][i]))}}") }
+        }
+        para(mut v, "note", if at == 255 { tr(s, "X3 và X6 báo cùng một mã nên GearApp không phân biệt được. Chọn chuột của bạn để hiện đúng tên, màu và hình.", "The X3 and X6 report the same code, so GearApp cannot tell them apart. Choose yours to see the right name, colors and picture.") }
+            else { tr(s, "X3 và X6 báo cùng một mã. Nếu tên đang hiện không đúng, hãy chọn lại.", "The X3 and X6 report the same code. If the name shown is wrong, change it here.") }, 12.0, F_REG, p.mut_text, w, line_h(12.0))
+    } }
+    if !d.rates.is_empty() { group(mut v, "polling", !shared, p) { mut v =>
         section_head(mut v, "head", tr(s, "Tần số gửi tín hiệu", "Polling rate"), .Some(help_msg(HELP_HZ)), "${local_digits(s, hz)} Hz", p)
         polling_segments(d, w, p, mut v)
         say(mut v, "note", polling_note(s, d), 12.0, F_REG, p.mut_text)
