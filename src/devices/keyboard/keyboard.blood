@@ -1,7 +1,7 @@
 namespace gearapp
 
 fn kb_usb_match(vid:u64,pid:u64,page:u64,usage:u64)->bool {
-    if vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) { return page >= 0xff00 }
+    if rk_match(vid, pid, page, usage) { return true }
     if vid == 0x320f && (pid is 0x5055 | 0x5088) { return page == 0xff60 && usage == 0x61 }
     if ek_match(vid, pid, page) || plain_match(vid, pid, page) { return true }
     if vid == 0xc45 && pid == 0x800a { return page == 0xff13 && usage == 1 }
@@ -56,7 +56,8 @@ fn kb_usb_probe(h:u64,mut d:Device,demos:Snapshot,known:bool=false)->bool needs 
     let vid = num(d,"vendor_id")
     let pid = num(d,"product_id")
     if !kb_usb_match(vid,pid,num(d,"usage_page"),num(d,"usage")) { return false }
-    if vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) {
+    if rk_match(vid, pid, num(d,"usage_page"), num(d,"usage")) {
+        if !rk_takes(usb_reports(h)) { return false }
         let model = match pid { 0x57 => "RK84", 0xf3 => "RK84 Pro RGB", 0x10d => "RK84 RGB Wired", 0xf4 => "RK84 RGB ISO", _ => "RK84 RGB" }
         if !kb_template(mut d,demos,"RoyalKludge","Royal Kludge $model") { return false }
         d.status = "Write only"

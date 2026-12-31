@@ -508,7 +508,7 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>, mut unheard: Vec<Unheard>) ->
                 kb_add(mut devices, move d, charging, old)
             } else {
                 silent.push(target.key.clone())
-                if target.info.page == 0xffff { charging.push(target.info.vid.to_u64()) }
+                if target.info.page == 0xffff && !rk_match(target.info.vid.to_u64(), target.info.pid.to_u64(), 0xffff, 0) { charging.push(target.info.vid.to_u64()) }
             }
         } else {
             provide { MousePort.Hid } { scan_mouse(h, target, mut devices) }
@@ -626,7 +626,8 @@ fn stranger_facts(id: str, unheard: Vec<Unheard>) -> str needs { Usb, std.Unsafe
     while cursor != 0 {
         let info = std.ffi.Ptr.from_raw<UsbInfo>(cursor).read()
         cursor = info.next
-        if info.page < 0xff00 || usb_id_text(info) != id { continue }
+        let ours = kb_usb_match(info.vid.to_u64(), info.pid.to_u64(), info.page.to_u64(), info.usage.to_u64())
+        if (info.page < 0xff00 && !ours) || usb_id_text(info) != id { continue }
         let h = usb_open(info)
         let what = if h == 0 { "does not open: ${usb_text(Usb.error(0))}" } else { let list = usb_reports(h); let raw = usb_descriptor(h); Usb.close(h); "${reports_line(list)}\n  descriptor ${hex_text(info.page.to_u64(), 4)}/${info.usage}: ${hex_line(raw[..std.num.min(raw.len(), 600)])}" }
         out.push("reports of ${hex_text(info.page.to_u64(), 4)}/${info.usage} interface ${info.interface_number}, version ${hex_text(info.release.to_u64(), 4)}: $what\n")

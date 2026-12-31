@@ -1,5 +1,18 @@
 namespace gearapp
 
+/// Windows lists every collection of the keyboard as a device of its own. Its settings are mostly under "System Control",
+/// not on a page of the vendor, so both are looked at and `rk_takes` tells which one it is.
+fn rk_match(vid: u64, pid: u64, page: u64, usage: u64) -> bool {
+    vid == 0x258a && (pid is 0x57 | 0x59 | 0xc8 | 0xf3 | 0x10d | 0xf4) && (page >= 0xff00 || (page == 1 && usage == 0x80))
+}
+
+/// Only the collection with feature report 10, of 64 bytes, takes the settings. The others refuse everything, and
+/// would be in the list as a second keyboard.
+fn rk_takes(reports: Vec<HidReport>) -> bool {
+    for r in reports { if r.kind == .Feature && r.id == 10 && r.bits >= 512 { return true } }
+    false
+}
+
 // The RK84 sends 62 bytes per numbered feature report. There is no readback.
 fn rk_report(payload:Vec<u8>,idx:u64)->Vec<u8> {
     let count = (payload.len() + 61) / 62
