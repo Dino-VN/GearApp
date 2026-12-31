@@ -85,6 +85,7 @@ Kết nối có dây, 2.4 GHz hoặc NearLink tùy model.
 
 - X11, X11 SE, R1, X3 và X6: DPI, tần số quét, cảm biến, thời gian ngủ, chức năng nút, đèn và pin
 - R6 và R5 Ultra: DPI, tần số quét đến 8K, cảm biến, 3 hồ sơ và pin. Đổi được chức năng 5 nút, trừ nút DPI
+- X3 và X6 có lô báo cùng một mã. GearApp nhận ra chúng qua cáp, mã riêng hoặc bảng nút. Khi vẫn chưa chắc, bạn chọn ở mục **Đây là chuột nào?** trong phần cảm biến của chuột
 - Mẫu khác dùng đầu thu 2.4 GHz của Attack Shark: GearApp chỉ cho chỉnh những gì đọc được từ chuột. Có mẫu chỉ hiện tên và pin
 
 Khi dùng không dây, chuột đang ngủ không trả lời. Di chuyển chuột để GearApp đọc cài đặt.

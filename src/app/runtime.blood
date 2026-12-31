@@ -219,6 +219,7 @@ fn Core.switching(core: Core, id: str, now: u64) -> bool { core.unread_profile.c
 fn Core.dispatch(mut core: Core, mut s: State, request: Request, now: u64) {
     if is_dpi_op(request.op) { core.dpi_quiet.insert(request.id.clone(), now + DPI_QUIET) }
     if request.op == "SetMouseLed" { keep_lamps(mut s, request) }
+    if request.op == "SetSharkSeries" { keep_series(mut s, request) }
     core.keep(mut s, request)
     core.outbox.push(request.clone())
 }
@@ -361,6 +362,35 @@ fn Core.restore(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
     }
 }
 
+/// Remembers the answer to "which mouse is this".
+fn keep_series(mut s: State, request: Request) {
+    let a = std.json.Value.parse(request.args) ?? return
+    let kept = if a.get_view("kept") is .Some(v) { v.as_str() ?? "" } else { "" }
+    if kept.is_empty() || s.prefs.shark_series.lookup(request.id) == .Some(kept.clone()) { return }
+    s.prefs.shark_series.insert(request.id.clone(), kept)
+    s.effects.push(.SavePrefs)
+}
+
+/// Tells Attack Shark mice again which of the two they are, and forgets the answer once the mouse shows that it is another one.
+/// An X6 known by its buttons stays one when they get other functions.
+fn Core.know_series(mut core: Core, mut s: State, devices: Vec<Device>) {
+    for d in devices {
+        if txt(d, "usb_kind") != "Shark" { continue }
+        let kept = s.prefs.shark_series.get(d.id) ?? ""
+        if !flag(d, "unread") && shark_outdated(d, kept) {
+            let _gone = s.prefs.shark_series.remove(d.id)
+            s.effects.push(.SavePrefs)
+            kept = ""
+        }
+        if kept.is_empty() && shark_shared(d) && !flag(d, "unread") && txt(d, "shark_told") == "X6" {
+            kept = "X6|X6"
+            s.prefs.shark_series.insert(d.id.clone(), kept.clone())
+            s.effects.push(.SavePrefs)
+        }
+        if !kept.is_empty() && !d.t.contains("shark_choice") { core.outbox.push(Request { id: d.id.clone(), op: "SetSharkSeries", args: "{\"kept\":${std.json.encode(kept)}}" }) }
+    }
+}
+
 /// Lights the lamps again of a mouse that was just plugged in. One that got another light elsewhere keeps that.
 fn Core.relight(mut core: Core, s: State, mut devices: Vec<Device>, now: u64) {
     core.dark.retain { id => has_device(devices, id) }
@@ -500,6 +530,7 @@ fn Core.on_devices(mut core: Core, mut s: State, move snapshot: Snapshot, now: u
     core.writes.protect(mut snapshot.devices, now)
     core.relight(s, mut snapshot.devices, now)
     core.restore(s, mut snapshot.devices, now)
+    core.know_series(mut s, snapshot.devices)
     core.note_dpi(s, snapshot.devices, now)
     if !snapshot.notice.is_empty() && snapshot.notice != core.real.notice && !s.demo { announce(mut s, snapshot.notice, true) }
     if snapshot.notice.is_empty() && s.message == NEEDS_ACCESS { s.message = ""; s.message_error = false }

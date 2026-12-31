@@ -381,6 +381,7 @@ fn mouse_apply(mut d: Device, op: str, a: MouseArgs) {
 // Runs a command on the snapshot alone, for the demo devices.
 fn mouse_demo_send(mut d: Device, op: str, args: str) -> bool {
     if op is "SyncDeviceOnOpen" | "RefreshDevice" | "PollStatus" { return true }
+    if op == "SetSharkSeries" { return shark_choose(mut d, args) }
     let .Some(request) = mouse_request(d, op, args) else { return false }
     mouse_apply(mut d, op, request)
     true

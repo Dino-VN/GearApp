@@ -13,7 +13,7 @@ fn mouse_macro_room(d: Device) -> u64 {
     if mouse_slot_list(d).is_empty() { return 0 }
     match txt(d, "usb_kind") {
         "COMPX" | "BitMouse" | "SharkR" => 70
-        "Shark" => if num(d, "shark_model") is 0x55 | 0x07 | 0x4d && !txt(d, "shark_layout").is_empty() { 50 } else { 0 }
+        "Shark" => if (num(d, "shark_model") is 0x55 | 0x07 || txt(d, "shark_series") == "X3") && !txt(d, "shark_layout").is_empty() { 50 } else { 0 }
         // A demo mouse.
         "" => if flag(d, "is_logitech") { 0 } else { 70 }
         _ => 0
@@ -35,7 +35,7 @@ const SHARK_WAIT: u64 = 50000
 fn mouse_macro_times(d: Device) -> u64 { match txt(d, "usb_kind") { "COMPX" => 250, "BitMouse" => 99, "Shark" | "SharkR" => 255, _ => MACRO_TIMES_MAX } }
 
 /// The X3 was seen to ignore macros that count.
-fn mouse_macro_mode(d: Device, mode: u64) -> bool { mode != PLAY_TIMES || txt(d, "usb_kind") != "Shark" || num(d, "shark_model") != 0x4d }
+fn mouse_macro_mode(d: Device, mode: u64) -> bool { mode != PLAY_TIMES || txt(d, "usb_kind") != "Shark" || txt(d, "shark_series") != "X3" }
 
 /// What a mouse remembers of a macro, as the argument of `SetButtonMacro`: here the button does not know the mode.
 fn mouse_macro_data(m: Macro) -> str { "{\"mode\":${m.mode},${macro_data(m)[1..]}" }
