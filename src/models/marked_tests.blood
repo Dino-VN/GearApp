@@ -5,6 +5,8 @@ test "marked mice have signed models with a separate pick region for every contr
         let index = read_model_index(std.sys.Fs.read_text("assets/models/models.json") ?? "", gearapp.updater.CURRENT_VERSION)
         for (name, slug, dpi_on_top) in [
             ("VXE V3 Pro NK", "v3", true),
+            ("ATK U2 Ultimate 2.0", "u2", false),
+            ("MAD R MAJOR", "madr", false),
         ] {
             assert model_slug(name) == slug && slug_for(index, name) == slug
             let found = false
@@ -61,5 +63,22 @@ test "the V3 prints read towards the tail on the thumb side and the nose on the 
         let foot = dress(look, art, PART_BASE, M3 { y: -19.9, z: 45.0 }, sole)
         let eye = dress(look, art, PART_BASE, M3 { y: -19.9, z: 2.0 }, sole)
         assert foot.diffuse.x > 0.6 && eye.diffuse.x < 0.01
+    }
+}
+
+test "U2 prints changed with the second generation and only the MAD R Major says Major" {
+    assert model_slug("ATK U2") == "u2" && model_slug("ATK U2 Mini 2.0") == ""
+    assert model_slug("VXE MAD R") == "madr" && model_slug("MAD R+") == "madr"
+    for name in ["ATK U2", "ATK U2 Ultimate 2.0", "MAD R", "MAD R MAJOR"] {
+        for (color, rgb) in color_variants(name) {
+            let look = dressing(.Marked, name, color, rgb, PART_NONE, 0)
+            assert look.loft && look.spot.is_none()
+            if name.starts_with("ATK") {
+                assert look.decals.len() == 1 && look.decals[0].art == (if name == "ATK U2" { ART_ATK } else { ART_BOLT })
+                if color == "green" { assert look.parts[2].diffuse.y > 0.6 }
+            } else {
+                assert look.mad && look.major == (name == "MAD R MAJOR") && look.decals.is_empty() && look.rim_at < 4.0
+            }
+        }
     }
 }

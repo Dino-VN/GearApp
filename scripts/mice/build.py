@@ -107,6 +107,8 @@ class Mouse:
         return self.split - self.bow*u**2 - 2.4*u**16
 
     def front(self, u):
+        if not self.dpi:
+            return self.nose*(.52*u**2 + .48*u**6)
         return self.nose*(.73*np.maximum(abs(u)-.16, 0)/.84 + .27*u**4)
 
     def top(self, u, t):
@@ -188,6 +190,13 @@ class Mouse:
         mesh.grid(BASE, xyz(w*.883*.954*(2*line(23)-1), .8, z[:, -1:]), [0, -1, 0], 2)
 
     def sole(self, mesh):
+        if not self.dpi:
+            # The DPI selector is on the base. Two broad skates and a
+            # sensor surround leave the middle clear for the controls.
+            for t, w, d in [(.17, 21, 6), (.5, 6, 7.8), (.83, 21, 7)]:
+                pad(mesh, BASE, xyz(0, .78, t*self.length), [w, 0, 0], [0, 0, d],
+                    [0, -1, 0], 1, .74, 2.6)
+            return
         # Pairing button, channel indicators and mode slide, viewed from below.
         for x, t, a, b in [(-15.8, 58.3, 2.6, 2.6), (15.7, 58, 2.4, 4.6),
                            (15.7, 58, 1.95, 2.0), (0, 58.3, 7, 9.5)]:
@@ -232,6 +241,17 @@ class Mouse:
 
 
 models = {
+    # The U2 and U2 V2 photo outlines differ by at most two pixels at
+    # 480 px. The palm prints and wheel trim are different. Measurements
+    # of the grip and hump are estimates from the product views.
+    "u2": Mouse(123.5, 64, 39.5, (23.5, 27.5, 29.65, 29.1, 28.6, 30.15, 32, 30.9, 25.3, 16.9, 8.9, .0002),
+                (15.5, 21, 26.9, 32.2, 36.3, 39.5, 38.4, 35, 29, 21, 15.8, 11.8),
+                13.8, 55.4, 0, 22.8, (37, 55, 73.5, 21.5)),
+    # www.atk.store/products/vxe-mad-r-series-wireless-mouse
+    "madr": Mouse(120.1, 63.2, 38.1, (24, 28.9, 30.15, 30.3, 30.1, 31, 31.6, 29.9, 25.1, 17.2, 9.25, .0002),
+                  (14.7, 20.6, 26.5, 32.5, 36.5, 38.1, 37.6, 34.9, 29.9, 23.1, 16, 11.6),
+                  12.5, 54.1, 3.25, 22.2, (36.6, 54, 71.6, 21.2)),
+
     # www.atk.store/products/vxe-dragonfly-v3-series-lightweight-wireless-mouse
     "v3": Mouse(116.6, 62.15, 38.2, (27, 28.8, 30.2, 31, 31.8, 31, 29, 26, 21, 14, 7, .0002),
                 (14.5, 20.7, 27, 34.6, 37.9, 37.6, 35.9, 32.9, 27.8, 22, 17, 12),
