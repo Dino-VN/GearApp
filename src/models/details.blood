@@ -138,11 +138,19 @@ fn shark_mark(f: Finish, p: M3, ink: u32) -> Finish {
 
 /// Skates in the original models stand proud of the rest of the sole.
 /// Use their actual outlines, including the curved sensor rings.
-fn sole_finish(s: Shape, p: M3, f: Finish) -> Finish {
+fn sole_finish(looks: Looks, p: M3, f: Finish) -> Finish {
+    let s = looks.shape
     let x = std.f32.abs(p.x)
     let z = p.z
     let foot = match s {
-        .A9 | .R1 | .G502Hero | .G502X | .A60 => p.y < -19.65
+        // The A9 and R1 soles are uneven around the edge of the lens.
+        .A9 => {
+            let distance = std.f32.sqrt(sq(x) + sq(std.f32.min(0.0, z+28.0)))
+            (p.y < -19.65 && z > 37.0 && z < 57.0) ||
+                (p.y < -19.2 && z < -26.0 && std.f32.abs(distance-22.8) < 4.25)
+        }
+        .R1 => if z > 34.0 { p.y < -19.2 && rounded_box(x, z-46.5, 21.5, 7.0, 4.0) < 0.0 } else { z < -22.0 && p.y < -19.65 }
+        .G502Hero | .G502X | .A60 => p.y < -19.65
         _ => p.y < -19.9
     }
     if s == .G502X && z > -13.0 && z < 13.0 && p.x < 8.0 {
@@ -157,7 +165,7 @@ fn sole_finish(s: Shape, p: M3, f: Finish) -> Finish {
             _ => finish(0xd9dbd9, 0.61, 0.04, 0.0)
         }
     }
-    if s == .G502Hero {
+    if looks.hero_label {
         if z < -24.0 && z > -30.0 { return legend(f, p.x+5.5, z+27.0, "G502 HERO", 1.95, 2.35, 0x49c5eb) }
         if z < -15.0 && z > -23.0 { return legend(f, p.x+5.5, z+19.0, "LOGITECH G", 2.1, 2.5, 0x49c5eb) }
     }
@@ -166,7 +174,7 @@ fn sole_finish(s: Shape, p: M3, f: Finish) -> Finish {
 }
 
 fn small_marks(looks: Looks, part: u8, p: M3, n: M3, f: Finish) -> Finish {
-    if p.y < -17.0 && n.y < -0.65 { return sole_finish(looks.shape, p, f) }
+    if p.y < -17.0 && n.y < -0.65 { return sole_finish(looks, p, f) }
     if part == PART_SHELL && n.x > 0.6 && looks.shark_ink != 0 {
         return shark_mark(f, p, looks.shark_ink)
     }

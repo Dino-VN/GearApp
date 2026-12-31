@@ -405,3 +405,11 @@ test "the X3 has the fin on its thumb side and the X6 has two DPI buttons and a 
         assert above.v < 0.4 && below.v > 0.55
     }
 }
+
+test "only the G502 HERO is marked HERO on the bottom" {
+    assert dressing(.G502Hero, "Logitech G502 HERO", "black", 0x1b1d1f, PART_NONE, 0).hero_label
+    for name in ["Logitech G502 Lightspeed", "Logitech G502 Proteus Spectrum", "Logitech G502 Proteus Core"] {
+        assert model_slug(name) == "g502-hero"
+        assert !dressing(.G502Hero, name, "black", 0x1b1d1f, PART_NONE, 0).hero_label
+    }
+}

@@ -54,6 +54,7 @@ struct Looks {
     mad: bool = false
     major: bool = false
     shark_ink: u32 = 0
+    hero_label: bool = false
     shape: Shape = Shape.Marked
     decals: Vec<Decal> = []
     rim: Finish = Finish {}
@@ -444,6 +445,7 @@ fn dressing(shape: Shape, name: str, color: str, rgb: u32, hover: u8, pressed: u
             if color == "black" { for i in [0u64, 1, 3, 4, 9] { looks.parts[i] = finish(0x141414, 0.42, 0.075, 0.0) } }
         }
         "g502-hero" => {
+            looks.hero_label = std.text.ascii_lower_str(name).contains("hero")
             looks.decals.push(Decal { ink: lamp(0x35b4ec), ..stamp(ART_G, [0.332, 0.622, 0.476, 0.710], 0) })
             for at in [(0.182f32, 0.462f32), (0.196, 0.496), (0.210, 0.530)] {
                 looks.decals.push(Decal { skew: -0.6, low: 4.5, ..led(at.0, at.1, 0.011, 0.018, lamp(0x35b4ec)) })
