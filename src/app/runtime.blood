@@ -85,6 +85,8 @@ struct Core {
     jobs: Vec<UpdateJob> = []
     notices: Vec<Notice> = []
     notice_at: u64 = 0
+    /// Told once that it goes on without a window and without an icon.
+    told_hidden: bool = false
 }
 
 fn Core.start(mut core: Core, mut s: State) {
@@ -622,6 +624,20 @@ fn Core.on_update(mut core: Core, mut s: State, move event: UpdateEvent) {
             s.news_asked = false
             show_toast(mut s, tr(s, "Không tải được. Kiểm tra mạng rồi thử lại.", "Could not load it. Check your connection and try again."))
         }
+        .Bar { why } => {
+            if !why.is_empty() { core.step("bar", "refused: $why") }
+            show_toast(mut s, if why.is_empty() { bar_added(s) } else { tr(s, "${bar_name(s.bar)} không nhận widget của GearApp.", "${bar_name(s.bar)} did not take the widget of GearApp.") })
+        }
+        .Access { why } => {
+            s.asks_access = false
+            if why.is_empty() { s.queue.push(command("", "RescanAll", "{}")) } else {
+                core.step("access", "refused: $why")
+                // No window to ask for the password, or it was closed: a terminal can do it as well.
+                s.copy = linux_access_command()
+                s.effects.push(.CopyText)
+                s.access_failed = true
+            }
+        }
         .Reported { code, text, end } => core.on_reported(mut s, code, text, end)
         // The button to install is there again, and asks.
         .PasswordMissing { release, cancelled } => {
@@ -682,9 +698,14 @@ fn Core.run_effects(mut core: Core, mut s: State, now: u64) needs { FileSys, std
                 core.jobs.push(.News)
             }
             .SendReport => core.send_report(mut s, if s.report_topic == .Update { "${core.place}\n${gearapp.updater.place_report(std.sys.Env.var_non_empty("HOME") ?? "")}" } else { "" }, now)
-            .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, tr(s, "Đã sao chép", "Copied")) } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
+            .CopyText => if ReportSys.copy(std.bytes.of_str(std.mem.take(mut s.copy))) != 0 { show_toast(mut s, if s.access_failed { tr(s, "Chưa cấp được quyền. Lệnh để cấp đã được sao chép, hãy dán vào terminal.", "Access was not granted. The command for it is copied: paste it into a terminal.") } else { tr(s, "Đã sao chép", "Copied") }); s.access_failed = false } else { show_toast(mut s, tr(s, "Không sao chép được", "Could not copy")) }
+            .AddToBar => core.jobs.push(.Bar { bar: s.bar })
+            .TellHidden => if !core.told_hidden {
+                core.told_hidden = true
+                core.notices.push(Notice { tag: "gearapp-hidden", title: tr(s, "GearApp vẫn đang chạy", "GearApp is still running"), body: tr(s, "Mở lại từ menu ứng dụng. Muốn thoát hẳn, vào Cài đặt của GearApp rồi chọn Thoát.", "Open it again from the menu of your apps. To end it, choose Quit in its settings.") })
+            }
             .OpenLink => { let _ = gearapp.process.open(std.mem.take(mut s.link)) }
-            .GrantAccess => { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
+            .GrantAccess => if std.os.target() is .Linux { if !s.asks_access { s.asks_access = true; core.jobs.push(.Access) } } else { let _ = gearapp.process.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") }
         }
     }
     if !core.may_notify(s, now) { return }

@@ -3,7 +3,7 @@
 #   bash scripts/release.sh 2.3.2 whats-new.md "what changed, for the commit"
 # whats-new.md has the news below <!-- vi --> and <!-- en -->, see src/app/whats_new.blood; the Vietnamese part also
 # becomes the text of the release. Commit the changes first: this only commits the version.
-# Tests, pushes, then GitHub builds, signs and starts it for Windows and macOS, all from this commit. The release stays a
+# Tests, pushes, then GitHub builds and starts it for Windows, macOS and Linux, all from this commit. The release stays a
 # draft until every file is up and has the right checksum. After a failure, start it again: what is done is not done twice.
 # With DRAFT=1 it stops at the draft, to look at it and at the pictures; the same command without it publishes.
 #   BLOOD: another command than `blood` for the tests here.
@@ -66,9 +66,10 @@ run_of() {
   fi
   echo "$id"
 }
-MAC=(macos.yml GearApp-macos-arm64 GearApp-macos-x64); WINDOWS=(windows.yml GearApp-windows-x64)
+MAC=(macos.yml GearApp-macos-arm64 GearApp-macos-x64); WINDOWS=(windows.yml GearApp-windows-x64); LINUX=(linux.yml GearApp-linux-x64)
 [ -n "$(run_of "${MAC[@]}")" ] || gh workflow run macos.yml --ref v2
 [ -n "$(run_of "${WINDOWS[@]}")" ] || gh workflow run windows.yml --ref v2
+[ -n "$(run_of "${LINUX[@]}")" ] || gh workflow run linux.yml --ref v2
 
 finish() {
   local id="" i
@@ -86,12 +87,14 @@ finish() {
 finish ci.yml >/dev/null
 mac="$(finish "${MAC[@]}")"
 windows="$(finish "${WINDOWS[@]}")"
+linux="$(finish "${LINUX[@]}")"
 
 UP="$(mktemp -d)"; BACK="$(mktemp -d)"
 trap 'rm -rf "$UP" "$BACK"; rmdir "$WORK/running"' EXIT
 for arch in arm64 x64; do gh run download "$mac" -n "GearApp-macos-$arch" -D "$UP"; done
 gh run download "$windows" -n GearApp-windows-x64 -D "$UP"
-FILES=("GearApp-$VERSION-macos-arm64.dmg" "GearApp-$VERSION-macos-x64.dmg" "GearApp-$VERSION-windows-x64-setup.exe" GearApp-macos-arm64.tar.gz GearApp-macos-x64.tar.gz GearApp-windows-x64.zip)
+gh run download "$linux" -n GearApp-linux-x64 -D "$UP"
+FILES=("GearApp-$VERSION-macos-arm64.dmg" "GearApp-$VERSION-macos-x64.dmg" "GearApp-$VERSION-windows-x64-setup.exe" GearApp-macos-arm64.tar.gz GearApp-macos-x64.tar.gz GearApp-windows-x64.zip "GearApp-$VERSION-linux-x64.AppImage" GearApp-linux-x64.AppImage)
 (cd "$UP" && sha256sum -b "${FILES[@]}" >SHA256SUMS.txt)
 cp "$NEWS" "$UP/whats-new.md"
 {
@@ -102,6 +105,7 @@ cp "$NEWS" "$UP/whats-new.md"
 - Windows 64-bit: \`GearApp-$VERSION-windows-x64-setup.exe\`
 - macOS 14.4 trở lên, chip Apple: \`GearApp-$VERSION-macos-arm64.dmg\`
 - macOS 14.4 trở lên, chip Intel: \`GearApp-$VERSION-macos-x64.dmg\`
+- Linux 64-bit (Ubuntu 24.04, Fedora 40, Arch hoặc mới hơn): \`GearApp-$VERSION-linux-x64.AppImage\`
 
 Nếu đang dùng 2.1.7 trở lên, bạn có thể cập nhật ngay trong ứng dụng.
 T
@@ -113,10 +117,10 @@ else gh release edit "$TAG" --target "$SHA" --notes-file "$WORK/notes.md"; fi
 gh release upload "$TAG" "$UP"/* --clobber
 gh release download "$TAG" -D "$BACK"
 # Compared with the files here and not with the checksums that came back: those may be of another build.
-[ "$(ls "$UP" | wc -l)" = 8 ] || fail "not 8 files to publish; $TAG is still a draft"
+[ "$(ls "$UP" | wc -l)" = 10 ] || fail "not 10 files to publish; $TAG is still a draft"
 diff -rq "$UP" "$BACK" || fail "$TAG has other files than these; it is still a draft"
 [ "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$SHA" ] || fail "$TAG is for another commit; it is still a draft"
-if [ -n "${DRAFT:-}" ]; then say "draft ready; pictures: gh run download <$mac or $windows> -p 'pictures-*' -D <folder>"; exit; fi
+if [ -n "${DRAFT:-}" ]; then say "draft ready; pictures: gh run download <$mac, $windows or $linux> -p 'pictures-*' -D <folder>"; exit; fi
 gh release edit "$TAG" --draft=false --latest
 # Another computer could have put its own files there since they were compared.
 there="$(gh release view "$TAG" --json assets -q '.assets[] | "\(.digest) \(.name)"' | sort)"

@@ -291,12 +291,13 @@ test "alerts fire once per change" {
     assert core.notices.len() == 3
 }
 
-test "closing quits unless a tray icon exists" {
+/// On Linux, where many desktops have no tray, the menu of the apps opens it again.
+test "closing quits without a tray, except on Linux" {
     let cmds = ui.Cmds.new<Msg>()
     let s = State {}
     update(mut s, .Hide, mut cmds)
-    assert !s.hidden
-    s.tray = true
+    assert s.hidden == on_linux()
+    s = State { tray: true }
     update(mut s, .Hide, mut cmds)
     assert s.hidden
 }
@@ -602,4 +603,45 @@ test "the settings and the devices slide in" {
     assert view_t(s) == 0.0 && view_off(s) == VIEW_SLIDE && pages_turn(mut s)
     s.now_ms = 1100
     assert view_t(s) > 0.3 && view_t(s) < 0.95
+}
+
+test "Linux gives the devices of every brand to the person at the computer" {
+    let rules = linux_rules()
+    // Those of `usb_roles` and what it asks.
+    for vid in [0x046du64, 0x373b, 0x3554, 0x373e, 0x1d57, 0x09da, 0x3151, 0x38ee, 0x39ab, 0x258a, 0x3837, 0x41e4, 0x320f, 0x0c45, 0x05ac] {
+        assert rules.contains("*:${std.text.ascii_upper_str(hex_text(vid, 4))}:")
+    }
+    for vid in 0u64..0x10000u64 { if known_brand(vid) { assert rules.contains("*:${std.text.ascii_upper_str(hex_text(vid, 4))}:") } }
+    // The text stands between single quotes in the command for a terminal.
+    assert !rules.contains("'") && linux_access_command().contains(rules)
+}
+
+test "a refused access leaves the command for a terminal" {
+    let core = Core { setup: TestSetup {} }
+    let s = State { asks_access: true }
+    core.on_update(mut s, .Access { why: "not authorized" })
+    assert !s.asks_access && s.access_failed && s.effects.contains(.CopyText) && s.copy.contains("sudo tee")
+    let s = State { asks_access: true }
+    core.on_update(mut s, .Access { why: "" })
+    assert !s.asks_access && !s.access_failed && s.effects.is_empty() && s.queue.len() == 1
+}
+
+@target(os: "linux")
+test "a window that is open somewhere else opens anew in front" {
+    let s = State { tray: true, hidden: true }
+    bring_up(mut s)
+    assert !s.hidden && !s.remap
+    bring_up(mut s)
+    assert !s.hidden && s.remap
+}
+
+test "the installer asks in the language of the system and does one thing at a time" {
+    assert setup_language("vi", ["", "en_US.UTF-8"]) == "en" && setup_language("vi", ["en_US.UTF-8", "vi_VN"]) == "vi" && setup_language("vi", ["", "C.UTF-8"]) == "vi"
+    assert short_folder("/home/me/.local/share/gearapp", "/home/me") == "~/.local/share/gearapp" && short_folder("/data/gearapp", "/home/me") == "/data/gearapp"
+    let cmds = ui.Cmds.new<SetupMsg>()
+    let m = Setup { failed: "no room" }
+    setup_update(mut m, .Install, mut cmds)
+    assert m.busy == 1 && m.failed.is_empty()
+    setup_update(mut m, .Cancel, mut cmds)
+    assert m.end is .None
 }

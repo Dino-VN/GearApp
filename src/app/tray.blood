@@ -1,6 +1,6 @@
 /// Background mode: the icon in the notification area, its menu and its status line. Blood's ui has
-/// no such icon, so Windows gets one from native/windows/tray.c and macOS an item in the menu bar from
-/// native/macos/tray.m; elsewhere closing the window quits.
+/// no such icon, so Windows gets one from native/windows/tray.c, macOS an item in the menu bar from
+/// native/macos/tray.m and Linux one from native/linux/tray.c. Where no tray shows it, the menu of the apps opens the window again.
 /// Port of src/tray.rs and `GearCore::refresh_tray_tooltip`.
 namespace gearapp
 
@@ -22,6 +22,9 @@ extern service TraySys {
     fn key() -> u64 = "gearapp_keys_take";
 }
 
+/// Whether the system may have a place for the icon. Whether it shows there is `State.tray`.
+fn has_tray() -> bool { std.os.target() is .Windows || std.os.target() is .MacOs || std.os.target() is .Linux }
+
 /// Turns before memory goes back to the system: 2 s after hiding, then every 5 minutes; and once after
 /// the window opened and nothing changed for 5 s, for what only the start needed.
 const REST_HIDDEN: u64 = 10
@@ -42,7 +45,7 @@ fn rest_due(mut r: Rest, hidden: bool, changed: bool) -> bool {
 }
 
 fn rest_turn(mut r: Rest, hidden: bool, changed: bool) needs { TraySys } {
-    if rest_due(mut r, hidden, changed) && (std.os.target() is .Windows || std.os.target() is .MacOs) { TraySys.rest() }
+    if rest_due(mut r, hidden, changed) && has_tray() { TraySys.rest() }
 }
 
 const TRAY_OPEN: u64 = 1
@@ -141,16 +144,19 @@ fn tray_text(s: State) -> str {
     std.text.join(lines, "\n")
 }
 
+/// Takes a unit off the bar of the desktop, or puts it back.
+fn hide_or_show(mut s: State, unit: str) {
+    let kept: Vec<str> = [k.clone() for k in s.prefs.strip_hidden if k != unit]
+    if kept.len() == s.prefs.strip_hidden.len() { kept.push(unit.clone()) }
+    s.prefs.strip_hidden = move kept
+    s.effects.push(.SavePrefs)
+}
+
 /// Carries out what was chosen in the menu. Returns whether the app must quit.
 fn tray_actions(mut s: State, chosen: u64) -> bool {
     let actions = chosen
     if actions & TRAY_MOVED != 0 { arrange_device(mut s, actions >> 16 & 255, actions >> 24 & 255, actions & TRAY_AFTER != 0) }
-    if actions & TRAY_PINNED != 0 && tray_unit(s, actions >> 16 & 255) is .Some(id) {
-        let kept: Vec<str> = [k.clone() for k in s.prefs.strip_hidden if k != id]
-        if kept.len() == s.prefs.strip_hidden.len() { kept.push(move id) }
-        s.prefs.strip_hidden = move kept
-        s.effects.push(.SavePrefs)
-    }
+    if actions & TRAY_PINNED != 0 && tray_unit(s, actions >> 16 & 255) is .Some(id) { hide_or_show(mut s, id) }
     if actions & TRAY_RESCAN != 0 { s.queue.push(command("", "RescanAll", "{}")) }
     let place = actions / TRAY_DEVICE & 255
     if place > 0 && place <= s.tray_ids.len() {
@@ -172,13 +178,15 @@ fn tray_actions(mut s: State, chosen: u64) -> bool {
 
 /// Shows the window again, from the tray, minimised or behind others.
 fn bring_up(mut s: State) {
+    // On Linux an app cannot raise its window, but one that opens comes up in front and on the workspace in use.
+    if std.os.target() is .Linux && !s.hidden { s.remap = true }
     s.hidden = false
     s.window_ops.push(WIN_FRONT)
 }
 
 /// Returns the entries chosen since the last turn and brings the icon up to date.
 fn run_tray(mut s: State) -> u64 needs { TraySys } {
-    if std.os.target() is .Windows || std.os.target() is .MacOs {
+    if has_tray() {
         let chosen = TraySys.take()
         if chosen != 0 { return chosen }
         number_devices(mut s)
@@ -202,7 +210,7 @@ fn number_devices(mut s: State) {
     }
 }
 
-fn close_tray() needs { TraySys } { if std.os.target() is .Windows || std.os.target() is .MacOs { TraySys.remove() } }
+fn close_tray() needs { TraySys } { if has_tray() { TraySys.remove() } }
 
 fn tray_notify(title: str, body: str) -> bool needs { TraySys } {
     if std.os.target() is .Windows { return TraySys.notify(title, body) == 1 }

@@ -37,7 +37,7 @@ const START_H: f32 = 446.0
 /// Room for the shadow of the first card in its window.
 const START_ROOM: f32 = 44.0
 const LOOK_W: f32 = 640.0
-const STEP_W: f32 = 420.0
+const STEP_W: f32 = 440.0
 const TOAST_W: f32 = 364.0
 
 struct Spot { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
@@ -319,7 +319,14 @@ fn welcome_layer(s: State, p: Palette, mut v: ui.View<Msg>) {
     let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.soft) })
     v.stack("welcome", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
         v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            if s.welcome == STEP_START { start_card(s, p, mut v) } else { step_card(s, p, mut v) }
+            if s.welcome == STEP_START { start_card(s, p, mut v) }
+            else if s.welcome == STEP_ALERTS {
+                // The samples stand above their switches: where the desktop shows the real ones, the app cannot know.
+                v.col("with-samples", ui.Box { w: .Hug, align: .Center, gap: 24.0 }) { mut v =>
+                    sample_alerts(s, p, mut v)
+                    step_card(s, p, mut v)
+                }
+            } else { step_card(s, p, mut v) }
         }
     }
 }
@@ -342,9 +349,10 @@ fn start_card(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.col("start", ui.Box { w: px(START_W), h: px(START_H), style: st }) { mut v =>
         device_picture(s, p, START_W, 262.0, mut v)
         v.col("text", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: 26.0, right: 32.0, bottom: 26.0 } }) { mut v =>
-            say_fill(mut v, "head", welcome_head(s, board is .Some(_), mouse is .Some(_)), 23.0, F_SEMI, p.ink)
+            let barred = access_missing(s)
+            say_fill(mut v, "head", if barred { access_head(s) } else { welcome_head(s, board is .Some(_), mouse is .Some(_)) }, 23.0, F_SEMI, p.ink)
             v.spacer("a", px(1.0), px(6.0))
-            para(mut v, "body", if has_strip() {
+            para(mut v, "body", if barred { access_hint(s) } else if has_strip() {
                 tr(s, "Bốn bước để chọn giao diện, chỗ hiện pin và thông báo. Mọi thứ đổi lại được trong Cài đặt.", "Four steps: appearance, where the battery shows, and alerts. You can change everything later in Settings.")
             } else {
                 tr(s, "Ba bước để chọn giao diện, chạy nền và thông báo. Mọi thứ đổi lại được trong Cài đặt.", "Three steps: appearance, background and alerts. You can change everything later in Settings.")
@@ -352,6 +360,7 @@ fn start_card(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.space()
             v.row("go", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                 go_button(s, tr(s, "Bắt đầu thiết lập", "Start setup"), STEP_LOOK, p, mut v)
+                if barred { btn(mut v, "grant", access_label(s), p, .Hug, 36.0, .Run { effect: .GrantAccess }) }
                 btn_ghost(mut v, "skip", .None, tr(s, "Bỏ qua", "Skip"), p.sub, p.paper, p, .Welcome { step: 0, tour: false })
             }
         }
@@ -415,17 +424,22 @@ fn step_title(s: State, step: u64) -> str {
     let mac = std.os.target() is .MacOs
     if step == STEP_LOOK { tr(s, "Giao diện", "Appearance") }
     else if step == STEP_BATTERY { if mac { tr(s, "Pin trên thanh menu", "Battery in the menu bar") } else { tr(s, "Pin trên thanh tác vụ", "Battery on the taskbar") } }
-    else if step == STEP_TRAY { tr(s, "GearApp chạy nền ở đây", "GearApp keeps running here") }
+    else if step == STEP_TRAY { if std.os.target() is .Linux { tr(s, "GearApp chạy nền", "GearApp in the background") } else { tr(s, "GearApp chạy nền ở đây", "GearApp keeps running here") } }
     else { tr(s, "Thông báo và cập nhật", "Alerts and updates") }
 }
 
 fn step_body(s: State, step: u64) -> str {
     let mac = std.os.target() is .MacOs
     if step == STEP_LOOK { return tr(s, "Màu và ngôn ngữ đổi ngay khi bạn chọn.", "Colors and language change as you choose.") }
+    if step == STEP_TRAY && std.os.target() is .Linux {
+        return if s.tray { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm biểu tượng GearApp ở khay hệ thống trên thanh của bạn để mở lại.", "It watches battery and DPI after you close the window. Click the GearApp icon in the system tray of your bar to open it again.") }
+            else { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Mở lại từ menu ứng dụng, vì desktop của bạn không có khay hệ thống (tray).", "It watches battery and DPI after you close the window. Open it again from the menu of your apps, as your desktop has no system tray.") }
+    }
     if step == STEP_TRAY {
         return if mac { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại.", "It watches battery and DPI after you close the window. Click the icon to open it again.") }
             else { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại, nếu không thấy thì tìm trong mũi tên ^.", "It watches battery and DPI after you close the window. Click the icon to open it again; it may be behind the ^ arrow.") }
     }
+    if step == STEP_ALERTS && !has_strip() { return tr(s, "Thông báo hiện ở nơi desktop của bạn đặt. Phía trên là các mẫu.", "Alerts come up where your desktop puts them. Above are samples.") }
     if step == STEP_ALERTS { return tr(s, "Thông báo hiện ở góc này của màn hình. Đây là các mẫu.", "Alerts come up in this corner of the screen. These are samples.") }
     let any = false
     for d in s.snapshot.devices { if d.n.contains("battery") { any = true } }

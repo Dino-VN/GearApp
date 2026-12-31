@@ -1,0 +1,129 @@
+/// The window the AppImage of Linux opens with: it asks before GearApp goes into the folder of the user, where it can update
+/// itself without a password. packaging/linux/AppRun starts it with `--setup`, and does the copying.
+namespace gearapp
+
+/// What AppRun reads from the exit code. 2 stands for a window that did not open.
+const SETUP_DONE: u8 = 0
+const SETUP_CANCEL: u8 = 3
+
+const SETUP_W: f32 = 460.0
+const SETUP_H: f32 = 392.0
+
+@derive(Copy, Eq) enum SetupMsg { Install, Cancel }
+
+struct Setup {
+    /// Only its language and theme.
+    s: State = State {}
+    /// The version that is there, empty for none.
+    old: str = ""
+    folder: str = ""
+    /// Turns since the button was pressed: the first shows that it works, the next one does the work.
+    busy: u64 = 0
+    failed: str = ""
+    end: Option<u8> = .None
+}
+
+fn setup_title(m: Setup) -> str {
+    let now = gearapp.updater.CURRENT_VERSION
+    if m.old.is_empty() { tr(m.s, "Cài GearApp $now", "Install GearApp $now") } else { tr(m.s, "Cập nhật GearApp lên $now", "Update GearApp to $now") }
+}
+
+fn setup_body(m: Setup) -> str {
+    if !m.failed.is_empty() { return "${tr(m.s, "Chưa cài được:", "Could not install:")} ${m.failed}" }
+    if !m.old.is_empty() { return tr(m.s, "Máy đang có bản ${m.old}. GearApp đang chạy sẽ được đóng rồi mở lại, các cài đặt vẫn giữ nguyên.", "Version ${m.old} is installed. If GearApp is running, it closes and opens again. Your settings stay.") }
+    tr(m.s, "GearApp được cài vào thư mục của riêng bạn, không cần mật khẩu, nên các bản sau cập nhật được ngay trong ứng dụng.", "GearApp goes into your own folder. That takes no password, and later versions install from inside the app.")
+}
+
+fn setup_view(win: u8, m: Setup, mut v: ui.View<SetupMsg>) {
+    let p = pal(m.s)
+    let back = v.style(ui.Style { bg: .Some(p.paper) })
+    if m.busy == 0 {
+        v.key(.Escape, ui.Mods {}, .Cancel)
+        v.key(.Enter, ui.Mods {}, .Install)
+    }
+    v.col("setup", ui.Box { h: .Fill, style: back }) { mut v =>
+        let top = v.style(ui.Style { bg: .Some(p.soft) })
+        v.col("picture", ui.Box { h: px(132.0), align: .Center, justify: .Center, style: top }) { mut v => icon(mut v, "logo", .Logo, 64.0, p.accent) }
+        v.col("text", ui.Box { h: .Fill, pad: ui.Insets { left: 28.0, top: 22.0, right: 28.0, bottom: 22.0 } }) { mut v =>
+            say_fill(mut v, "title", setup_title(m), 20.0, F_SEMI, p.ink)
+            v.spacer("a", px(1.0), px(6.0))
+            para(mut v, "body", setup_body(m), 13.5, F_REG, if m.failed.is_empty() { p.sub } else { p.danger }, SETUP_W - 56.0, 21.0)
+            v.spacer("b", px(1.0), px(14.0))
+            hline(mut v, "line", p.edge)
+            v.row("folder", ui.Box { h: px(42.0), align: .Center, gap: 12.0 }) { mut v =>
+                say_fill(mut v, "label", tr(m.s, "Thư mục", "Folder"), 13.0, F_MED, p.ink)
+                say(mut v, "path", m.folder, 12.5, F_REG, p.sub)
+            }
+            v.space()
+            v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                if m.busy > 0 {
+                    say(mut v, "busy", tr(m.s, "Đang cài…", "Installing…"), 13.0, F_MED, p.sub)
+                } else {
+                    v.space()
+                    btn(mut v, "cancel", tr(m.s, "Hủy", "Cancel"), p, .Hug, 32.0, SetupMsg.Cancel)
+                    btn_primary(mut v, "install", if !m.failed.is_empty() { tr(m.s, "Thử lại", "Try again") } else if m.old.is_empty() { tr(m.s, "Cài đặt", "Install") } else { tr(m.s, "Cập nhật", "Update") }, p, SetupMsg.Install)
+                }
+            }
+        }
+    }
+}
+
+fn setup_update(mut m: Setup, move msg: SetupMsg, mut _cmds: ui.Cmds<SetupMsg>) {
+    if m.busy > 0 { return }
+    match msg {
+        .Install => { m.busy = 1; m.failed = "" }
+        .Cancel => m.end = .Some(SETUP_CANCEL)
+    }
+}
+
+/// `/home/me/x` as `~/x`.
+fn short_folder(path: str, home: str) -> str { if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() } }
+
+/// Whoever has no settings yet is asked in English, unless anything of the system is Vietnamese or it does not say.
+fn setup_language(kept: str, system: [str]) -> str {
+    let said = false
+    for one in system {
+        if one.starts_with("vi") { return "vi" }
+        if !one.is_empty() && !one.starts_with("C") { said = true }
+    }
+    if !said { kept.clone() } else { "en" }
+}
+
+fn setup_shell(m: Setup, mut sh: ui.app.Shell<u8, SetupMsg>) {
+    // A panel stands in the middle of the screen, also where windows are tiled, as on Hyprland.
+    let size = ui.Size.new(SETUP_W, SETUP_H)
+    let kind = ui.app.WindowKind.FloatingPanel { size, min: .Some(size), focus: ui.PanelFocus.Activating }
+    sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, theme: if is_dark(m.s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light } })
+    sh.on_close(.Cancel)
+}
+
+/// `installer`: AppRun. `old`: the version that is there, or nothing. Returns what AppRun does next.
+fn run_setup(installer: str, old: str) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, gearapp.single_instance.InstanceSys, gearapp.single_instance.LockSys } {
+    let r = ui.app.Runner.open<u8, SetupMsg>()
+    defer r.close()
+    load_fonts(mut r)
+    let had = std.sys.Fs.exists(gearapp.settings.settings_path() ?? "") ?? false
+    let prefs = gearapp.settings.AppSettings.load()
+    if !had { prefs.language = setup_language(prefs.language, [std.sys.Env.var(name) ?? "" for name in ["LC_ALL", "LC_MESSAGES", "LANG", "LC_TIME"]]) }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let m = Setup { s: State { prefs }, old: old.clone(), folder: short_folder("$data/gearapp", home) }
+    while r.next(mut m, { m, mut sh => setup_shell(m, mut sh) }, setup_view, setup_update) {
+        if r.open_error_count() > 0 { return 2 }
+        if m.end is .Some(code) { return code }
+        r.set_idle_wait_ms(if m.busy > 0 { 16 } else { 100 })
+        if m.busy == 0 { continue }
+        m.busy += 1
+        r.invalidate_all()
+        // By now the window says what goes on.
+        if m.busy < 4 { continue }
+        let why = if !gearapp.single_instance.quit_running() { tr(m.s, "GearApp vẫn đang chạy, hãy thoát rồi thử lại.", "GearApp is still running. Quit it and try again.") }
+            else { gearapp.updater.run_why([installer.clone(), "--install"]) }
+        if why.is_empty() { return SETUP_DONE }
+        // The last line is what AppRun says; before it may stand the words of a command.
+        let lines = why.split("\n")
+        m.failed = lines[lines.len() - 1].replace("GearApp: ", "")
+        m.busy = 0
+    }
+    SETUP_CANCEL
+}

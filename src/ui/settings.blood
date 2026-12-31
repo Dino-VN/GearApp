@@ -136,8 +136,16 @@ fn interval_picker(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
 }
 
 fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
-    pref_row(mut v, "tray", PrefRow { label: tr(s, "Chạy nền khi đóng cửa sổ", "Keep running in tray"), hint: tr(s, "GearApp vẫn theo dõi pin và DPI trong khay hệ thống.", "GearApp continues monitoring battery and DPI in the tray.") }, p) { mut v =>
+    let hint = if std.os.target() is .Linux && !s.tray { tr(s, "GearApp vẫn theo dõi pin và DPI. Mở lại từ menu ứng dụng.", "GearApp goes on watching battery and DPI. Open it again from the menu of your apps.") } else { tr(s, "GearApp vẫn theo dõi pin và DPI trong khay hệ thống.", "GearApp continues monitoring battery and DPI in the tray.") }
+    pref_row(mut v, "tray", PrefRow { label: tr(s, "Chạy nền khi đóng cửa sổ", if on_linux() { "Keep running when closed" } else { "Keep running in tray" }), hint }, p) { mut v =>
         pref_switch(s, mut v, .RunInBackground, true, p)
+    }
+}
+
+/// Linux: the way out where no tray has one.
+fn quit_row(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if !s.tray {
+        pref_row(mut v, "quit", PrefRow { label: tr(s, "Thoát GearApp", "Quit GearApp"), hint: tr(s, "Dừng hẳn, không theo dõi pin và DPI nữa.", "Ends it, with no more watching of battery and DPI.") }, p) { mut v => btn(mut v, "go", tr(s, "Thoát", "Quit"), p, .Hug, 32.0, .Quit) }
     }
 }
 
@@ -161,6 +169,26 @@ fn strip_way(p: Palette, mut v: ui.View<Msg>, key: str, hand: str, gets: str) {
     v.row(key, ui.Box { gap: 12.0, align: .Center, h: px(20.0) }) { mut v =>
         v.row("do", ui.Box { w: px(112.0) }) { mut v => say(mut v, "t", hand, 12.5, F_SEMI, p.ink) }
         say_fill(mut v, "get", gets, 12.5, F_REG, p.sub)
+    }
+}
+
+/// Linux: the batteries on the bar of the desktop, see app/bar.blood.
+fn bar_rows(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.bar == .None { return }
+    pref_group(mut v, "desktop", tr(s, "Thanh trạng thái", "Status bar"), false, p) { mut v =>
+        let hint = tr(s, "Widget pin và DPI. Lăn chuột trên đó để đổi mức DPI.", "A widget for battery and DPI. Scroll on it to change the DPI level.")
+        pref_row(mut v, "bar", PrefRow { label: tr(s, "Pin trên thanh ${bar_name(s.bar)}", "Battery on the ${bar_name(s.bar)} bar"), hint }, p) { mut v =>
+            btn(mut v, "add", tr(s, "Thêm", "Add"), p, .Hug, 32.0, .Run { effect: .AddToBar })
+        }
+        // The same device on its cable and its receiver is one.
+        let units: Vec<str> = []
+        for d in arranged(s) {
+            let unit = unit_id(d)
+            if units.contains(unit) { continue }
+            units.push(unit.clone())
+            let on = !s.prefs.strip_hidden.contains(unit)
+            pref_row(mut v, "dev-$unit", PrefRow { label: device_title(d), nested: true }, p) { mut v => toggle(mut v, "switch", on, p, .OnBar { unit: unit.clone() }) }
+        }
     }
 }
 
@@ -229,8 +257,10 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
             else { tr(s, "Cần bật Khởi chạy cùng hệ thống trước.", "Enable launch at login to use this option.") }
         pref_row(mut v, "hidden", PrefRow { label: tr(s, "Khởi động ẩn", "Start hidden"), hint: quiet, nested: true, disabled: !login }, p) { mut v => pref_switch(s, mut v, .StartMinimized, login, p) }
         background_row(s, p, mut v)
+        if on_linux() { quit_row(s, p, mut v) }
         battery_row(s, p, mut v)
     }
+    if on_linux() { bar_rows(s, p, mut v) }
     pref_group(mut v, "demo", tr(s, "Dùng thử", "Try out"), false, p) { mut v =>
         pref_row(mut v, "mode", PrefRow { label: tr(s, "Chế độ Demo", "Demo mode"), hint: tr(s, "Hiện thiết bị mẫu thay cho thiết bị thật. Thay đổi trong Demo không gửi tới thiết bị của bạn.", "Shows sample devices instead of yours. Changes made in the demo are not sent to your devices.") }, p) { mut v =>
             toggle(mut v, "switch", s.demo, p, .KeepDemo { on: !s.demo })

@@ -55,7 +55,8 @@ pub fn platform_asset_name(apple_silicon: bool) -> str {
         (.MacOs, _) => "GearApp-macos-x64.tar.gz"
         (.Windows, .Aarch64) => "GearApp-windows-arm64.zip"
         (.Windows, _) => "GearApp-windows-x64.zip"
-        _ => "GearApp-linux-x64.tar.gz"
+        (_, .Aarch64) => "GearApp-linux-arm64.AppImage"
+        _ => "GearApp-linux-x64.AppImage"
     }
 }
 
@@ -165,6 +166,7 @@ pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: 
     std.sys.Fs.make_dir_all(staging) ?? fail UpdateError { message: "Failed creating update staging dir: $staging" }
     defer { std.sys.Fs.remove_tree(staging) ?? () }
     let name = std.text.lower(release.asset_name.clone() ?? release.asset_download_url.clone() ?? "")
+    if name.ends_with(".appimage") { return install_appimage(archive, staging)? }
     unpack(archive, name, staging)?
     if std.os.target() is .MacOs {
         if app_bundle_root(exe) is .Some(app) {
@@ -193,6 +195,21 @@ pub fn install_archive(archive: [u8], release: ReleaseInfo, exe: str, temp_dir: 
     let fresh = find_file(staging, program) ?? fail UpdateError { message: "Updated `$program` binary not found inside the update archive" }
     replace_running_binary(exe, fresh, probe)?
     exe.clone()
+}
+
+/// The AppImage is the installer as well: it tries the new program and puts it into the folder of the user, see
+/// packaging/linux/AppRun. The running one is not disturbed. Returns the program that is there now.
+fn install_appimage(image: [u8], staging: str) -> str needs { std.sys.Process, std.sys.Fs } fails { UpdateError } {
+    let file = std.path.join(staging, "GearApp.AppImage")
+    if (try write_file(file, image, 493)) is .Err(_) { fail UpdateError { message: "Failed creating staged archive file" } }
+    // Unpacks itself, as not every system has FUSE.
+    let cmd = std.sys.argv_command([file, "--appimage-extract-and-run", "--install"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let out = std.sys.Process.run_status(cmd) ?? fail UpdateError { message: "The new version does not start on this computer, so nothing was changed" }
+    let program = out.stdout.trim().clone()
+    if !(out.status is .Code(0)) || !program.starts_with("/") { fail UpdateError { message: "The new version could not be installed, so nothing was changed", detail: out.stderr.trim().clone() } }
+    program
 }
 
 pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
@@ -317,7 +334,7 @@ fn find_app_bundle(dir: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Why a program did not end well, or nothing.
-fn run_why(argv: [str]) -> str needs { std.sys.Process } {
+pub fn run_why(argv: [str]) -> str needs { std.sys.Process } {
     let cmd = std.sys.argv_command(argv.to_vec())
     cmd.stderr = .Capture
     let out = std.sys.Process.run_status(cmd) ?? return "${argv[0]} did not start"

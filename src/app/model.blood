@@ -48,8 +48,12 @@ struct State {
     faults: Vec<Fault> = []
     window_manager: bool = false
     maximized: bool = false
-    /// Whether a tray icon exists, see `run_tray`. Without one, closing the window quits.
+    /// Whether a tray icon exists, see `run_tray`. Without one, starting the app again brings the window back.
     tray: bool = false
+    /// Draws one picture: its end comes as a closed window, which then has to end the app.
+    picture: bool = false
+    /// Linux: the bar that can show the batteries, see app/bar.blood.
+    bar: Bar = .None
     /// The devices it was told of. The place here is the number it knows one by, also after others came or went.
     tray_ids: Vec<str> = []
     update: gearapp.updater.UpdateStatus = .Idle
@@ -69,6 +73,11 @@ struct State {
     link: str = ""
     news_due: bool = false
     intro: Intro = Intro {}
+    /// Linux: the password for the access to the devices is being asked for; and it was not given.
+    asks_access: bool = false
+    /// Linux: the window goes away for one turn, to come back in front. See `bring_up`.
+    remap: bool = false
+    access_failed: bool = false
     /// Where the last frame put the main scroll area and the control the guide points at, see `probe`.
     scroller: Scroller = Scroller {}
     mark: Option<Mark> = .None
@@ -145,6 +154,8 @@ enum Msg {
     Desktop { op: u32 }
     Window { op: u64 }
     SetPref { pref: Pref, on: bool }
+    /// Puts a device, by its unit, on the bar of the desktop or takes it off.
+    OnBar { unit: str }
     Threshold { percent: u8 }
     UpdateInterval { minutes: u32 }
     /// A step of the first start, from 1; 0 ends it, with the guide after it if `tour`.

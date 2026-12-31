@@ -1,0 +1,9 @@
+{
+  "uuid": "gearapp@dino-vn.github.io",
+  "name": "GearApp",
+  "description": "Battery and DPI of your mouse and keyboard, from GearApp.",
+  "url": "https://github.com/Dino-VN/GearApp",
+  "icon": "gearapp",
+  "version": "1.0.0",
+  "max-instances": 1
+}

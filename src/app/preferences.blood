@@ -6,7 +6,7 @@ enum Pref { LaunchAtLogin, StartMinimized, RunInBackground, AutoCheck, AutoInsta
 
 /// Work `update` cannot do itself; the main loop runs it on its next turn.
 @derive(Copy, Eq)
-enum Effect { SavePrefs, SaveMacros, ExportMacro, ExportMacros, ImportMacros, Autostart, CheckUpdate, InstallUpdate, OpenLocales, ReloadLocales, TestNotification, GrantAccess, OpenRelease, OpenLink, FetchNews, SendReport, CopyText }
+enum Effect { SavePrefs, SaveMacros, ExportMacro, ExportMacros, ImportMacros, Autostart, CheckUpdate, InstallUpdate, OpenLocales, ReloadLocales, TestNotification, GrantAccess, AddToBar, TellHidden, OpenRelease, OpenLink, FetchNews, SendReport, CopyText }
 
 fn is_on(p: gearapp.settings.AppSettings, pref: Pref) -> bool {
     match pref {

@@ -101,6 +101,8 @@ fn x11_active_window(xcb: u64, root: u32) -> u32 needs { WindowSys, std.Unsafe }
 
 // Asks the window manager with an EWMH client message.
 fn x11_op(xcb: u64, op: u64) needs { WindowSys, std.Unsafe } {
+    // `bring_up` does that by opening the window anew; the active window here is that of another app.
+    if op == WIN_FRONT { return }
     let root = x11_root(xcb)
     let window = x11_active_window(xcb, root)
     if window == 0 { return }

@@ -70,8 +70,8 @@ fn stage_heading(s: State, d: Device, wide: bool, p: Palette, mut v: ui.View<Msg
 }
 
 fn empty_stage(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
-    let title = if s.snapshot.scanning { tr(s, "Đang tìm thiết bị…", "Searching for devices…") } else { tr(s, "Chưa có thiết bị", "No connected devices") }
-    let hint = tr(s, "Kết nối chuột hoặc bàn phím qua USB-C hoặc đầu thu không dây.", "Connect a mouse or keyboard via USB-C or wireless receiver.")
+    let title = if s.snapshot.scanning { tr(s, "Đang tìm thiết bị…", "Searching for devices…") } else if access_missing(s) { access_head(s) } else { tr(s, "Chưa có thiết bị", "No connected devices") }
+    let hint = if access_missing(s) { access_hint(s) } else { tr(s, "Kết nối chuột hoặc bàn phím qua USB-C hoặc đầu thu không dây.", "Connect a mouse or keyboard via USB-C or wireless receiver.") }
     let w = v.width()
     backdrop(s, p, 0.0, w, h, mut v) { mut v =>
         v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -80,6 +80,7 @@ fn empty_stage(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
                 say(mut v, "title", title, 20.0, F_SEMI, p.ink)
                 say(mut v, "hint", hint, 13.0, F_REG, p.mut_text)
                 v.row("actions", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    if access_missing(s) { btn(mut v, "grant", access_label(s), p, .Hug, 32.0, .Run { effect: .GrantAccess }) }
                     btn(mut v, "scan", tr(s, "Quét lại", "Rescan"), p, .Hug, 32.0, .Scan)
                     btn(mut v, "demo", tr(s, "Xem thử Demo", "Try Demo"), p, .Hug, 32.0, .Demo)
                 }

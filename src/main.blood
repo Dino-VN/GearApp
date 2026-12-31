@@ -6,13 +6,15 @@ struct Options {
     relaunch: bool = false
     reports: bool = true
     hang: bool = false
+    /// Draws a picture without a window and ends: no icon in the tray, which would keep it running.
+    picture: bool = false
     size: ui.Size = ui.Size.new(1000.0, 701.0)
     setup: TestSetup = TestSetup {}
 }
 
 fn read_options() -> Options needs { std.sys.Env } {
     let args = std.os.args()
-    let o = Options { demo: args.contains("--demo"), background: args.contains("--background"), relaunch: args.contains("--relaunch") }
+    let o = Options { demo: args.contains("--demo"), background: args.contains("--background"), relaunch: args.contains("--relaunch"), picture: args.contains("--headless-render") }
     o.setup.force_demo = std.sys.Env.var("GEARAPP_FORCE_DEMO") is .Some(_)
     o.setup.initial_device = std.sys.Env.var("GEARAPP_INITIAL_DEVICE") ?? ""
     // A trial run reports only to try the reports themselves; "off" is for the CI.
@@ -36,7 +38,7 @@ fn read_options() -> Options needs { std.sys.Env } {
 
 fn shell(s: State, size: ui.Size, mut sh: ui.app.Shell<u8, Msg>) {
     // The capacities grow on their own; larger ones only reserve memory.
-    let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.Size.new(1000.0, 701.0)) }
+    let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.remap && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.Size.new(1000.0, 701.0)) }
     // On macOS the frame has to match: the buttons of a dark one can't be seen on a light header once the window is behind another.
     let theme = if is_dark(s) { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     sh.window_with(0, "GearApp", ui.app.WindowSpec { kind, theme, capacity: 1024 })
@@ -56,7 +58,7 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     let core = Core { setup: o.setup.clone(), temp_dir: std.sys.temp_dir() }
     let (prefs, prefs_file) = gearapp.settings.AppSettings.open()
     let (macros, macros_file) = load_macros()
-    let s = State { demo: o.demo, hidden: true, prefs, i18n: gearapp.i18n.I18n.load(), macros }
+    let s = State { demo: o.demo, picture: o.picture, hidden: true, prefs, i18n: gearapp.i18n.I18n.load(), macros }
     s.prefs.launch_at_login = gearapp.autostart.is_enabled()
     if !s.prefs.setup_done && !o.setup.force_demo { s.welcome = 1 }
     // Set by a version that only kept it in the settings.
@@ -77,12 +79,14 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     }
     if !o.setup.force_demo && !o.demo && s.prefs.launch_at_login { gearapp.autostart.repair(s.prefs.start_minimized) }
     let shown = false
+    let in_settings = false
     let rest = Rest {}
     let started = std.sys.Clock.now()
     // The window opens hidden, so nothing ends the wait of the first turn: without this it takes some 2 s.
     r.set_idle_wait_ms(1)
     while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
         if r.open_error_count() > 0 { return (2, "", false) }
+        s.remap = false
         // The window opens hidden, so the native caption never shows. What the installer for Windows adds to the start of the system always
         // says --background; the setting knows better.
         if !shown && install_title_bar() {
@@ -91,6 +95,10 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         }
         // On the screen is enough: who quits half way is not asked again at every start.
         if s.welcome > 0 && !s.hidden && !s.prefs.setup_done && !o.setup.force_demo { set_pref(mut s, .SetupDone, true) }
+        // Not at the start: at login the bar comes up at the same time as GearApp, often a moment later.
+        let looks = s.settings && !s.hidden
+        if looks && !in_settings && s.bar == .None && std.os.target() is .Linux { s.bar = find_bar() }
+        in_settings = looks
         ReportSys.beat(1)
         if o.hang && shown { ReportSys.hang() }
         let now = std.sys.Clock.now()
@@ -108,10 +116,14 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if !s.effects.is_empty() || core.may_notify(s, now) { core.run_effects(mut s, now); changed = true }
         for request in std.mem.take(mut core.outbox) { let _ = requests.send(request.clone()) }
         for job in std.mem.take(mut core.jobs) { let _ = jobs.send(job.clone()) }
-        let chosen = run_tray(mut s)
+        let chosen = if o.picture { 0 } else { run_tray(mut s) }
         if chosen != 0 { changed = true }
         if tray_actions(mut s, chosen) { break }
-        if guard.drain() { bring_up(mut s); changed = true }
+        let asked = false
+        let wishes = guard.wishes { line => if !line.starts_with("STATUS") { asked = true }; core.remote(mut s, line, now) }
+        if asked { changed = true }
+        if wishes.quit { break }
+        if wishes.show { bring_up(mut s); changed = true }
         if core.relaunch { break }
         load_backdrop(mut s, mut r)
         let was_maximized = s.maximized
@@ -169,6 +181,11 @@ pub fn main() -> u8 {
             let place = if std.os.target() is .MacOs { "/tmp" } else { std.sys.temp_dir() }
             std.sys.Fs.write_atomic("$place/gearapp-check.txt", report) ?? ()
             return 0
+        }
+        if !(std.os.target() is .Windows) { if run_remote(std.os.args()) is .Some(code) { return code } }
+        if std.os.args().contains("--quit") { return if gearapp.single_instance.quit_running() { 0 } else { 1 } }
+        if std.os.target() is .Linux && std.os.args().contains("--setup") {
+            return run_setup(std.sys.Env.var("GEARAPP_INSTALLER") ?? "", std.sys.Env.var("GEARAPP_INSTALLED") ?? "")
         }
         let o = read_options()
         let .Primary { guard } = gearapp.single_instance.acquire(!o.background, o.relaunch) else { return 0 }

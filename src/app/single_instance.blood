@@ -4,6 +4,8 @@
 namespace gearapp.single_instance
 
 const REPLY_WAIT_NS: u64 = 400_000_000
+/// For the answer to `call`.
+const CALL_WAIT_NS: u64 = 3_000_000_000
 const REQUEST_WAIT_NS: u64 = 250_000_000
 const RELAUNCH_WAIT_NS: u64 = 30_000_000_000
 /// How long a launch waits for the answer of an app that is still starting, busy or about
@@ -51,31 +53,63 @@ fn made(dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Ends the one that runs and returns once it is gone, or after 30 s. For the installer of Linux: Windows and macOS end it on
+/// their own. False when it stays.
+pub fn quit_running() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+    let .Primary { guard } = acquire_in(runtime_dir(), false, true, true) else { return false }
+    guard.release()
+    true
+}
+
 pub fn acquire(show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     acquire_in(runtime_dir(), show_existing, wait_for_previous)
 }
 
-pub fn acquire_in(dir: str, show_existing: bool, wait_for_previous: bool) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+/// `quit`: asks the one before to end; only Unix sockets carry that.
+pub fn acquire_in(dir: str, show_existing: bool, wait_for_previous: bool, quit: bool = false) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     let deadline = std.sys.Clock.now() + if wait_for_previous { RELAUNCH_WAIT_NS } else { 0 }
     let verb = if show_existing { "SHOW" } else { "PING" }
     match std.os.target() {
         .Windows => acquire_tcp(std.path.join(dir, "instance.port"), verb, deadline)
         _ => {
-            // The system takes no longer path for a socket; macOS allows 103 bytes.
-            let path = std.path.join(dir, "instance.sock")
-            if path.len() > 100 { path = "/tmp/gearapp-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(path)))[..24]}.sock" }
-            acquire_unix(path, verb, deadline)
+            acquire_unix(socket_path(dir), verb, deadline, quit)
         }
     }
 }
 
+/// The system takes no longer path for a socket; macOS allows 103 bytes.
+fn socket_path(dir: str) -> str {
+    let path = std.path.join(dir, "instance.sock")
+    if path.len() > 100 { "/tmp/gearapp-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(path)))[..24]}.sock" } else { path }
+}
+
+/// Sends one line to the GearApp that runs and returns its answer, `None` when none runs. Never starts one.
+pub fn call(line: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll } { call_in(runtime_dir(), line) }
+
+fn call_in(dir: str, line: str) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    let fd = std.sys.Unix.connect(socket_path(dir)) ?? return .None
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, line) ?? return .None
+    let buf = std.bytes.Bytes.new()
+    // The answer ends with the connection. An app that draws or starts takes its time.
+    loop {
+        if !readable(fd, CALL_WAIT_NS) { break }
+        if (std.sys.Net.recv_upto(fd, mut buf, 4096) ?? 0) == 0 { break }
+    }
+    .Some(std.text.from_utf8_lossy(buf).trim().clone())
+}
+
 /// Who holds the lock decides alone: two launches at the same moment both find nobody at the socket.
-fn acquire_unix(path: str, verb: str, deadline: u64) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, LockSys } {
+fn acquire_unix(path: str, verb: str, deadline: u64, quit: bool = false) -> Acquired needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, LockSys } {
     let patience = std.sys.Clock.now() + BUSY_WAIT_NS
     loop {
         if (try std.sys.Unix.connect(path)) is .Ok(fd) {
             defer std.sys.Net.close_quiet(move fd)
-            if std.sys.Clock.now() < deadline { pause(100); continue }
+            if std.sys.Clock.now() < deadline {
+                if quit { let _ = ask(fd, "QUIT\n") }
+                pause(100)
+                continue
+            }
             let _ = ask(fd, "$verb\n")
             return .AlreadyRunning
         }
@@ -185,22 +219,32 @@ pub fn Guard.is_locked(g: Guard) -> bool { g.raw >= 0 }
 /// For `Shell.fd(guard.raw_fd(), .ActivatePending)`; check `is_locked` first.
 pub fn Guard.raw_fd(g: Guard) -> i32 { g.raw }
 
+/// What other launches asked for: the window, or that this one ends.
+pub struct Wishes { pub show: bool = false, pub quit: bool = false }
+
 /// Answers every waiting client; `true` when one asked for the window. Never blocks for long.
-pub fn Guard.drain(g: Guard) -> bool needs { std.sys.Net, std.sys.Poll } {
-    if g.raw < 0 { return false }
+pub fn Guard.drain(g: Guard) -> bool needs { std.sys.Net, std.sys.Poll } { g.wishes({ _ => "" }).show }
+
+/// `answer` says what to reply to any other line; see app/remote.blood.
+@inline
+pub fn Guard.wishes(g: Guard, answer: |str| -> str) -> Wishes needs { std.sys.Net, std.sys.Poll } {
+    let out = Wishes {}
+    if g.raw < 0 { return out }
     let listener = std.os.from_raw(g.raw)
-    let show = false
     loop {
         // `Net.accept` also takes Unix listeners.
         let .Ok(fd) = try std.sys.Net.accept(listener) else { break }
         defer std.sys.Net.close_quiet(move fd)
         let line = read_line(fd, REQUEST_WAIT_NS)
         let rest = if g.token.is_empty() { line } else { std.text.strip_prefix(line, "GEARAPP:${g.token}:") ?? continue }
+        if rest.starts_with("SHOW") { out.show = true } else if rest.starts_with("QUIT") { out.quit = true } else if !rest.is_empty() && !rest.starts_with("PING") {
+            std.sys.Net.send(fd, "${answer(rest)}\n") ?? ()
+            continue
+        }
         std.sys.Net.send(fd, "OK\n") ?? ()
-        if rest.starts_with("SHOW") { show = true }
     }
     let _ = std.os.into_raw(move listener)
-    show
+    out
 }
 
 /// Must run before `gearapp.process.relaunch`, and on every normal exit.

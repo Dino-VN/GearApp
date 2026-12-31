@@ -1,0 +1,148 @@
+/// What other programs ask of the GearApp that runs, over the socket of app/single_instance.blood: a widget of the desktop
+/// for the batteries, a shortcut of the compositor for the next DPI level. On Linux and macOS; see `REMOTE_HELP`.
+namespace gearapp
+
+const REMOTE_HELP: str = "gearapp                    open the window
+gearapp --status           the devices as one line of JSON
+gearapp --status --watch   the same, again after every change
+gearapp --status --change  waits for the next change, half a minute at most
+gearapp --dpi next         the next DPI level of the mouse; or prev
+gearapp --dpi 1600         the level with this DPI; without one, the level in use gets it
+gearapp --profile next     the next profile; or prev, or its number from 1
+  --device NAME            for --dpi and --profile: part of the name, mouse or keyboard; otherwise the first one
+gearapp --quit             end GearApp
+"
+
+/// Numbers of levels and profiles count from 1, as the window shows them. A device without something has null there.
+@derive(std.Json, Eq)
+struct RemoteDevice {
+    name: str = "", kind: str = "", online: bool = false, battery: Option<u64> = .None, charging: bool = false, detail: str = ""
+    dpi: Option<u64> = .None, level: Option<u64> = .None, levels: Vec<u64> = [], profile: Option<u64> = .None, profiles: u64 = 0
+    /// The user does not want it on the bar.
+    hidden: bool = false
+}
+
+@derive(std.Json, Eq)
+struct RemoteStatus { running: bool = false, version: str = "", language: str = "", scanning: bool = false, low: u64 = 15, devices: Vec<RemoteDevice> = [] }
+
+fn profiles_of(d: Device) -> u64 { if !has_profiles(d) { 0 } else if d.kind == "mouse" { num(d, "profile_count", 1) } else { 4 } }
+
+fn remote_status(s: State) -> RemoteStatus {
+    let out = RemoteStatus { running: true, version: gearapp.updater.CURRENT_VERSION, language: s.prefs.language.clone(), scanning: s.snapshot.scanning, low: s.prefs.low_battery_threshold.to_u64() }
+    for d in arranged(s) {
+        let one = RemoteDevice { name: device_title(d), kind: d.kind.clone(), online: d.online, charging: flag(d, "charging"), detail: tray_detail(s, d), profiles: profiles_of(d), hidden: s.prefs.strip_hidden.contains(unit_id(d)) }
+        if d.n.contains("battery") { one.battery = .Some(num(d, "battery")) }
+        let known = !flag(d, "unread")
+        if d.kind == "mouse" && known && num(d, "dpi_count") > 0 {
+            let at = num(d, "active_dpi_index")
+            one.dpi = .Some(num(d, "dpi_$at", num(d, "active_dpi")))
+            one.level = .Some(at + 1)
+            one.levels = [num(d, "dpi_$i") for i in 0..num(d, "dpi_count")]
+        }
+        if one.profiles > 0 && known { one.profile = .Some(num(d, "profile_index") + 1) }
+        out.devices.push(move one)
+    }
+    move out
+}
+
+/// The first device that can do it, in the order of the tray and those on the bar before the others, or the one that was named.
+fn remote_target(s: State, op: str, wanted: str) -> Option<Device> {
+    let name = std.text.lower(wanted)
+    let asleep: Option<Device> = .None
+    let all: Vec<Device> = [d.clone() for d in arranged(s) if !s.prefs.strip_hidden.contains(unit_id(d))]
+    for d in arranged(s) { if s.prefs.strip_hidden.contains(unit_id(d)) { all.push(d.clone()) } }
+    for d in all {
+        let able = if op == "DPI" { d.kind == "mouse" && (num(d, "dpi_count") > 0 || flag(d, "unread")) } else { profiles_of(d) > 1 }
+        if !able || !(name.is_empty() || name == d.kind || std.text.lower(device_title(d)).contains(name)) { continue }
+        if d.online && !flag(d, "unread") { return .Some(d.clone()) }
+        if asleep is .None { asleep = .Some(d.clone()) }
+    }
+    move asleep
+}
+
+/// `at` of `count` moved by "next" or "prev", from the last one to the first as the button of a mouse does.
+fn remote_step(word: str, at: u64, count: u64) -> Option<u64> {
+    if count == 0 { return .None }
+    if word == "next" { return .Some((at + 1) % count) }
+    if word == "prev" { return .Some((at + count - 1) % count) }
+    .None
+}
+
+/// Carries out one line, "DPI next\tname", and says "DONE", or "NO" and why.
+fn Core.remote(mut core: Core, mut s: State, line: str, now: u64) -> str {
+    if line.starts_with("STATUS") { return std.json.encode(remote_status(s)) }
+    let parts = line.trim().split("\t")
+    let words = parts[0].split(" ")
+    if words.len() != 2 || !(words[0] is "DPI" | "PROFILE") { return "NO this GearApp does not know that" }
+    let (op, word) = (words[0].clone(), words[1].clone())
+    let .Some(d) = remote_target(s, op, if parts.len() > 1 { parts[1] } else { "" }) else { return "NO no such device" }
+    if !d.online || flag(d, "unread") { return "NO ${device_title(d)} is asleep" }
+    let (act, args) = ("", "")
+    if op == "PROFILE" {
+        let to = remote_step(word, num(d, "profile_index"), profiles_of(d)) ?? { let n = std.num.parse_u64(word) ?? 0; if n == 0 { 999 } else { n - 1 } }
+        if to >= profiles_of(d) { return "NO there are profiles 1 to ${profiles_of(d)}" }
+        if to == num(d, "profile_index") { return "DONE" }
+        if drafts_here(s.drafts, s.snapshot.devices, d.id) > 0 { return "NO changes wait to be applied in the window of GearApp" }
+        act = "SetProfile"
+        args = "{\"profile\":$to}"
+    } else {
+        let at = num(d, "active_dpi_index")
+        let to = remote_step(word, at, num(d, "dpi_count"))
+        let dpi = std.num.parse_u64(word) ?? 0
+        if to is .None {
+            if dpi == 0 { return "NO --dpi takes next, prev or a number" }
+            if num(d, "dpi_$at") == dpi { return "DONE" }
+            for i in 0..num(d, "dpi_count") { if num(d, "dpi_$i") == dpi { to = .Some(i); break } }
+        }
+        if to is .Some(i) { act = "SetActiveDpiStage"; args = "{\"stage_index\":$i}" } else { act = "SetStageDpi"; args = "{\"stage_index\":$at,\"dpi\":$dpi}" }
+        if mouse_request(d, act, args) is .None { return "NO this mouse goes from ${num(d, "min_dpi")} to ${num(d, "max_dpi")} DPI" }
+    }
+    core.request(mut s, Request { id: d.id.clone(), op: move act, args: move args }, now)
+    "DONE"
+}
+
+/// The word after an option, "" without one.
+fn after_option(args: Vec<str>, option: str) -> str {
+    for i in 0..args.len() { if args[i] == option && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+/// Between two looks at the app, and after how many of them a line comes again though nothing changed: only by writing does
+/// this find out that nobody reads it any more.
+const WATCH_MS: i64 = 1000
+const WATCH_AGAIN: u64 = 30
+
+/// Answers a start from a script. `None`: this is a start of the app itself.
+fn run_remote(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    if args.contains("--help") { std.sys.Stdio.write_out(REMOTE_HELP) ?? (); return .Some(0) }
+    if args.contains("--status") {
+        // For a desktop that sees what a command wrote only when it ends, as Plasma does.
+        let once = args.contains("--change")
+        let last = ""
+        let turns = 0u64
+        loop {
+            let raw = gearapp.single_instance.call("STATUS\n") ?? ""
+            let r = std.json.decode<RemoteStatus>(raw) ?? RemoteStatus {}
+            let line = std.json.encode(r)
+            if once && turns == 0 { last = move line } else if line != last || turns % WATCH_AGAIN == 0 {
+                if (try std.sys.Stdio.write_out("$line\n")) is .Err(_) { return .Some(1) }
+                if once { return .Some(if r.running { 0 } else { 1 }) }
+                last = move line
+            }
+            if !once && !args.contains("--watch") { return .Some(if r.running { 0 } else { 1 }) }
+            // Updated: whoever started this starts the new one. See packaging/linux/desktop.
+            if !once && r.running && r.version != gearapp.updater.CURRENT_VERSION { return .Some(0) }
+            turns += 1
+            std.sys.Clock.sleep(std.time.millis(WATCH_MS))
+        }
+    }
+    for (option, op) in [("--dpi", "DPI"), ("--profile", "PROFILE")] {
+        if !args.contains(option) { continue }
+        let word = after_option(args, option)
+        let said = gearapp.single_instance.call("$op $word\t${after_option(args, "--device")}\n") ?? "NO GearApp is not running"
+        if said.starts_with("DONE") { return .Some(0) }
+        std.sys.Stdio.eprintln("gearapp: ${if said.starts_with("NO ") { said[3..].trim() } else { "the GearApp that runs is another version" }}")
+        return .Some(1)
+    }
+    .None
+}

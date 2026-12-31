@@ -1,0 +1,26 @@
+# The batteries of GearApp on the bar of Noctalia. Noctalia reads this folder where GearApp is installed, so it is
+# replaced with every update of the app; see src/app/bar.blood.
+id = "gearapp/gearapp"
+name = "GearApp"
+version = "1.0.0"
+plugin_api = 43
+author = "gearapp"
+license = "MIT"
+tags = ["bar", "service", "hardware", "indicator"]
+icon = "mouse"
+description = "Battery and DPI of your mouse and keyboard, from GearApp."
+
+[[service]]
+id = "service"
+entry = "service.luau"
+
+[[widget]]
+id = "bar"
+entry = "bar.luau"
+
+  [[widget.setting]]
+  key = "show_dpi"
+  type = "bool"
+  label_key = "settings.show_dpi.label"
+  description_key = "settings.show_dpi.description"
+  default = false

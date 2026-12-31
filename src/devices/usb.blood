@@ -27,6 +27,8 @@ shareable extern service Usb {
     // Windows only, see native/windows/usb.c.
     fn mark() -> u64 = "gearapp_usb_mark"
     fn idle() -> u64 = "gearapp_usb_idle"
+    // Linux only, see native/linux/access.c.
+    fn barred(path: [u8]) -> i32 = "gearapp_usb_barred"
     // macOS only: seconds without any input (kind 0xffffffff) in this session (state 0).
     fn mac_idle(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
     fn info(h: u64) -> u64 = "hid_get_device_info"
@@ -86,13 +88,26 @@ fn usb_story() -> str needs { Usb } {
 const SHARK_REVIEW: u64 = 600000 * MS
 const SHARK_IDLE_MS: u64 = 3000
 
-/// `Snapshot.notice` when macOS keeps the app from devices that have keys: receivers and most mice do.
+/// `Snapshot.notice` when the system keeps the app from devices: macOS from those that have keys, as receivers and
+/// most mice do, Linux from all until `LINUX_RULES` are there.
 const NEEDS_ACCESS: str = "needs-access"
 
-/// Whether the system lets the app open devices with keys. Only macOS asks for that.
-fn usb_allowed() -> bool needs { Usb } {
+/// Whether the system lets the app open the devices that are plugged in.
+fn usb_allowed() -> bool needs { Usb, std.Unsafe } {
     if std.os.target() is .MacOs { return Usb.may_listen(1) == 0 }
+    if std.os.target() is .Linux {
+        let head = Usb.enumerate(0, 0)
+        if head == 0 { return true }
+        defer Usb.free(head)
+        for t in usb_targets(head) { if usb_barred(t.path) { return false } }
+    }
     true
+}
+
+/// Whether Linux keeps this account from the interface at `path`.
+fn usb_barred(path: str) -> bool needs { Usb } {
+    if std.os.target() is .Linux { return Usb.barred(std.bytes.of_str(path)) == 1 }
+    false
 }
 
 fn usb_path(path: u64) -> str needs { std.Unsafe } {
@@ -475,9 +490,11 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>, mut unheard: Vec<Unheard>) ->
     let blocked: Vec<u64> = []
     let charging: Vec<u64> = []
     let silent: Vec<str> = []
+    let barred = false
     for target in usb_targets(head) {
         if seen.contains(target.key) { continue }
         if target.role.kind == "SharkEar" { continue }
+        if usb_barred(target.path) { barred = true; continue }
         if target.role.kind == "Shark" {
             // Listed as found and read once it speaks; what is known already stays.
             let d = usb_device(target)
@@ -523,9 +540,10 @@ fn scan_devices(demos: Snapshot, old: Vec<Device>, mut unheard: Vec<Unheard>) ->
         if opened.contains(usb_id) { continue }
         result.notice = "HID · ${hex_text(usb_id / 65536, 4)}:${hex_text(usb_id % 65536, 4)} · Không thể mở thiết bị"
     }
-    if !result.notice.is_empty() && !usb_allowed() {
+    if barred { result.notice = NEEDS_ACCESS }
+    if std.os.target() is .MacOs && !result.notice.is_empty() && !usb_allowed() {
         result.notice = NEEDS_ACCESS
-        if std.os.target() is .MacOs { let _ = Usb.ask_to_listen(1) }
+        let _ = Usb.ask_to_listen(1)
     }
     scan_keep(mut devices, silent, old)
     result.devices = mouse_merge_links(shark_drop_silent(move devices), old)

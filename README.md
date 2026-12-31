@@ -1,6 +1,6 @@
 # GearApp
 
-GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột và bàn phím gaming. Ứng dụng chạy cục bộ, không cần tài khoản, đọc và ghi thiết lập trực tiếp với thiết bị qua HID.
+GearApp là ứng dụng Windows, macOS và Linux để theo dõi, cấu hình chuột và bàn phím gaming. Ứng dụng chạy cục bộ, không cần tài khoản, đọc và ghi thiết lập trực tiếp với thiết bị qua HID.
 
 **[Tải bản mới nhất](https://github.com/Dino-VN/GearApp/releases/latest)**
 
@@ -28,6 +28,7 @@ GearApp là ứng dụng Windows và macOS để theo dõi, cấu hình chuột 
 | Windows 64-bit | `GearApp-…-windows-x64-setup.exe` |
 | macOS 14.4 trở lên, chip Apple | `GearApp-…-macos-arm64.dmg` |
 | macOS 14.4 trở lên, chip Intel | `GearApp-…-macos-x64.dmg` |
+| Linux 64-bit, từ Ubuntu 24.04, Fedora 40 hoặc Arch | `GearApp-…-linux-x64.AppImage` |
 
 Các file `GearApp-windows-x64.zip` và `.tar.gz` dành cho phần tự cập nhật, bạn không cần tải.
 
@@ -37,6 +38,15 @@ GearApp chưa có chữ ký số của Microsoft hay Apple nên hệ điều hà
 - **macOS:** mở GearApp một lần, rồi vào **System Settings → Privacy & Security** và chọn **Open Anyway**.
 
 Trên macOS, một số thiết bị còn cần quyền **Input Monitoring**. Vào **System Settings → Privacy & Security → Input Monitoring**, bật cho GearApp rồi mở lại ứng dụng.
+
+Trên Linux, cho phép tệp AppImage chạy (`chmod +x GearApp-*.AppImage`) rồi mở nó và chọn **Cài đặt**. GearApp được cài vào `~/.local/share/gearapp` trong thư mục của bạn, thêm biểu tượng vào menu ứng dụng và lệnh `gearapp` vào `~/.local/bin`, không cần mật khẩu. Cài xong có thể xóa tệp AppImage, các bản sau cập nhật ngay trong ứng dụng.
+
+- **Chạy nền:** đóng cửa sổ thì GearApp vẫn theo dõi pin và DPI, kể cả khi desktop không có khay hệ thống như GNOME. Mở lại từ menu ứng dụng; muốn thoát hẳn, bấm chuột phải vào biểu tượng trong menu rồi chọn **Thoát GearApp**.
+- **Pin trên thanh:** bấm **Thêm** ở **Cài đặt → Chung → Thanh trạng thái**. Với KDE Plasma 6 và Cinnamon, widget hiện ngay trên thanh; với GNOME 45 trở lên, đăng xuất rồi đăng nhập lại; với Noctalia 5.4 trở lên, chọn GearApp trong danh sách widget của thanh. Lăn chuột trên widget để đổi mức DPI. Cũng ở mục đó, tắt thiết bị nào thì thiết bị đó không hiện trên thanh nữa. Widget được cập nhật cùng ứng dụng.
+- **Phím tắt và script:** `gearapp --dpi next`, `gearapp --dpi 1600`, `gearapp --profile 2`, `gearapp --status` (JSON). Xem tất cả bằng `gearapp --help`. `--dpi 1600` chuyển sang mức có sẵn 1600 DPI; nếu không có, mức đang dùng được đổi thành 1600. Ví dụ với tệp cấu hình `hyprland.conf`: `bind = SUPER, F1, exec, gearapp --dpi next`.
+- **Quyền thiết bị:** Linux mặc định chỉ cho root cấu hình chuột và bàn phím. Bấm **Cấp quyền** trong GearApp và nhập mật khẩu quản trị một lần. GearApp thêm quy tắc udev `/etc/udev/rules.d/70-gearapp.rules`, chỉ cho các hãng được hỗ trợ.
+- **Khay hệ thống:** cần một thanh có tray, như KDE, Waybar (module `tray`), Noctalia, hoặc GNOME với tiện ích AppIndicator. Không có tray thì GearApp vẫn chạy nền.
+- **Gỡ:** chạy `~/.local/share/gearapp/app/setup --uninstall`. Các cài đặt vẫn nằm ở `~/.config/gearapp`.
 
 Bản macOS đã được chạy thử trên macOS 15 và 26, chưa thử được trên macOS 14. Máy dùng macOS 12 đến 14.3 tải [bản 2.1.7](https://github.com/Dino-VN/GearApp/releases/tag/v2.1.7), bản cuối cùng cho các hệ điều hành này.
 
@@ -175,9 +185,9 @@ bash scripts/test-all.sh              # chạy toàn bộ test
 - `src/models`: mô hình 3D, màu vỏ và ảnh của chuột
 - `assets/photos`: ảnh sản phẩm, tên file là `<dòng chuột>-<màu>.webp`. Ứng dụng tải ảnh từ thư mục này khi cần rồi giữ lại trên máy
 - `src/ui`: giao diện
-- `native`: phần C và Objective-C, chia theo `windows` (taskbar, thanh tiêu đề, lần mở đầu tiên), `macos` (menu bar) và `common` (dùng chung)
-- `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1) và [macOS](packaging/macos/build-dmg.sh)
-- `scripts/release.sh`: kiểm tra rồi phát hành một phiên bản bằng một lệnh; GitHub build và ký bản Windows, macOS
+- `native`: phần C và Objective-C, chia theo `windows` (taskbar, thanh tiêu đề, lần mở đầu tiên), `macos` (menu bar), `linux` (khay hệ thống, quyền thiết bị) và `common` (dùng chung)
+- `packaging`: tạo bộ cài cho [Windows](packaging/windows/build-setup.ps1), [macOS](packaging/macos/build-dmg.sh) và [Linux](packaging/linux/build-appimage.sh)
+- `scripts/release.sh`: kiểm tra rồi phát hành một phiên bản bằng một lệnh; GitHub build bản Windows, macOS, Linux và ký hai bản đầu
 
 ## Giấy phép
 

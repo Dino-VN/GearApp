@@ -164,6 +164,13 @@ fn banner_shown(s: State) -> bool { failure_shown(s) || s.update is .Available {
 
 fn failure_shown(s: State) -> bool { !s.message.is_empty() && s.message_error }
 
+fn access_head(s: State) -> str { tr(s, "Cấp quyền để GearApp mở thiết bị", "Let GearApp open your devices") }
+fn access_hint(s: State) -> str { tr(s, "Linux đang chặn chuột và bàn phím. Cấp quyền một lần bằng mật khẩu quản trị.", "Linux blocks your mouse and keyboard. Allow access once with an admin password.") }
+fn access_label(s: State) -> str { if s.asks_access { tr(s, "Đang chờ mật khẩu…", "Waiting for the password…") } else { tr(s, "Cấp quyền", "Allow access") } }
+
+/// Whether Linux keeps the devices from the app, and none is there to show.
+fn access_missing(s: State) -> bool { std.os.target() is .Linux && s.snapshot.notice == NEEDS_ACCESS && s.snapshot.devices.is_empty() }
+
 // `h` points of it show while it opens or closes.
 fn banner(s: State, h: f32, p: Palette, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(p.pale), clip_children: true })
@@ -172,7 +179,10 @@ fn banner(s: State, h: f32, p: Palette, mut v: ui.View<Msg>) {
         v.row("in", ui.Box { h: px(BANNER_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if failure_shown(s) {
                 icon(mut v, "i", .Alert, 15.0, p.deep)
-                if s.message == NEEDS_ACCESS {
+                if s.message == NEEDS_ACCESS && std.os.target() is .Linux {
+                    say_fill(mut v, "t", access_hint(s), 12.5, F_MED, p.deep)
+                    btn(mut v, "grant", access_label(s), p, .Hug, 26.0, .Run { effect: .GrantAccess })
+                } else if s.message == NEEDS_ACCESS {
                     say_fill(mut v, "t", tr(s, "macOS đang chặn thiết bị. Bật GearApp trong Giám sát đầu vào, rồi mở lại ứng dụng.", "macOS blocks your devices. Turn on GearApp in Input Monitoring, then reopen the app."), 12.5, F_MED, p.deep)
                     btn(mut v, "grant", tr(s, "Mở cài đặt", "Open settings"), p, .Hug, 26.0, .Run { effect: .GrantAccess })
                 } else { say_fill(mut v, "t", label_for(s, s.message), 12.5, F_MED, p.deep) }

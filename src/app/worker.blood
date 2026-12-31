@@ -412,7 +412,7 @@ fn run_hid(requests: std.sync.Channel<Request>, events: std.sync.Channel<HidEven
     }
 }
 
-enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str, prompt: str }, Report { report: Report, own: bool }, SendReports { own: bool } }
+enum UpdateJob { Check { manual: bool }, News, Install { release: gearapp.updater.ReleaseInfo, temp_dir: str, prompt: str }, Report { report: Report, own: bool }, SendReports { own: bool }, Access, Bar { bar: Bar } }
 
 enum UpdateEvent {
     Checked { release: Option<gearapp.updater.ReleaseInfo>, manual: bool }
@@ -428,6 +428,10 @@ enum UpdateEvent {
     NotKept { code: str }
     News { news: Option<News> }
     NewsFailed
+    /// `why` Linux still keeps the devices, or nothing.
+    Access { why: str }
+    /// Why the bar did not take the batteries, or nothing.
+    Bar { why: str }
 }
 
 fn fetch_news(version: str, temp: str) -> UpdateEvent needs { std.sys.Process, std.sys.Fs } {
@@ -467,6 +471,8 @@ fn run_updater(jobs: std.sync.Channel<UpdateJob>, events: std.sync.Channel<Updat
                 if end != .Waits { send_reports(reports, own) }
                 continue
             }
+            .Access => UpdateEvent.Access { why: grant_linux_access() }
+            .Bar { bar } => UpdateEvent.Bar { why: add_to_bar(bar) }
             .SendReports { own } => { send_reports(reports, own && gearapp.settings.may_report(prefs)); continue }
         }
         let _ = events.send(move event)

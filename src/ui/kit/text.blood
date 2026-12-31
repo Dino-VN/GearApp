@@ -12,7 +12,7 @@ fn on_linux() -> bool { std.os.target_os() == 0u8 }
 
 fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, if on_linux() { face } else { face - 16u8 }) }
 
-fn load_fonts(mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
+fn load_fonts<Msg>(mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
     if !on_linux() { return }
     for face in [F_REG, F_MED, F_SEMI, F_BOLD] { r.font(face, "Adwaita Sans") }
 }

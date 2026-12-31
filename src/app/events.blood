@@ -93,6 +93,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Dismiss => { s.message = ""; s.message_error = false }
         .Desktop { op } => legacy_switch(mut s, op)
         .SetPref { pref, on } => set_pref(mut s, pref, on)
+        .OnBar { unit } => hide_or_show(mut s, unit)
         .Threshold { percent } => {
             s.prefs.low_battery_threshold = percent
             s.effects.push(.SavePrefs)
@@ -122,7 +123,11 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hide => {
             stop_live(mut s)
             stop_recording(mut s)
-            if s.tray && s.prefs.run_in_background { s.hidden = true } else { cmds.quit() }
+            if !s.prefs.run_in_background || !(s.tray || on_linux() && !s.picture) { cmds.quit() } else {
+                s.hidden = true
+                // GNOME has no tray of its own.
+                if !s.tray { s.effects.push(.TellHidden) }
+            }
         }
         .Welcome { step, tour } => {
             s.welcome = step

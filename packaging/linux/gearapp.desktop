@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=GearApp
+Comment=Set up gaming mice and keyboards
+Comment[vi]=Tùy chỉnh chuột và bàn phím gaming
+Exec=gearapp
+Icon=gearapp
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=mouse;keyboard;dpi;rgb;macro;
+StartupWMClass=gearapp
+Actions=dpi;quit;
+
+[Desktop Action dpi]
+Name=Next DPI level
+Name[vi]=Mức DPI tiếp theo
+Exec=gearapp --dpi next
+
+[Desktop Action quit]
+Name=Quit GearApp
+Name[vi]=Thoát GearApp
+Exec=gearapp --quit

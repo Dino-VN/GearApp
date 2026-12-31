@@ -1,0 +1,47 @@
+/// Linux: the batteries on the bar of the desktop. The widgets are files beside the program, from packaging/linux/desktop. The
+/// desktop reads them there and nothing is copied, so an update of the app updates them too.
+namespace gearapp
+
+@derive(Copy, Eq)
+enum Bar { None, Noctalia, Plasma, Gnome, Cinnamon }
+
+/// Where the widgets are; nothing for a build that was not installed.
+fn desktop_folder() -> str needs { std.sys.Process, std.sys.Fs } {
+    let dir = "${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}/desktop"
+    if std.sys.Fs.exists(dir) ?? false { dir } else { "" }
+}
+
+/// The bar of the desktop that runs.
+fn find_bar() -> Bar needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if desktop_folder().is_empty() { return .None }
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if std.sys.Fs.exists("$run/noctalia-${std.sys.Env.var("WAYLAND_DISPLAY") ?? ""}.sock") ?? false { return .Noctalia }
+    bar_of(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "")
+}
+
+/// From XDG_CURRENT_DESKTOP, a list as "ubuntu:GNOME".
+fn bar_of(desktop: str) -> Bar {
+    for name in desktop.split(":") {
+        if name == "KDE" { return .Plasma }
+        if name == "GNOME" { return .Gnome }
+        if name == "X-Cinnamon" || name == "Cinnamon" { return .Cinnamon }
+    }
+    .None
+}
+
+fn bar_name(bar: Bar) -> str { match bar { .None => "", .Noctalia => "Noctalia", .Plasma => "Plasma", .Gnome => "GNOME", .Cinnamon => "Cinnamon" } }
+
+/// Returns why not, or nothing.
+fn add_to_bar(bar: Bar) -> str needs { std.sys.Process, std.sys.Fs } {
+    gearapp.updater.run_why(["sh", "${desktop_folder()}/bar.sh", "add", std.text.lower(bar_name(bar))])
+}
+
+/// What is said when it was added.
+fn bar_added(s: State) -> str {
+    match s.bar {
+        .Noctalia => tr(s, "Đã thêm vào Noctalia. Chọn GearApp trong danh sách widget của thanh.", "Added to Noctalia. Pick GearApp among the widgets of the bar.")
+        // It looks for extensions only when a session starts.
+        .Gnome => tr(s, "Đã thêm vào GNOME. Đăng xuất rồi đăng nhập lại để thấy.", "Added to GNOME. Log out and in again to see it.")
+        _ => tr(s, "Đã thêm vào thanh.", "Added to the bar.")
+    }
+}

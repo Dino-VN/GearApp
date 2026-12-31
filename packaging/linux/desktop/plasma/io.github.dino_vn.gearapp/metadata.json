@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "gearapp" }],
+        "Category": "System Information",
+        "Description": "Battery and DPI of your mouse and keyboard, from GearApp",
+        "Description[vi]": "Pin và DPI của chuột và bàn phím, từ GearApp",
+        "Icon": "gearapp",
+        "Id": "io.github.dino_vn.gearapp",
+        "License": "MIT",
+        "Name": "GearApp",
+        "Version": "1.0.0",
+        "Website": "https://github.com/Dino-VN/GearApp"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

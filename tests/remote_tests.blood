@@ -1,0 +1,101 @@
+namespace gearapp
+
+fn remote_mouse(id: str, name: str) -> Device {
+    let d = Device { id: id.clone(), name: name.clone(), kind: "mouse", online: true, rates: [1000] }
+    for pair in [("dpi_count", 3u64), ("dpi_0", 400), ("dpi_1", 800), ("dpi_2", 1600), ("active_dpi_index", 1), ("min_dpi", 50), ("max_dpi", 26000), ("profile_count", 2), ("battery", 50)] { d.n.insert(pair.0.clone(), pair.1) }
+    move d
+}
+
+fn remote_app(devices: Vec<Device>) -> (Core, State) {
+    let core = Core {}
+    core.real = Snapshot { devices: [d.clone() for d in devices] }
+    (move core, State { snapshot: Snapshot { devices: [d.clone() for d in devices] } })
+}
+
+test "a shortcut steps through the DPI levels" {
+    let (core, s) = remote_app([remote_mouse("a", "F1")])
+    assert core.remote(mut s, "DPI next\t", 0) == "DONE" && num(s.snapshot.devices[0], "active_dpi_index") == 2
+    // Again before the mouse was told: from there on, and round.
+    assert core.remote(mut s, "DPI next\t", 1) == "DONE" && num(s.snapshot.devices[0], "active_dpi_index") == 0
+    assert core.remote(mut s, "DPI prev\t", 2) == "DONE" && num(s.snapshot.devices[0], "active_dpi_index") == 2
+    // The last one goes out alone.
+    let out = core.writes.flush_due(1000 * MS)
+    assert out.len() == 1 && out[0].op == "SetActiveDpiStage" && out[0].args == "{\"stage_index\":2}"
+}
+
+test "a DPI takes its level, or changes the one in use" {
+    let (core, s) = remote_app([remote_mouse("a", "F1")])
+    assert core.remote(mut s, "DPI 400\t", 0) == "DONE" && num(s.snapshot.devices[0], "active_dpi_index") == 0
+    assert core.remote(mut s, "DPI 3200\t", 0) == "DONE"
+    assert num(s.snapshot.devices[0], "dpi_0") == 3200 && num(s.snapshot.devices[0], "dpi_1") == 800
+    assert core.remote(mut s, "DPI 99999\t", 0).starts_with("NO ") && num(s.snapshot.devices[0], "dpi_0") == 3200
+    for bad in ["DPI \t", "DPI much\t", "DPI 0\t", "DPI", "", "RUN rm\t"] { assert core.remote(mut s, bad, 0).starts_with("NO ") }
+}
+
+test "a profile by its number, unless changes wait" {
+    let (core, s) = remote_app([remote_mouse("a", "F1")])
+    assert core.remote(mut s, "PROFILE 0\t", 0).starts_with("NO ") && core.remote(mut s, "PROFILE 3\t", 0).starts_with("NO ")
+    assert core.remote(mut s, "PROFILE 1\t", 0) == "DONE" && core.writes.pending.is_empty()
+    assert core.remote(mut s, "PROFILE 2\t", 0) == "DONE" && num(s.snapshot.devices[0], "profile_index") == 1
+    let (other, t) = remote_app([remote_mouse("a", "F1")])
+    t.drafts.push(Draft { key: "k", request: Request { id: "a", op: "SetButtonBinding", args: "{}" } })
+    assert other.remote(mut t, "PROFILE 2\t", 0).starts_with("NO ") && num(t.snapshot.devices[0], "profile_index") == 0
+}
+
+test "the named device, and one that is awake first" {
+    let sleeping = remote_mouse("a", "F1")
+    sleeping.online = false
+    let (core, s) = remote_app([move sleeping, remote_mouse("b", "Dragonfly"), Device { id: "k", name: "Akko", kind: "keyboard", online: true }])
+    assert core.remote(mut s, "DPI next\t", 0) == "DONE" && num(s.snapshot.devices[1], "active_dpi_index") == 2
+    assert core.remote(mut s, "DPI next\tdragon", 0) == "DONE" && num(s.snapshot.devices[1], "active_dpi_index") == 0
+    assert core.remote(mut s, "DPI next\tf1", 0).ends_with("asleep") && num(s.snapshot.devices[0], "active_dpi_index") == 1
+    assert core.remote(mut s, "DPI next\tkeyboard", 0) == "NO no such device"
+}
+
+test "the status" {
+    let low = remote_mouse("a", "F1")
+    low.n.insert("battery", 9)
+    let (core, s) = remote_app([move low, Device { id: "k", name: "Akko", kind: "keyboard", online: true }])
+    let r = std.json.decode<RemoteStatus>(core.remote(mut s, "STATUS\n", 0))?
+    assert r.running && r.devices.len() == 2 && r.devices[0].dpi == .Some(800) && r.devices[0].level == .Some(2) && r.devices[0].levels == [400, 800, 1600]
+    assert r.devices[1].battery is .None && r.devices[1].dpi is .None && r.devices[1].profile is .None
+}
+
+@target(os: "linux")
+test "without a tray the app goes on, and says so" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Hide, mut cmds)
+    assert s.hidden && s.effects.contains(.TellHidden)
+    let t = State { tray: true }
+    update(mut t, .Hide, mut cmds)
+    assert t.hidden && !t.effects.contains(.TellHidden)
+    let u = State {}
+    u.prefs.run_in_background = false
+    update(mut u, .Hide, mut cmds)
+    assert !u.hidden
+}
+
+test "a picture ends the app" {
+    let s = State { picture: true }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Hide, mut cmds)
+    assert !s.hidden
+}
+
+test "the desktop that runs" {
+    assert bar_of("KDE") == .Plasma && bar_of("ubuntu:GNOME") == .Gnome && bar_of("X-Cinnamon") == .Cinnamon
+    assert bar_of("Hyprland") == .None && bar_of("") == .None && bar_of("GNOME-Flashback") == .None
+}
+
+test "a device that was taken off the bar" {
+    let (core, s) = remote_app([remote_mouse("a", "F1"), remote_mouse("b", "Dragonfly")])
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .OnBar { unit: "a" }, mut cmds)
+    assert s.effects.contains(.SavePrefs) && remote_status(s).devices[0].hidden && !remote_status(s).devices[1].hidden
+    // The wheel on the bar is for a mouse that is there, unless the other one is named.
+    assert core.remote(mut s, "DPI next\t", 0) == "DONE" && num(s.snapshot.devices[1], "active_dpi_index") == 2 && num(s.snapshot.devices[0], "active_dpi_index") == 1
+    assert core.remote(mut s, "DPI next\tf1", 0) == "DONE" && num(s.snapshot.devices[0], "active_dpi_index") == 2
+    update(mut s, .OnBar { unit: "a" }, mut cmds)
+    assert !remote_status(s).devices[0].hidden
+}

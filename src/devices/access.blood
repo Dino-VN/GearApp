@@ -1,0 +1,39 @@
+/// Linux lets only root talk to mice and keyboards. A rule of udev gives those of the supported brands to whoever sits at
+/// the computer; it goes into the system once, with the password of an administrator.
+namespace gearapp
+
+/// Every brand `usb_roles` knows. The two that others share with it are told apart by their product as well.
+const LINUX_BRANDS: [str; 14] = ["046D:*", "373B:*", "3554:*", "373E:*", "1D57:*", "09DA:*", "3151:*", "38EE:*", "39AB:*", "258A:*", "3837:*", "41E4:*", "320F:*", "0C45:*"]
+const LINUX_RULES_PATH: str = "/etc/udev/rules.d/70-gearapp.rules"
+
+/// The text of the rules: "0003:373B:11FE.0001" is how the system calls a device on USB, 0005 is Bluetooth.
+fn linux_rules() -> str {
+    let lines: Vec<str> = ["# GearApp: lets the person at this computer set up these mice and keyboards."]
+    for brand in LINUX_BRANDS { lines.push(linux_rule(brand)) }
+    // Borrowed from Apple by AULA and MCHOSE.
+    lines.push(linux_rule("05AC:024F.*"))
+    "${std.text.join(lines, "\n")}\n"
+}
+
+fn linux_rule(id: str) -> str { "KERNEL==\"hidraw*\", SUBSYSTEM==\"hidraw\", KERNELS==\"*:$id\", TAG+=\"uaccess\"" }
+
+/// Runs as root with the text and the place of the rules. The devices that are plugged in get them at once.
+const LINUX_RULES_SH: str = r#"set -e
+umask 022
+mkdir -p "$(dirname "$2")"
+printf %s "$1" > "$2.new"
+mv -f "$2.new" "$2"
+udevadm control --reload
+udevadm trigger --action=change --subsystem-match=hidraw
+udevadm settle --timeout=5 || true
+"#
+
+/// Asks for the password in a window of the desktop. Why it did not work, or nothing.
+fn grant_linux_access() -> str needs { std.sys.Process } {
+    gearapp.updater.run_why(["pkexec", "/bin/sh", "-c", LINUX_RULES_SH.clone(), "gearapp", linux_rules(), LINUX_RULES_PATH.clone()])
+}
+
+/// The same for a terminal, where the desktop has no window to ask for a password with.
+fn linux_access_command() -> str {
+    "printf '%s' '${linux_rules()}' | sudo tee $LINUX_RULES_PATH >/dev/null && sudo udevadm control --reload && sudo udevadm trigger --action=change --subsystem-match=hidraw"
+}

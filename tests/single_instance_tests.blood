@@ -99,3 +99,61 @@ test "the port of an app that is gone is not asked" {
         assert InstanceSys.gone(std.sys.Process.pid().to_u64()) == 0
     }
 }
+
+fn replaces(dir: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+    let .Primary { guard } = acquire_in(dir, false, true, true) else { return false }
+    guard.release()
+    true
+}
+
+@target(os: "linux")
+test "an installer ends the one that runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "ga")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let dir = t.path().clone()
+        let .Primary { guard } = acquire_in(dir, true, false) else { assert false; return }
+        let asked = false
+        scope {
+            let d = dir.clone()
+            let c = fork { replaces(d) }
+            for _ in 0..1000 {
+                let w = guard.wishes { _ => "" }
+                assert !w.show
+                if w.quit { asked = true; break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            guard.release()
+            assert std.tasks.Task.join_ok(move c)
+        }
+        assert asked
+    }
+}
+
+@target(os: "linux")
+test "a script gets its whole answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "ga")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let dir = t.path().clone()
+        assert call_in(dir, "STATUS\n") is .None
+        let .Primary { guard } = acquire_in(dir, true, false) else { assert false; return }
+        let long = "x"
+        for _ in 0..14 { long.push(long.clone()) }
+        let got = ""
+        scope {
+            let d = dir.clone()
+            let c = fork { call_in(d, "STATUS\n") ?? "" }
+            let asked = false
+            for _ in 0..1000 {
+                let w = guard.wishes { line => asked = line.starts_with("STATUS"); long.clone() }
+                assert !w.show && !w.quit
+                if asked { break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            got = std.tasks.Task.join_ok(move c)
+        }
+        assert got == long
+        guard.release()
+    }
+}

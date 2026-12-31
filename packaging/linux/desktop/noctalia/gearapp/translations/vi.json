@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "show_dpi": {
+      "description": "Chuột không có pin thì luôn hiện DPI.",
+      "label": "Hiện DPI cạnh mức pin"
+    }
+  }
+}

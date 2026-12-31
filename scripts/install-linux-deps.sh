@@ -13,11 +13,11 @@ if command -v apt-get >/dev/null 2>&1; then
   # The renderer embeds WGSL shaders with C23 #embed, which needs Clang 19+.
   clang=clang
   if apt-cache show clang-19 >/dev/null 2>&1; then clang=clang-19; fi
-  sudo apt-get install -yq --no-install-recommends "$clang" lld curl unzip libhidapi-dev libsodium-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxkbcommon-dev libwayland-dev libxcb1-dev pkg-config libvulkan1 mesa-vulkan-drivers
+  sudo apt-get install -yq --no-install-recommends "$clang" lld curl unzip libhidapi-dev libsodium-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev pkg-config libvulkan1 mesa-vulkan-drivers
 elif command -v pacman >/dev/null 2>&1; then
-  sudo pacman -S --needed clang lld curl unzip hidapi libsodium fontconfig freetype2 harfbuzz libxkbcommon wayland libxcb pkgconf vulkan-icd-loader
+  sudo pacman -S --needed clang lld curl unzip hidapi libsodium fontconfig freetype2 harfbuzz libxkbcommon wayland libxcb dbus pkgconf vulkan-icd-loader
 elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y clang lld curl unzip hidapi-devel libsodium-devel fontconfig-devel freetype-devel harfbuzz-devel libxkbcommon-devel wayland-devel libxcb-devel pkgconf-pkg-config vulkan-loader mesa-vulkan-drivers
+  sudo dnf install -y clang lld curl unzip hidapi-devel libsodium-devel fontconfig-devel freetype-devel harfbuzz-devel libxkbcommon-devel wayland-devel libxcb-devel dbus-devel pkgconf-pkg-config vulkan-loader mesa-vulkan-drivers
 else
   echo "Install the Linux development libraries with apt, pacman or dnf" >&2
   exit 1

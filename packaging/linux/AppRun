@@ -1,0 +1,93 @@
+#!/bin/sh
+# What starts when GearApp-*.AppImage is opened. The AppImage is the installer: it asks, puts GearApp into the folder of the
+# user, without a password, and starts it from there. After that the AppImage is not needed any more.
+#   (nothing)     ask to install unless the same or a newer version is there, then start it; see src/app/setup.blood
+#   --install     only install, even over a newer one, and print where the program is; for the updater of the app
+#   --portable    start from the AppImage and install nothing, to try a build
+#   --uninstall   remove the program again; the settings stay in ~/.config/gearapp
+set -eu
+umask 022
+here=$(dirname "$(readlink -f "$0")")
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+home=$data/gearapp
+app=$home/app
+entry=$data/applications/gearapp.desktop
+icon=$data/icons/hicolor/256x256/apps/gearapp.png
+link=$HOME/.local/bin/gearapp
+# The programs GearApp starts must not take themselves for this AppImage.
+unset APPIMAGE APPDIR ARGV0 OWD APPIMAGE_EXTRACT_AND_RUN
+
+# On the screen as well, since nobody sees the terminal of a double click.
+fail() {
+  echo "GearApp: $1" >&2
+  if [ "$quiet" = no ]; then notify-send -a GearApp "GearApp" "$1" 2>/dev/null || true; fi
+  exit 1
+}
+refresh() {
+  update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+  gtk-update-icon-cache -q -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+}
+
+install_app() {
+  mkdir -p "$home" || fail "cannot write to $home"
+  new=$home/app.new.$$
+  trap 'rm -rf "$new"' EXIT
+  rm -rf "$new"
+  cp -R "$here/app" "$new" || fail "cannot write to $home"
+  # The one that runs is not disturbed: the window of the installer ended it, and the updater of the app restarts itself.
+  # To remove it with once the AppImage is gone: setup --uninstall.
+  cp "$here/AppRun" "$new/setup"
+  "$new/gearapp" --probe >/dev/null || fail "this version does not start on this computer, so nothing was changed"
+  rm -rf "$home/app.old"
+  if [ -e "$app" ]; then mv "$app" "$home/app.old"; fi
+  if ! mv "$new" "$app"; then
+    if [ -e "$home/app.old" ]; then mv "$home/app.old" "$app"; fi
+    fail "cannot write to $home"
+  fi
+  rm -rf "$home/app.old"
+  trap - EXIT
+
+  mkdir -p "$(dirname "$entry")" "$(dirname "$icon")" "$(dirname "$link")"
+  cp "$here/gearapp.png" "$icon"
+  # Signs with a meaning of their own in an entry are marked, as in src/app/autostart.blood.
+  quoted=$(printf %s "$app/gearapp" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+  while IFS= read -r line; do
+    case $line in Exec=*) printf 'Exec="%s"%s\n' "$quoted" "${line#Exec=gearapp}" ;; *) printf '%s\n' "$line" ;; esac
+  done < "$here/gearapp.desktop" > "$entry.new"
+  mv "$entry.new" "$entry"
+  # A program of the same name that is not ours stays.
+  if [ "$(readlink "$link" 2>/dev/null)" = "$app/gearapp" ] || { [ ! -L "$link" ] && [ ! -e "$link" ]; }; then ln -sfn "$app/gearapp" "$link"; fi
+  # The widget came with the app.
+  sh "$app/desktop/bar.sh" reload || true
+  refresh
+}
+
+quiet=no
+case ${1:-} in
+  --install) quiet=yes; install_app; echo "$app/gearapp"; exit ;;
+  --portable) shift; exec "$here/app/gearapp" "$@" ;;
+  --probe | --check) exec "$here/app/gearapp" "$@" ;;
+  --uninstall)
+    if [ -x "$app/gearapp" ]; then "$app/gearapp" --quit || fail "GearApp is still running: quit it first"; fi
+    if [ "$(readlink "$link" 2>/dev/null)" = "$app/gearapp" ]; then rm -f "$link"; fi
+    # It would start a program that is gone.
+    start=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/gearapp.desktop
+    if grep -qF "$app/gearapp" "$start" 2>/dev/null; then rm -f "$start"; fi
+    if [ -e "$app/desktop/bar.sh" ]; then sh "$app/desktop/bar.sh" remove || true; fi
+    rm -rf "$home" "$entry" "$icon"
+    refresh
+    exit ;;
+esac
+
+mine=$(cat "$here/app/version")
+there=$(cat "$app/version" 2>/dev/null || true)
+if [ ! -x "$app/gearapp" ] || { [ "$there" != "$mine" ] && [ "$(printf '%s\n' "$there" "$mine" | sort -V | tail -n 1)" = "$mine" ]; }; then
+  code=0
+  GEARAPP_INSTALLER=$here/AppRun GEARAPP_INSTALLED=$there "$here/app/gearapp" --setup || code=$?
+  case $code in
+    0) ;;
+    3) exit 0 ;;
+    *) fail "cannot open a window. GearApp needs a Vulkan driver. To install without a window, run this file with --install" ;;
+  esac
+fi
+exec "$app/gearapp" "$@"

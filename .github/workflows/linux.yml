@@ -1,0 +1,68 @@
+name: Linux build
+# By hand, before a release: builds the AppImage, then installs and starts it on another machine. Publishes nothing: the
+# files are kept with the run. The tests for Linux are those of ci.yml.
+#   gh workflow run linux.yml --ref v2
+# On its own only when the packaging changes, to see that it still works. That build has no key, so it is not a release.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &files [native/linux/**, packaging/linux/**, .github/workflows/linux.yml]
+  push:
+    branches: [v2]
+    paths: *files
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # The oldest system it runs on is as old as this one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
+      - name: Install the C libraries
+        run: sh scripts/install-linux-deps.sh
+      - name: Build and package
+        env:
+          GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}
+        run: |
+          # A pull request from a fork gets no secrets.
+          if [ -z "$GEARAPP_MODEL_KEY" ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then GEARAPP_MODEL_KEY="$(printf '0%.0s' $(seq 64))"; export GEARAPP_MODEL_KEY; fi
+          bash packaging/linux/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GearApp-linux-x64
+          if-no-files-found: error
+          path: |
+            dist/GearApp-*-linux-x64.AppImage
+            dist/GearApp-linux-x64.AppImage
+
+  start:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GearApp-linux-x64
+          path: app
+      - name: Install and start the app
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libvulkan1 mesa-vulkan-drivers libxkbcommon0 libharfbuzz0b libfontconfig1 libfreetype6 libwayland-client0 libdbus-1-3 libxcb1 libudev1
+          bash packaging/linux/smoke.sh app/GearApp-linux-x64.AppImage shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-linux-${{ matrix.os }}
+          path: shots

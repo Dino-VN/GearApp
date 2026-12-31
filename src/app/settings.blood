@@ -30,7 +30,7 @@ pub struct AppSettings {
     pub taskbar_left: bool = false
     /// The units (see `unit_id`) of the devices in the order of the tray menu and the taskbar. Others follow.
     pub device_order: Vec<str> = []
-    /// Devices that only the panel behind the "more" button shows, not the taskbar itself.
+    /// Devices that only the panel behind the "more" button shows, not the taskbar itself. Linux: not on the bar of the desktop.
     pub strip_hidden: Vec<str> = []
     /// 30, 60 or 360. 0: a file of an older version, which only knew hours.
     pub update_check_minutes: u32 = 0

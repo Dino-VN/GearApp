@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "show_dpi": {
+      "description": "A mouse without a battery always shows it.",
+      "label": "Show the DPI beside the battery"
+    }
+  }
+}
