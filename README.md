@@ -144,7 +144,7 @@ AULA và MCHOSE dùng được cả qua dây lẫn đầu thu 2.4 GHz.
 
 **Mới.** Phần ghi vào thiết bị mới chạy với thiết bị mô phỏng, chưa thử trên máy thật.
 
-- Bàn phím Akko, MonsGeek và AULA, trừ F68
+- Bàn phím Akko, MonsGeek, AULA trừ F68, và MCHOSE UT98, G98 V2
 - Chuột ATK, VXE, MAD R, và Attack Shark X11, X11 SE, X3, R6, R5 Ultra
 - Có thể xuất macro ra tệp để chia sẻ và nhập từ tệp
 

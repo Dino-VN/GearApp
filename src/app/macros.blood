@@ -433,6 +433,8 @@ enum MacroFit {
     Crowded { need: u64, room: u64 }
     /// The device does not play this mode.
     Mode
+    /// The keyboard cannot stop a macro with the key that started it.
+    Stop
     /// It counts only this far.
     Often { most: u64 }
     /// It waits no longer than this between two steps.
@@ -450,7 +452,8 @@ fn macro_fit(lib: MacroLibrary, d: Device, m: Macro) -> MacroFit {
         return .Fits
     }
     if table_macros(d) {
-        if m.mode == PLAY_TIMES && m.times > 255 { return .Often { most: 255 } }
+        if !table_plays(d, m.mode) { return .Stop }
+        if m.mode == PLAY_TIMES && m.times > table_times(d) { return .Often { most: table_times(d) } }
         let room = table_space(d)
         for slot in 0..macro_room(d) {
             if macro_owner(lib, d, slot) == m.id { continue }

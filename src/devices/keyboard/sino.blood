@@ -144,7 +144,8 @@ fn sino_query(mut l: SinoLink, cmd: u8, ms: i32) -> Vec<u8> needs { KbPort } {
     []
 }
 
-fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Vec<u8> needs { KbPort } {
+/// `told` is the command the answer names, 0 for that of the question.
+fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64, told: u8 = 0) -> Vec<u8> needs { KbPort } {
     if l.wrote { KbPort.wait(500); l.wrote = false }
     for turn in 0..tries {
         if turn > 0 { KbPort.wait(100 * turn.to_i64()) }
@@ -155,7 +156,7 @@ fn sino_air_read(mut l: SinoLink, cmd: u8, sub: u8, size: u64, tries: u64) -> Ve
         for _ in 0..160u64 {
             let r = sino_next(mut l, 650)
             if r.is_empty() { break }
-            if r[1] != cmd { continue }
+            if r[1] != (if told == 0 { cmd } else { told }) { continue }
             KbPort.tell(sino_state(r))
             if r[2] >= 128 { break }
             let total = r[2].to_u64()
@@ -391,8 +392,8 @@ fn sino_defaults(mut d: Device, model: SinoModel) {
     d.n.insert("max_brightness", model.bright)
     d.n.insert("per_key_rgb_mode", sino_custom(model))
     d.n.insert("polling_rate_hz", 1000)
-    // The F68 is of another generation.
-    d.n.insert("supports_macros", if mchose || model.proto == "AulaF68" { 0 } else { 1 })
+    // The F68 is of another generation, and of MCHOSE only the memory of these two is known.
+    d.n.insert("supports_macros", if (mchose && !(model.name is "MCHOSE UT98" | "MCHOSE G98 V2")) || model.proto == "AulaF68" { 0 } else { 1 })
     d.rates = if mchose && !nine { [250, 500, 1000] } else { [1000] }
     if mchose {
         d.n.insert("min_speed", if nine { 0 } else { 1 })
