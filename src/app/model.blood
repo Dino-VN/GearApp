@@ -48,6 +48,10 @@ struct State {
     faults: Vec<Fault> = []
     window_manager: bool = false
     maximized: bool = false
+    /// The desktop insists on a title bar of its own above ours, with the window buttons in it.
+    framed: bool = false
+    buttons: WindowButtons = WindowButtons {}
+    look: DesktopLook = DesktopLook {}
     /// Whether a tray icon exists, see `run_tray`. Without one, starting the app again brings the window back.
     tray: bool = false
     /// Draws one picture: its end comes as a closed window, which then has to end the app.

@@ -127,9 +127,12 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if core.relaunch { break }
         load_backdrop(mut s, mut r)
         let was_maximized = s.maximized
+        let was_framed = s.framed
+        let was_managed = s.window_manager
         run_window_ops(mut s)
-        if s.maximized != was_maximized { changed = true }
+        if s.maximized != was_maximized || s.framed != was_framed || s.window_manager != was_managed { changed = true }
         s.now_ms = (now - started) / MS
+        if std.os.target() is .Linux && !o.picture && follow_desktop(mut s, mut r) { changed = true }
         if lab_turn(mut s) { changed = true }
         if side_turn(mut s) { changed = true }
         if desk_turn(mut s) { changed = true }

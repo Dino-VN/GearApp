@@ -1,7 +1,7 @@
 // Minimise, maximise and move for the title bar buttons. Blood's ui has no API for these. On Windows
 // native/windows/titlebar.c takes the native caption away and carries them out. On X11 the
 // window manager is asked through a short connection of its own; the active window is the one just clicked.
-// Wayland offers no way in from outside: there "maximise" toggles full screen and "minimise" is hidden.
+// On Wayland native/linux/frame.c does it from within.
 namespace gearapp
 
 const WIN_MIN: u64 = 0
@@ -25,6 +25,12 @@ extern service WindowSys {
     fn send_event(xcb: u64, propagate: u8, window: u32, mask: u32, @ptr event: [u32]) -> u32 = "xcb_send_event";
     fn flush(xcb: u64) -> i32 = "xcb_flush";
     fn free(reply: u64) = "free";
+    // Wayland, see native/linux/frame.c.
+    fn state() -> i32 = "gearapp_window_state";
+    fn op(op: u64) = "gearapp_window_op";
+    // The look of the desktop, on X11 too.
+    fn stamp(paths: [u8]) -> u64 = "gearapp_window_stamp";
+    fn glyph(path: [u8], mut out: [u8], side: u64) -> i32 = "gearapp_window_glyph";
 }
 
 @target(os: "windows")
@@ -56,6 +62,17 @@ fn run_window_ops(mut s: State) needs { WindowSys, TitleBarSys, TraySys, std.Uns
         // Its own title bar buttons do the rest.
         for op in std.mem.take(mut s.window_ops) { if op == WIN_FRONT { TraySys.front() } }
         return
+    }
+    if std.os.target() is .Linux {
+        let now = WindowSys.state()
+        if now != 0 {
+            s.window_manager = true
+            s.framed = now & 2 != 0
+            s.maximized = now & 4 != 0
+            // A hidden window does not exist there.
+            for op in std.mem.take(mut s.window_ops) { if !s.hidden { WindowSys.op(op) } }
+            return
+        }
     }
     s.window_manager = on_x11()
     if s.window_ops.is_empty() { return }
@@ -124,4 +141,200 @@ fn x11_op(xcb: u64, op: u64) needs { WindowSys, std.Unsafe } {
     // Client message (33) with 32-bit data, to the root's SubstructureRedirect | SubstructureNotify listeners.
     let event = [33u32 | (32 << 8), window, x11_atom(xcb, kind), data[0], data[1], data[2], data[3], data[4]]
     let _ = WindowSys.send_event(xcb, 0, root, 0x180000, event)
+}
+
+/// Linux: which window buttons there are and on which side, as the desktop has it for its other windows.
+struct WindowButtons {
+    left: Vec<u64> = []
+    right: Vec<u64> = [WIN_MIN, WIN_MAX, WIN_CLOSE]
+}
+
+/// The way of GTK, "close,minimize:maximize": the left side, then the right one. What is no button of ours is left out.
+fn gtk_buttons(text: str) -> Option<WindowButtons> {
+    let sides = text.trim().replace("'", "").replace("\"", "").split(":")
+    if sides.len() != 2 { return .None }
+    let out = WindowButtons { right: [] }
+    for i in 0..2u64 {
+        for name in sides[i].split(",") {
+            let op = match name.trim() { "minimize" => WIN_MIN, "maximize" => WIN_MAX, "close" => WIN_CLOSE, _ => continue }
+            if i == 0 { out.left.push(op) } else { out.right.push(op) }
+        }
+    }
+    .Some(out)
+}
+
+/// The value of a key in a file of sections, as kwinrc and settings.ini.
+fn ini_value(text: str, section: str, key: str) -> Option<str> {
+    let inside = false
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("[") { inside = line == "[$section]"; continue }
+        if !inside { continue }
+        let at = line.find("=") ?? continue
+        if line[0..at].trim() == key { return .Some(line[at + 1..].trim().clone()) }
+    }
+    .None
+}
+
+/// One side in the way of KDE, a letter for each button: I minimises, A maximises, X closes.
+fn kde_side(letters: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in std.bytes.of_str(letters) {
+        if c == 73 { out.push(WIN_MIN) } else if c == 65 { out.push(WIN_MAX) } else if c == 88 { out.push(WIN_CLOSE) }
+    }
+    out
+}
+
+/// A side that was never changed is not in the file.
+fn kde_buttons(kwinrc: str) -> WindowButtons {
+    let group = "org.kde.kdecoration2"
+    WindowButtons { left: kde_side(ini_value(kwinrc, group, "ButtonsOnLeft") ?? "MS"), right: kde_side(ini_value(kwinrc, group, "ButtonsOnRight") ?? "HIAX") }
+}
+
+fn config_folder() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config" }
+
+fn on_kde() -> bool needs { std.sys.Env } { bar_of(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "") == .Plasma }
+
+/// A setting of GTK: from GNOME's settings, which COSMIC and others keep up to date, or from the files of GTK.
+fn gtk_setting(group: str, key: str, in_file: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let out: Vec<str> = []
+    if gearapp.updater.run_ok(["gsettings", "get", "$group", "$key"]) is .Some(said) { out.push(said.trim().replace("'", "")) }
+    for version in ["4", "3"] {
+        let text = std.sys.Fs.read_text("${config_folder()}/gtk-$version.0/settings.ini") ?? continue
+        if ini_value(text, "Settings", in_file) is .Some(value) { out.push(value) }
+    }
+    out
+}
+
+fn find_window_buttons() -> WindowButtons needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if on_kde() { return kde_buttons(std.sys.Fs.read_text("${config_folder()}/kwinrc") ?? "") }
+    for text in gtk_setting("org.gnome.desktop.wm.preferences", "button-layout", "gtk-decoration-layout") {
+        if gtk_buttons(text) is .Some(found) { return found }
+    }
+    WindowButtons {}
+}
+
+fn find_icon_theme() -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if on_kde() { return ini_value(std.sys.Fs.read_text("${config_folder()}/kdeglobals") ?? "", "Icons", "Theme") ?? "breeze" }
+    for name in gtk_setting("org.gnome.desktop.interface", "icon-theme", "gtk-icon-theme-name") { if !name.is_empty() { return name.clone() } }
+    ""
+}
+
+/// Where icon themes are, the ones of the user first.
+fn icon_folders() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let out = ["${std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"}/icons", "$home/.icons"].to_vec()
+    for dir in (std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") {
+        if !dir.is_empty() { out.push("$dir/icons") }
+    }
+    out
+}
+
+fn glyph_names() -> Vec<str> { ["window-minimize-symbolic", "window-maximize-symbolic", "window-close-symbolic", "window-restore-symbolic"].to_vec() }
+
+/// The files of `glyph_names` in a theme or in the ones it builds on. All from the same one, so that they fit together; one without
+/// a picture for restoring has that for maximising there. Nothing when no theme has them.
+fn theme_glyphs(theme: str, folders: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let chain = [theme.clone()].to_vec()
+    let at: u64 = 0
+    while at < chain.len() && at < 16 {
+        let name = chain[at].clone()
+        at += 1
+        if name.is_empty() || name.contains("/") { continue }
+        let homes: Vec<str> = []
+        let index = ""
+        for folder in folders {
+            if !(std.sys.Fs.exists("$folder/$name") ?? false) { continue }
+            homes.push("$folder/$name")
+            if index.is_empty() { index = std.sys.Fs.read_text("$folder/$name/index.theme") ?? "" }
+        }
+        for one in (ini_value(index, "Icon Theme", "Inherits") ?? "").split(",") { if !chain.contains(one.trim()) { chain.push(one.trim().clone()) } }
+        let places: Vec<str> = []
+        let listed = ini_value(index, "Icon Theme", "Directories") ?? ""
+        // Drawn for the size used here, then for any, then the rest.
+        for rank in 0..3u64 {
+            for one in listed.split(",") {
+                let dir = one.trim()
+                if dir.is_empty() || dir.contains("@") { continue }
+                let own = if dir.starts_with("16") || dir.ends_with("/16") { 0u64 } else if dir.contains("scalable") || dir.contains("symbolic") { 1 } else { 2 }
+                if own == rank { places.push(dir.clone()) }
+            }
+        }
+        let out: Vec<str> = []
+        for glyph in glyph_names() {
+            let found = ""
+            for home in homes { for place in places { if found.is_empty() && (std.sys.Fs.exists("$home/$place/$glyph.svg") ?? false) { found = "$home/$place/$glyph.svg" } } }
+            if found.is_empty() && out.len() == 3 { found = out[1].clone() }
+            if found.is_empty() { break }
+            out.push(found)
+        }
+        if out.len() == 4 { return out }
+    }
+    []
+}
+
+/// What the window buttons take from the desktop, looked at again when its settings change.
+struct DesktopLook {
+    next: u64 = 0
+    stamp: u64 = 0
+    files: Vec<str> = []
+    /// As `glyph_names`, for the light and the dark theme. Empty: ours are drawn.
+    light: Vec<ui.ImageId> = []
+    dark: Vec<ui.ImageId> = []
+}
+
+fn DesktopLook.glyph(l: DesktopLook, op: u64, maximized: bool, dark: bool) -> Option<ui.ImageId> {
+    let from = if dark { l.dark } else { l.light }
+    let at: u64 = if op == WIN_MIN { 0 } else if op == WIN_CLOSE { 2 } else if maximized { 3 } else { 1 }
+    if at < from.len() { .Some(from[at]) } else { .None }
+}
+
+// Twice the size on the screen: right for a scale of 2, and half of it is even for 1.
+const GLYPH_SIDE: u64 = 32
+
+fn tinted(cover: [u8], rgb: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(cover.len() * 4)
+    for a in cover {
+        for shift in [16u32, 8, 0] { out.push(((rgb >> shift) & 255).to_u8()) }
+        out.push(a)
+    }
+    out
+}
+
+/// Returns whether something changed. The settings are files, so once a second it is enough to see whether those are newer.
+fn follow_desktop(mut s: State, mut r: ui.app.Runner<u8, Msg>) -> bool needs { WindowSys, ui.WindowHost, std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if s.now_ms < s.look.next { return false }
+    s.look.next = s.now_ms + 1000
+    let config = config_folder()
+    // The first is a folder: its file is replaced with each change.
+    let stamp = WindowSys.stamp(std.bytes.of_str("$config/dconf\n$config/kwinrc\n$config/kdeglobals\n$config/gtk-4.0/settings.ini\n$config/gtk-3.0/settings.ini"))
+    if stamp == s.look.stamp { return false }
+    let files = theme_glyphs(find_icon_theme(), icon_folders())
+    if files != s.look.files {
+        let light: Vec<ui.ImageId> = []
+        let dark: Vec<ui.ImageId> = []
+        let covers: Vec<Vec<u8>> = []
+        for file in files {
+            let cover = Vec.filled<u8>(GLYPH_SIDE * GLYPH_SIDE, 0)
+            if WindowSys.glyph(std.bytes.of_str(file), mut cover, GLYPH_SIDE) == 1 { covers.push(cover) }
+        }
+        if covers.len() == 4 {
+            // Those of before are drawn over.
+            let (old_light, old_dark) = (s.look.light.clone(), s.look.dark.clone())
+            let there = r.with_window(0) { mut w =>
+                for i in 0..covers.len() {
+                    // The colours of `Palette.sub`.
+                    light.push(w.replace_image(if i < old_light.len() { old_light[i] } else { ui.ImageId.none() }, tinted(covers[i], 0x405853), GLYPH_SIDE, GLYPH_SIDE))
+                    dark.push(w.replace_image(if i < old_dark.len() { old_dark[i] } else { ui.ImageId.none() }, tinted(covers[i], 0xccdbd6), GLYPH_SIDE, GLYPH_SIDE))
+                }
+            }
+            if !there { return false }
+        }
+        s.look.files = files
+        s.look.light = light
+        s.look.dark = dark
+    }
+    s.buttons = find_window_buttons()
+    s.look.stamp = stamp
+    true
 }

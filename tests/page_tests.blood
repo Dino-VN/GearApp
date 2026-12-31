@@ -27,6 +27,54 @@ fn page_mouse() -> State {
     move s
 }
 
+test "the window buttons are where the desktop has them" {
+    provide { ui.WindowHost } {
+        let native = std.os.target() is .MacOs
+        for (layout, framed, left, right) in [(":minimize,maximize,close", false, false, true), ("close,minimize:", false, true, false), ("close:maximize", false, true, true), (":close", true, false, false)] {
+            let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
+            let sh = ui.Window.headless(.Light)
+            defer sh.close()
+            let s = page_mouse()
+            s.framed = framed
+            s.buttons = gtk_buttons(layout) ?? WindowButtons {}
+            let _ = w.step_host_with(s, mut sh, page_draw)
+            assert w.rect_of(node_id("page/header/in/gear")) is .Some(_)
+            assert (w.rect_of(node_id("page/header/in/window-left")) is .Some(_)) == (left && !native)
+            assert (w.rect_of(node_id("page/header/in/window")) is .Some(_)) == (right && !native)
+        }
+    }
+}
+
+test "the layouts of GTK and KDE are read" {
+    let .Some(gtk) = gtk_buttons("'close,appmenu:minimize,maximize'\n") else { assert false; return }
+    assert gtk.left == [WIN_CLOSE] && gtk.right == [WIN_MIN, WIN_MAX]
+    assert gtk_buttons("") is .None
+    let usual = kde_buttons("")
+    assert usual.left.is_empty() && usual.right == [WIN_MIN, WIN_MAX, WIN_CLOSE]
+    let mac = kde_buttons("[Windows]\nButtonsOnLeft=A\n[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=HS\n")
+    assert mac.left == [WIN_CLOSE, WIN_MIN, WIN_MAX] && mac.right.is_empty()
+}
+
+fn put_file(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "") ?? ()
+    std.sys.Fs.write_atomic(path, text) ?? ()
+}
+
+test "the icons of the window buttons come from one theme, or from the ones it builds on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gearapp-icons")?
+        defer { std.r#test.TempDir.close(move t) ?? () }
+        let root = t.path().clone()
+        put_file("$root/Mine/index.theme", "[Icon Theme]\nInherits=Base, hicolor\nDirectories=scalable/actions\n")
+        put_file("$root/Mine/scalable/actions/window-close-symbolic.svg", "x")
+        put_file("$root/Base/index.theme", "[Icon Theme]\nDirectories=actions/24,actions/16\n")
+        for size in ["24", "16"] { for name in ["minimize", "maximize", "close"] { put_file("$root/Base/actions/$size/window-$name-symbolic.svg", "x") } }
+        let at = "$root/Base/actions/16/window"
+        assert theme_glyphs("Mine", [root.clone()]) == ["$at-minimize-symbolic.svg", "$at-maximize-symbolic.svg", "$at-close-symbolic.svg", "$at-maximize-symbolic.svg"]
+        assert theme_glyphs("Other", [root.clone()]).is_empty()
+    }
+}
+
 test "the error reports scroll, wrap their text, and show errors" {
     provide { ui.WindowHost } {
         let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
