@@ -292,21 +292,21 @@ test "the page of the lights turns a lamp at the nose into sight, and back after
     let d = Device { name: "ATK X1 Ultra Max 2.0", online: true }
     d.n.insert("has_dpi_led", 1)
     s.picks.insert("mouse", 4)
-    show_lamp(mut s, d)
+    show_lamp(mut s, lamp_ahead(d))
     assert view_active(s.model, VIEW_TOP)
     s.picks.insert("mouse", 0)
-    show_lamp(mut s, d)
+    show_lamp(mut s, lamp_ahead(d))
     assert view_active(s.model, VIEW_THREE_QUARTER) && s.model.before is .None
     // A view chosen by hand stays.
     s.picks.insert("mouse", 4)
-    show_lamp(mut s, d)
+    show_lamp(mut s, lamp_ahead(d))
     set_view(mut s.model, VIEW_SIDE)
     s.picks.insert("mouse", 0)
-    show_lamp(mut s, d)
+    show_lamp(mut s, lamp_ahead(d))
     assert view_active(s.model, VIEW_SIDE)
     d.name = "ATK Z1 Pro"
     s.picks.insert("mouse", 4)
-    show_lamp(mut s, d)
+    show_lamp(mut s, lamp_ahead(d))
     assert view_active(s.model, VIEW_SIDE)
 }
 

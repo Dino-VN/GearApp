@@ -26,7 +26,7 @@ fn mouse_sensor(s: State, d: Device, mut v: ui.View<Msg>) {
     let logitech = flag(d, "is_logitech")
     let hz = num(d, "polling_rate_hz")
     if !d.rates.is_empty() { group(mut v, "polling", true, p) { mut v =>
-        section_head(mut v, "head", tr(s, "Tần số gửi tín hiệu", "Polling rate"), .Some(help_msg(HELP_HZ)), "${group_digits(hz)} Hz", p)
+        section_head(mut v, "head", tr(s, "Tần số gửi tín hiệu", "Polling rate"), .Some(help_msg(HELP_HZ)), "${local_digits(s, hz)} Hz", p)
         polling_segments(d, w, p, mut v)
         say(mut v, "note", polling_note(s, d), 12.0, F_REG, p.mut_text)
         if hz >= 4000 && !is_wired(d) {

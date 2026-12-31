@@ -156,8 +156,8 @@ fn kb_changed(d: Device, layer: bool) -> Vec<u64> {
 }
 
 fn kb_badge(d: Device, slot: u64) -> str {
-    let c = kb_magnet(d, slot)
-    match c.mode {
+    let k = "keys.$slot"
+    match num(d, "$k.mode") {
         2 => return "DKS"
         3 => return "MT"
         4 | 5 => return "TGL"
@@ -166,6 +166,6 @@ fn kb_badge(d: Device, slot: u64) -> str {
     }
     if kb_bound(d, slot, false) != kb_factory(d, slot, false) { return "Gán phím" }
     // Values that do nothing in this mode, like the Rapid Trigger distances while it is off, do not count.
-    let factory = c.actuation_um10 == 200 && c.release_um10 == 200 && !c.rapid_trigger && c.bottom_deadzone_um10 == 30 && c.top_deadzone_um10 == 0
+    let factory = num(d, "$k.actuation_um10") == 200 && num(d, "$k.release_um10") == 200 && !flag(d, "$k.rapid_trigger") && num(d, "$k.bottom_deadzone_um10") == 30 && num(d, "$k.top_deadzone_um10") == 0
     if factory { "" } else { "Tùy chỉnh" }
 }

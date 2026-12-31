@@ -402,8 +402,8 @@ fn macro_row(s: State, m: Macro, i: u64, r: MacroRow, count: u64, w: f32, p: Pal
                     macro_number(s, mut v, "wait", tr(s, "Nghỉ", "Wait"), "ms", .Wait, r.wait, p)
                 }
                 v.space()
-                btn_icon(mut v, "up", .ArrowUp, tr(s, "Lên", "Up"), 28.0, 15.0, if i > 0 { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: true }))
-                btn_icon(mut v, "down", .ArrowDown, tr(s, "Xuống", "Down"), 28.0, 15.0, if i + 1 < count { p.sub } else { p.tick }, p.pale, p, macro_send(.Move { up: false }))
+                if i > 0 { btn_icon(mut v, "up", .ArrowUp, tr(s, "Lên", "Up"), 28.0, 15.0, p.sub, p.pale, p, macro_send(.Move { up: true })) } else { btn_icon_off(mut v, "up", .ArrowUp, 28.0, 15.0, p) }
+                if i + 1 < count { btn_icon(mut v, "down", .ArrowDown, tr(s, "Xuống", "Down"), 28.0, 15.0, p.sub, p.pale, p, macro_send(.Move { up: false })) } else { btn_icon_off(mut v, "down", .ArrowDown, 28.0, 15.0, p) }
                 btn_icon(mut v, "copy", .Copy, tr(s, "Sao chép bước", "Copy step"), 28.0, 15.0, p.sub, p.pale, p, macro_send(.CopySteps { all: false }))
                 btn_icon(mut v, "drop", .Trash, tr(s, "Xóa bước", "Delete step"), 28.0, 15.0, p.danger, p.pale, p, macro_send(.Drop))
             }
@@ -499,14 +499,7 @@ fn macro_save_bar(s: State, m: Macro, w: f32, side: f32, p: Palette, mut v: ui.V
         v.row("in", ui.Box { h: px(APPLY_H), align: .Center, gap: 8.0, pad: ui.Insets { left: side + 1.0, top: 0.0, right: side, bottom: 0.0 } }) { mut v =>
             say_fill(mut v, "n", if any { tr(s, "Chưa lưu", "Not saved") } else { tr(s, "Đã lưu", "Saved") }, 13.0, if any { F_SEMI } else { F_REG }, mix(p.mut_text, p.deep, t))
             if any { btn(mut v, "back", tr(s, "Bỏ thay đổi", "Discard"), p, .Hug, 34.0, macro_send(.Discard)) }
-            let go = v.style(ui.Style {
-                radius: 8.0, bg: .Some(mix(p.inset, p.primary, t)), transition: .Snap
-                hover_opacity: if any { .Some(0.92) } else { .None }, pressed_opacity: if any { .Some(0.8) } else { .None }
-            })
-            v.row("go", ui.Box { style: go, align: .Center, justify: .Center, w: .Hug, h: px(34.0), pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-                say(mut v, "l", tr(s, "Lưu", "Save"), 13.0, F_SEMI, mix(p.mut_text, p.primary_ink, t))
-            }
-            if any { v.on_click(macro_send(.Save)) }
+            btn_go(mut v, "go", tr(s, "Lưu", "Save"), any, t, 34.0, p, macro_send(.Save))
         }
     }
 }
@@ -520,8 +513,7 @@ fn macro_places(s: State, m: Macro, w: f32, p: Palette, mut v: ui.View<Msg>) {
             return
         }
         let unsaved = is_unsaved(s, m.id)
-        let saved = s.macros.find(m.id)
-        if unsaved && saved is .None {
+        if unsaved && !s.macros.has(m.id) {
             kb_hint(mut v, "new", tr(s, "Lưu macro trước, rồi gán vào phím.", "Save the macro first, then give it to a key."), 12.0, w, p)
             return
         }
@@ -582,7 +574,7 @@ fn macro_choices(s: State, d: Device, now: Option<u64>, w: f32, p: Palette, mut 
     let playing: u64 = 0
     if now is .Some(slot) {
         playing = macro_owner(s.macros, d, slot)
-        if s.macros.find(playing) is .None && macro_of(macro_held(s.macros, d, slot) ?? "") is .Some(_) {
+        if !s.macros.has(playing) && macro_of(macro_held(s.macros, d, slot) ?? "") is .Some(_) {
             v.row("adopt", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.col("t", ui.Box { w: .Fill }) { mut v => para(mut v, "p", tr(s, "Macro này có sẵn trong thiết bị, chưa nằm trong thư viện.", "This macro is in the device but not in your library."), 12.0, F_REG, p.sub, w - 130.0, line_h(12.0)) }
                 btn(mut v, "keep", tr(s, "Lưu vào thư viện", "Save to library"), p, .Hug, 32.0, macro_send(.Adopt { slot }))

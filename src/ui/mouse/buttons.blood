@@ -272,10 +272,6 @@ fn mouse_buttons(s: State, d: Device, mut v: ui.View<Msg>) {
     }
     if flag(d, "forgetful") { forgetful_note(s, mut v) }
     group(mut v, "reset", false, p) { mut v =>
-        let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.ctrl_edge), bg: .Some(p.surface), hover_bg: .Some(p.soft), transition: .Snap })
-        v.row("all", ui.Box { style: st, h: px(32.0), align: .Center, justify: .Center }) { mut v =>
-            say(mut v, "l", tr(s, "Đặt lại mặc định tất cả nút", "Reset all buttons to default"), 12.5, F_MED, p.danger)
-        }
-        v.on_click(reset_buttons_msg(s, d))
+        btn_danger_w(mut v, "all", tr(s, "Đặt lại mặc định tất cả nút", "Reset all buttons to default"), p, .Fill, reset_buttons_msg(s, d))
     }
 }

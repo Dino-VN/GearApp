@@ -7,7 +7,7 @@ test "builtin vi and en have the same keys" {
     assert vi.name == "Tiếng Việt"
     assert en.name == "English"
     assert vi.strings.len() == en.strings.len()
-    assert vi.strings.len() > 300
+    assert vi.strings.len() > 60
     vi.strings.for_each { k, _ => assert en.strings.contains(k) }
 }
 

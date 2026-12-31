@@ -43,12 +43,17 @@ fn light_name(s: State, d: Device) -> str {
     tr(s, "Tùy chỉnh", "Custom")
 }
 
+/// "12,800", in Vietnamese "12.800".
+fn local_digits(s: State, n: u64) -> str {
+    if is_english(s) { group_digits(n) } else { group_digits(n).replace(",", ".") }
+}
+
 fn live_summary(s: State, d: Device) -> str {
     let rate = rate_label(num(d, "polling_rate_hz"))
     if d.kind == "mouse" {
         if flag(d, "unread") { return if d.online { "" } else { tr(s, "Di chuyển chuột để đọc cài đặt", "Move the mouse to read its settings") } }
         if num(d, "dpi_count") == 0 { return if d.rates.is_empty() { "" } else { "$rate Hz" } }
-        let dpi = "${group_digits(num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI"
+        let dpi = "${local_digits(s, num(d, "dpi_${num(d, "active_dpi_index")}", num(d, "active_dpi")))} DPI"
         return if d.rates.is_empty() { dpi } else { "$dpi  /  $rate Hz" }
     }
     if txt(d, "proto") == "Plain" { return "" }

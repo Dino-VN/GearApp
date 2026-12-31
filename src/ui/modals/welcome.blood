@@ -505,7 +505,7 @@ fn desk_key(s: State, code: u64, p: Palette) -> KeyLook {
 }
 
 fn go_button(s: State, label: str, step: u64, p: Palette, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.primary), hover_opacity: .Some(0.92), transition: .Snap })
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.primary), hover_opacity: .Some(0.92), pressed_opacity: .Some(0.8), transition: .Snap })
     v.row("go", ui.Box { style: st, align: .Center, gap: 12.0, w: .Hug, h: px(36.0), pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
         say(mut v, "l", label, 13.5, F_SEMI, p.primary_ink)
         let cap = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(faint(p.primary_ink, 0.45)) })

@@ -19,7 +19,7 @@ fn stage_page(s: State) -> str { if s.settings || s.desk.open { "" } else { s.se
 
 // The panel on the right, or the page of the settings.
 fn panel_page(s: State) -> str {
-    if s.settings { return "settings${std.num.min(pick(s, "settings"), 2)}" }
+    if s.settings { return "settings${settings_tab(s)}" }
     if s.desk.open { return "macro${s.desk.sel}" }
     for d in s.snapshot.devices { if d.id == s.selected { return panel_key(s, d) } }
     ""

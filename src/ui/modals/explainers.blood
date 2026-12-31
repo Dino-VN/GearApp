@@ -33,7 +33,7 @@ fn polling_tip(s: State) -> str {
     let us = 1000000 / hz
     let digits = "${us % 1000 + 1000}"
     let ms = "${us / 1000}.${digits[1..4]}"
-    tr(s, "Ở ${group_digits(hz)} Hz, mỗi chu kỳ dài $ms ms. Tần số 4K–8K giúp mượt hơn nhưng tốn pin hơn.", "At ${group_digits(hz)} Hz each report cycle takes $ms ms. Higher rates consume more battery.")
+    tr(s, "Ở ${local_digits(s, hz)} Hz, mỗi chu kỳ dài $ms ms. Tần số 4K–8K giúp mượt hơn nhưng tốn pin hơn.", "At ${local_digits(s, hz)} Hz each report cycle takes $ms ms. Higher rates consume more battery.")
 }
 
 // (title, description, tip)

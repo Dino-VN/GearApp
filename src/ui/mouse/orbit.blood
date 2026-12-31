@@ -164,8 +164,7 @@ fn lit_part(s: State) -> u8 {
 
 // The wheel hides a lamp at the nose, so the page of the lights looks from above. Back to the view before on
 // leaving it, unless the mouse has been turned by hand.
-fn show_lamp(mut s: State, d: Device) {
-    let ahead = if led_spot(mouse_series(d.name).id) is .Some(at) { at.v < 0.2 && flag(d, "has_dpi_led") } else { false }
+fn show_lamp(mut s: State, ahead: bool) {
     let wanted = ahead && pick(s, "mouse") == 4
     if wanted && s.model.before is .None {
         s.model.before = .Some(if s.model.glide is .Some(g) { (g.to_yaw, g.to_pitch) } else { (s.model.yaw, s.model.pitch) })
@@ -175,6 +174,8 @@ fn show_lamp(mut s: State, d: Device) {
         if view_active(s.model, VIEW_TOP) { set_view(mut s.model, view) }
     }
 }
+
+fn lamp_ahead(d: Device) -> bool { if led_spot(mouse_series(d.name).id) is .Some(at) { at.v < 0.2 && flag(d, "has_dpi_led") } else { false } }
 
 // Loads the selected mouse's model once and renders a new frame when something visible changed:
 // 320 px while turning, 480 px with two samples per pixel at rest.
@@ -198,8 +199,8 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         r.invalidate_all()
     }
     if s.model.mesh.vertices.is_empty() { return }
-    let shown = s.snapshot.devices[index].clone()
-    show_lamp(mut s, shown)
+    let ahead = lamp_ahead(s.snapshot.devices[index])
+    show_lamp(mut s, ahead)
     let held = pick(s, "mt-pressed")
     let quick = s.model.dragging || s.model.glide is .Some(_)
     let frame = Frame {
@@ -209,10 +210,10 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
         pressed: if held > 0 { 1u32 << (held - 1).to_u32() } else { 0 }
         glow: shown_glow(s.snapshot.devices[index], s.now_ms)
     }
-    let d = s.snapshot.devices[index].clone()
-    if s.model.dressed != d.name { s.model.dressed = d.name.clone(); s.model.frame = .None }
+    let name = s.snapshot.devices[index].name.clone()
+    if s.model.dressed != name { s.model.dressed = name.clone(); s.model.frame = .None }
     if s.model.frame == .Some(frame) { return }
-    let looks = dressing(s.model.mesh.shape, d.name, shell_color_id(s, d), frame.rgb, frame.hover, frame.pressed)
+    let looks = dressing(s.model.mesh.shape, name, shell_color_id(s, s.snapshot.devices[index]), frame.rgb, frame.hover, frame.pressed)
     looks.glow = frame.glow
     let only_light = if s.model.frame is .Some(old) { Frame { glow: frame.glow, ..old } == frame } else { false }
     if only_light {

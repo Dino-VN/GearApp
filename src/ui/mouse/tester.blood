@@ -17,7 +17,7 @@ fn side_action(event: u64) -> u64 { if (event & 4) == 0 { RELEASE } else { 2 + (
 fn side_turn(mut s: State) -> bool needs { TraySys } {
     // Test the target directly so development builds on Linux omit the native call.
     if !(std.os.target() is .Windows || std.os.target() is .MacOs) { return false }
-    let testing = if s.hidden || s.settings { false } else if selected_mouse(s) is .Some(i) { active_tool(s, s.snapshot.devices[i]) == .Test } else { false }
+    let testing = if s.hidden || s.settings || s.desk.open { false } else if selected_mouse(s) is .Some(i) { active_tool(s, s.snapshot.devices[i]) == .Test } else { false }
     let changed = false
     loop {
         let event = TraySys.side()

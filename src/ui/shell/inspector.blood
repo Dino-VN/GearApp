@@ -68,14 +68,7 @@ fn apply_bar(s: State, mapping: bool, w: f32, side: f32, p: Palette, mut v: ui.V
                 }
             }
             if any { v.row("back", ui.Box { w: .Hug, style: come }) { mut v => btn(mut v, "undo", tr(s, "Hoàn tác", "Undo all"), p, .Hug, 34.0, .Revert) } }
-            let go = v.style(ui.Style {
-                radius: 8.0, bg: .Some(mix(p.inset, p.primary, t)), transition: .Snap
-                hover_opacity: if any { .Some(0.92) } else { .None }, pressed_opacity: if any { .Some(0.8) } else { .None }
-            })
-            v.row("go", ui.Box { style: go, align: .Center, justify: .Center, w: .Hug, h: px(34.0), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                say(mut v, "l", tr(s, "Áp dụng", "Apply"), 13.0, F_SEMI, mix(p.mut_text, p.primary_ink, t))
-            }
-            if any { v.on_click(.Apply) }
+            btn_go(mut v, "go", tr(s, "Áp dụng", "Apply"), any, t, 34.0, p, .Apply)
         }
     }
 }

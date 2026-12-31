@@ -76,7 +76,6 @@ struct Palette {
     view_bg: ui.Color
     pressed: ui.Color
     stage_bg: ui.Color
-    stage_glow: ui.Color
     charge: ui.Color
     accent: ui.Color
     pale: ui.Color
@@ -105,7 +104,6 @@ struct Palette {
     hover: ui.Color
     hover_a: f32
     grid_dot: ui.Color
-    grid_dot_a: f32
     veil: ui.Color
     veil_a: f32
 }
@@ -129,7 +127,6 @@ fn palette(t: f32) -> Palette {
         view_bg: tok(0xdbe5e1, 0x1a2825, t)
         pressed: tok(0xffffff, 0x3b504a, t)
         stage_bg: tok(0xe1eae7, 0x21302d, t)
-        stage_glow: tok(0xf9fbfa, 0x435952, t)
         charge: tok(0x28705b, 0x8cdec4, i)
         accent: tok(0xd74c2e, 0xff886c, t)
         pale: tok(0xffede7, 0x492e27, t)
@@ -157,7 +154,6 @@ fn palette(t: f32) -> Palette {
         hover: tok(0x20332f, 0xdcefe9, t)
         hover_a: 0.055 + (0.08 - 0.055) * t
         grid_dot: tok(0x68847d, 0xc0d9d2, t)
-        grid_dot_a: 0.24 + (0.18 - 0.24) * t
         veil: tok(0x112b25, 0x060c0b, t)
         veil_a: 0.32 + (0.65 - 0.32) * t
     }

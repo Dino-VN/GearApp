@@ -73,7 +73,7 @@ fn fig_texts(s: State, topic: u64, lod: str) -> Vec<FigText> {
             FigText { x: 85.0, y: 86.0, text: "+", size: 12.0, face: F_REG }, FigText { x: 120.0, y: 86.0, text: "F1", size: 12.0, face: F_BOLD }, FigText { x: 270.0, y: 86.0, text: tr(s, "Tắt âm", "Mute"), size: 11.5, face: F_BOLD, hot: true }
         ]
         HELP_DPI => [FigText { x: 26.0, y: 33.0, text: "800 DPI", size: 12.0, face: F_SEMI }, FigText { x: 22.0, y: 87.0, text: "1600 DPI", size: 12.0, face: F_SEMI, hot: true }]
-        HELP_HZ => [FigText { x: 30.0, y: 33.0, text: "500 Hz", size: 12.0, face: F_SEMI }, FigText { x: 24.0, y: 87.0, text: "${group_digits(selected_rate(s))} Hz", size: 12.0, face: F_SEMI, hot: true }]
+        HELP_HZ => [FigText { x: 30.0, y: 33.0, text: "500 Hz", size: 12.0, face: F_SEMI }, FigText { x: 24.0, y: 87.0, text: "${local_digits(s, selected_rate(s))} Hz", size: 12.0, face: F_SEMI, hot: true }]
         HELP_LOD => [FigText { x: 196.0, y: 74.0, text: lod.clone(), size: 12.5, face: F_BOLD, hot: true }]
         HELP_DEBOUNCE => [FigText { x: 164.0, y: 58.0, text: tr(s, "Sau khi lọc", "Filtered"), size: 11.0, face: F_SEMI, hot: true }]
         HELP_MOTION | HELP_RIPPLE | HELP_SNAP => [FigText { x: 36.0, y: 34.0, text: tr(s, "Tắt", "Off"), size: 12.0, face: F_MED }, FigText { x: 36.0, y: 88.0, text: tr(s, "Bật", "On"), size: 12.0, face: F_SEMI, hot: true }]

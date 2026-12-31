@@ -94,7 +94,7 @@ test "the pages of a mouse with one DPI and buttons that trade places" {
         let s = State {}
         for d in demo_devices().devices { if d.id == "demo-m650" { s.snapshot.devices.push(d.clone()) } }
         let d = s.snapshot.devices[0].clone()
-        assert tools_for(d) == [Tool.Dpi, Tool.Buttons, Tool.Test] && live_summary(s, d) == "1,000 DPI" && slot_label(s, d, 2) != "Nhấn con lăn (G3)"
+        assert tools_for(d) == [Tool.Dpi, Tool.Buttons, Tool.Test] && live_summary(s, d) == "1.000 DPI" && slot_label(s, d, 2) != "Nhấn con lăn (G3)"
         assert mouse_options(d, 2, 0).len() == 5 && !mouse_options(d, 3, 3).contains("MiddleClick")
         for page in [0u64, 1, 2, 3] {
             s.picks.insert("bind-category", page)

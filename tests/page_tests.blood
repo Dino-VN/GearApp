@@ -128,3 +128,25 @@ test "a key that cannot change is not chosen for a new function" {
         assert s.kb_sel == [1]
     }
 }
+
+test "choices that are switched off do nothing" {
+    provide { ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 701.0)
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let s = State { settings: true }
+        s.picks.insert("settings", 1)
+        s.prefs.low_battery_threshold = 20
+        page_rest(mut s)
+        let level = "${scroll_path(s)}/body/power/in/threshold/levels/items"
+        for on in [false, true] {
+            s.prefs.low_battery_alert = on
+            w.invalidate()
+            let _ = w.step_host_with(s, mut sh, page_draw)
+            let .Some(r) = w.rect_of(node_id(level).index(3)) else { assert false; return }
+            send_in(mut w, mut s, mut sh, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+            send_in(mut w, mut s, mut sh, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+            assert s.effects.is_empty() != on && s.prefs.low_battery_threshold == if on { 5 } else { 20 }
+        }
+    }
+}

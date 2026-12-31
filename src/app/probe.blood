@@ -14,7 +14,7 @@ fn content_path(s: State) -> str { "$WORKSPACE/stage/column/content/${s.selected
 
 // Path of the scrolling panel below the root node.
 fn scroll_path(s: State) -> str {
-    if s.settings { return "page/settings/pane/scroll${std.num.min(pick(s, "settings"), 3)}" }
+    if s.settings { return "page/settings/pane/scroll${settings_tab(s)}" }
     if s.desk.open { return "page/macros/pane/scroll" }
     for d in s.snapshot.devices {
         if d.id == s.selected { return "$WORKSPACE/inspector/body/${panel_key(s, d)}" }
@@ -35,7 +35,6 @@ fn target_path(s: State) -> str {
         .Dpi => "${scroll_path(s)}/active"
         .Actuation => "${scroll_path(s)}/act"
         .RapidTrigger => "${scroll_path(s)}/rt"
-        .SavedKeys => ""
     }
 }
 

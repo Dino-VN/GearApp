@@ -79,6 +79,18 @@ fn btn_primary<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move 
     v.on_click(move msg)
 }
 
+// Filled button of a form or a bar. `on`: there is something to do; otherwise it lies flat, `t` of the way (see `lit`), and does nothing.
+fn btn_go<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, t: f32, h: f32, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 8.0, bg: .Some(mix(p.inset, p.primary, t)), transition: .Snap
+        hover_opacity: if on { .Some(0.92) } else { .None }, pressed_opacity: if on { .Some(0.8) } else { .None }
+    })
+    v.row(key, ui.Box { style: st, align: .Center, justify: .Center, w: .Hug, h: px(h), pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
+        say(mut v, "l", label, 13.0, F_SEMI, mix(p.mut_text, p.primary_ink, t))
+    }
+    if on { v.on_click(move msg) }
+}
+
 fn btn_danger<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
     btn_danger_w(mut v, key, label, p, .Hug, move msg)
 }
@@ -119,8 +131,13 @@ fn btn_icon_rot<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, label: str, box_pt:
     tip(mut v, label)
 }
 
+// `btn_icon` with nothing to do.
+fn btn_icon_off<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, box_pt: f32, icon_pt: f32, p: Palette) {
+    v.row(key, ui.Box { align: .Center, justify: .Center, w: px(box_pt), h: px(box_pt) }) { mut v => icon(mut v, "i", i, icon_pt, p.tick) }
+}
+
 // Segmented control with one sliding thumb. `ws` are the item widths; heights and paddings vary by call site.
-struct SegStyle { pad: f32 = 3.0, gap: f32 = 3.0, h: f32 = 28.0, r: f32 = 9.0, item_r: f32 = 6.5, size: f32 = 12.5 }
+struct SegStyle { pad: f32 = 3.0, gap: f32 = 3.0, h: f32 = 28.0, r: f32 = 9.0, item_r: f32 = 6.5, size: f32 = 12.5, usable: bool = true }
 
 fn segmented<Msg>(mut v: ui.View<Msg>, key: str, g: SegStyle, labels: [str], icons: [Icon], ws: [f32], sel: u64, track: ui.Color, p: Palette, pick: |u64| -> Msg) {
     if labels.len == 0 { return }
@@ -148,7 +165,7 @@ fn segmented<Msg>(mut v: ui.View<Msg>, key: str, g: SegStyle, labels: [str], ico
                     if i < icons.len { icon(mut v, "i", icons[i], 16.0, ink) }
                     say(mut v, "l", labels[i], g.size, if on_it { F_SEMI } else { F_MED }, if icons.len > 0 { ink } else if on_it { p.ink } else { p.sub })
                 }
-                v.on_click(pick(i))
+                if g.usable { v.on_click(pick(i)) }
             }
         }
     }
@@ -163,9 +180,14 @@ fn segments_fill<Msg>(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], sel:
 
 // `s_seg_track`: full-width segments in equal shares.
 fn seg_track<Msg>(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
+    seg_track_if(mut v, key, w, true, labels, sel, p, pick)
+}
+
+// `usable`: whether a click chooses.
+fn seg_track_if<Msg>(mut v: ui.View<Msg>, key: str, w: f32, usable: bool, labels: [str], sel: u64, p: Palette, pick: |u64| -> Msg) {
     let n = labels.len.to_f32()
     let ws = Vec.filled<f32>(labels.len, (w - 6.0 - 3.0 * (n - 1.0)) / n)
-    segmented(mut v, key, SegStyle { size: 12.0 }, labels, [], ws, sel, p.inset, p, pick)
+    segmented(mut v, key, SegStyle { size: 12.0, usable }, labels, [], ws, sel, p.inset, p, pick)
 }
 
 // `s_notice`: amber hint box of width `w`.
@@ -186,17 +208,24 @@ fn toggle<Msg>(mut v: ui.View<Msg>, key: str, is_on: bool, p: Palette, move msg:
     v.on_click(move msg)
 }
 
+// Half of the thumb: its center stays that far from both ends of the track.
+const SLIDER_END: f32 = 8.5
+
+// Where the thumb of a slider of width `w` has its center at `ratio`, and the way back from a place on it, 0..1.
+fn slider_at(w: f32, ratio: f32) -> f32 { SLIDER_END + (w - 2.0 * SLIDER_END) * ratio }
+fn slider_ratio(w: f32, place: f32) -> f32 { std.f32.clamp((place * w - SLIDER_END) / (w - 2.0 * SLIDER_END), 0.0, 1.0) }
+
 // `s_slider_bar`, `w` points wide: 5 pt track, 17 pt thumb, 22 pt hit area. `direct` while dragging.
 // `send` gets true while the finger moves; a mere press glides there.
 fn slider<Msg>(mut v: ui.View<Msg>, key: str, w: f32, ratio: f32, direct: bool, p: Palette, send: |f32, bool| -> Msg) {
     v.stack(key, ui.Box { w: px(w), h: px(22.0) }) { mut v =>
         let t = v.spring("t", ratio, if direct { motion.INSTANT } else { crit(540.0) })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w, 5.0), radius: 2.5, fill: p.track })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, w * t, 5.0), radius: 2.5, fill: p.accent })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.5, slider_at(w, t), 5.0), radius: 2.5, fill: p.accent })
         let th = v.style(subtle(p, ui.Style { corners: .Circle, bg: .Some(p.thumb), border_w: 2.0, border: .Some(p.accent), transition: .Snap }))
-        v.col("th", pos(w * t - 8.5, 2.5)) { mut v => v.rect("r", ui.Box { style: th, w: px(17.0), h: px(17.0) }) }
+        v.col("th", pos(slider_at(w, t) - SLIDER_END, 2.5)) { mut v => v.rect("r", ui.Box { style: th, w: px(17.0), h: px(17.0) }) }
     }
-    v.on_drag({ ev => .Some(send(ev.ratio_x(), ev.kind is .Move)) })
+    v.on_drag({ ev => .Some(send(slider_ratio(w, ev.ratio_x()), ev.kind is .Move)) })
 }
 
 // The track of `slider` cut into `parts`, for a value with only a few levels.

@@ -35,7 +35,10 @@ fn dpi_at(ratio: f32, lo: u64, hi: u64) -> u64 {
 }
 
 fn forgetful_note(s: State, mut v: ui.View<Msg>) {
-    note(s, mut v, "forgetful", tr(s, "Chuột này không có bộ nhớ. GearApp giữ các thiết lập và gửi lại khi chuột kết nối, nên hãy để GearApp chạy.", "This mouse has no memory. GearApp keeps the settings and sends them again when it connects, so leave GearApp running."))
+    // Room before the line of the next group.
+    v.col("forgetful-at", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+        note(s, mut v, "forgetful", tr(s, "Chuột này không có bộ nhớ. GearApp giữ các thiết lập và gửi lại khi chuột kết nối, nên hãy để GearApp chạy.", "This mouse has no memory. GearApp keeps the settings and sends them again when it connects, so leave GearApp running."))
+    }
 }
 
 fn dpi_msg(d: Device, stage: u64, value: u64) -> Msg {
@@ -43,11 +46,6 @@ fn dpi_msg(d: Device, stage: u64, value: u64) -> Msg {
 }
 
 const STAGE_COLORS: [u64; 8] = [0xe05a3a, 0x4481e8, 0x34b36c, 0xe8a92c, 0xa85ce8, 0x24b0bd, 0xeb70a5, 0xebf0ee]
-
-// `42.000` in Vietnamese, `42,000` in English.
-fn local_digits(s: State, n: u64) -> str {
-    if is_english(s) { group_digits(n) } else { group_digits(n).replace(",", ".") }
-}
 
 // 12800 -> "12.8K"
 fn tick_label(n: u64) -> str {
@@ -64,7 +62,7 @@ fn mouse_dpi(s: State, d: Device, mut v: ui.View<Msg>) {
     let lo = num(d, "min_dpi")
     let hi = num(d, "max_dpi")
     if lo == 0 || hi <= lo || stage >= num(d, "dpi_count") {
-        note(s, mut v, "missing", "Chưa đọc được các mức DPI.")
+        group(mut v, "active", true, p) { mut v => note(s, mut v, "missing", "Chưa đọc được các mức DPI.") }
         return
     }
     let current = num(d, "dpi_$stage")

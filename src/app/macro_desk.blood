@@ -143,7 +143,7 @@ fn desk_list(s: State) -> Vec<Macro> {
         for e in s.desk.edits { if e.id == m.id { shown = e.clone() } }
         out.push(move shown)
     }
-    for e in s.desk.edits { if s.macros.find(e.id) is .None { out.push(e.clone()) } }
+    for e in s.desk.edits { if !s.macros.has(e.id) { out.push(e.clone()) } }
     move out
 }
 
@@ -308,7 +308,7 @@ fn macro_edit(mut s: State, move edit: MacroEdit) {
         .Save => save_macro(mut s)
         .Discard => {
             let id = s.desk.sel
-            if s.macros.find(id) is .None { delete_macro(mut s, id); return }
+            if !s.macros.has(id) { delete_macro(mut s, id); return }
             s.desk.edits.retain { e => e.id != id }
             open_macro(mut s, id)
         }
@@ -457,7 +457,7 @@ fn delete_macro(mut s: State, id: u64) {
     for i in 0..all.len() { if all[i].id == id { at = i } }
     all.retain { m => m.id != id }
     s.desk.edits.retain { e => e.id != id }
-    if s.macros.find(id) is .Some(_) { s.effects.push(.SaveMacros) }
+    if s.macros.has(id) { s.effects.push(.SaveMacros) }
     s.macros.macros.retain { m => m.id != id }
     s.macros.let_go(id)
     // Keys go on playing it, and some keyboards take all their macros in one piece: its data is still needed.

@@ -487,6 +487,8 @@ fn kb_click(mut s: State, slot: u64, add: bool, pair: bool) {
 }
 
 fn kb_apply(mut s: State, move edit: KbEdit) {
+    // The pointer only passes over the switch: comes with every move, and the device is copied below.
+    if edit is .LabMove { .. } && !s.lab.held { return }
     let .Some(d) = selected_device(s) else { return }
     let some = !s.kb_sel.is_empty()
     let out: Vec<str> = []

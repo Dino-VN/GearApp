@@ -329,9 +329,9 @@ fn paint_icon(mut c: ui.canvas.Ctx, i: Icon, x: f32, y: f32, size: f32, ink: ui.
     if stroke.len() > 0 { svg_stroke(mut c, m, stroke, sw, ink) }
 }
 
-// `s_icon(path, size, color)`.
 fn point(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
 
+// `s_icon(path, size, color)`.
 fn icon<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, size: f32, ink: ui.Color) {
     icon_rot(mut v, key, i, size, ink, 0.0)
 }

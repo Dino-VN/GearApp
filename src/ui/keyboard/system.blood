@@ -62,7 +62,7 @@ fn kb_system(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
     let aula = proto.starts_with("Aula")
     let mchose = proto.starts_with("Mchose")
     let hall = flag(d, "has_hall_effect")
-    let rate = "${group_digits(num(d, "polling_rate_hz"))} Hz"
+    let rate = "${local_digits(s, num(d, "polling_rate_hz"))} Hz"
     if d.rates.len() > 1 {
         kb_group(mut v, "rate", p) { mut v =>
             section_head(mut v, "head", tr(s, "Tần số quét", "Polling rate"), kb_help(HELP_HZ), rate, p)

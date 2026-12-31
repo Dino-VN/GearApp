@@ -10,13 +10,14 @@ fn settings_reports(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
         v.row("text", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 6.0 } }) { mut v =>
             let st = v.style(ui.Style { radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.ctrl_edge), color: .Some(p.ink), font: font(13.0, F_REG) })
             v.field("field", tr(s, "Mô tả lỗi", "What went wrong"), s.report_text, ui.FieldSpec { h: px(36.0), style: st }) { move next => .ReportText { text: move next } }
-            if !s.report_text.trim().is_empty() && !s.reporting { v.key(.Enter, ui.Mods {}, .Run { effect: .SendReport }) }
+            let ready = !s.report_text.trim().is_empty() && s.report_text.len() <= REPORT_TEXT_MOST
+            let t = lit(mut v, "send-on", ready)
+            if ready && !s.reporting { v.key(.Enter, ui.Mods {}, .Run { effect: .SendReport }) }
             if s.reporting { say(mut v, "busy", tr(s, "Đang gửi…", "Sending…"), 12.5, F_REG, p.sub) }
-            else if s.report_text.trim().is_empty() || s.report_text.len() > REPORT_TEXT_MOST { btn(mut v, "wait", tr(s, "Gửi", "Send"), p, .Hug, 36.0, .Run { effect: .SendReport }) }
-            else { btn_primary(mut v, "send", tr(s, "Gửi", "Send"), p, .Run { effect: .SendReport }) }
+            else { btn_go(mut v, "send", tr(s, "Gửi", "Send"), ready, t, 36.0, p, .Run { effect: .SendReport }) }
         }
         if s.report_text.len() > REPORT_TEXT_MOST {
-            let over = s.report_text.len() - REPORT_TEXT_MOST
+            let over = chars_over(s.report_text, REPORT_TEXT_MOST)
             para(mut v, "long", tr(s, "Mô tả quá dài. Hãy bớt khoảng $over ký tự rồi gửi.", "The description is too long. Take out about $over characters, then send it."), 12.0, F_MED, p.danger, w, 17.0)
         }
         para(mut v, "topic-with", topic_note(s, s.report_topic), 12.0, F_REG, p.sub, w, 17.0)
@@ -33,6 +34,17 @@ fn settings_reports(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
         para(mut v, "why", tr(s, "Khi hỏi về một lỗi, hãy gửi kèm mã của nó.", "Mention the code when you ask about an error."), 12.0, F_REG, p.mut_text, w, 17.0)
         for i in 0..s.prefs.sent_reports.len() { report_row(s, i, p, mut v) }
     }
+}
+
+/// How many characters to take off the end until `most` bytes are left; one of Vietnamese has up to three.
+fn chars_over(text: str, most: u64) -> u64 {
+    let over: u64 = 0
+    let size: u64 = 0
+    for c in text.chars() {
+        size += if c < 0x80 { 1u64 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if size > most { over += 1 }
+    }
+    over
 }
 
 fn report_row(s: State, i: u64, p: Palette, mut v: ui.View<Msg>) {

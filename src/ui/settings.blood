@@ -1,9 +1,12 @@
 // Settings page: navigation on the left and the general, notification and update tabs.
 namespace gearapp
 
+/// General, notifications, updates or error reports, from 0.
+fn settings_tab(s: State) -> u64 { std.num.min(pick(s, "settings"), 3) }
+
 fn settings_panel(s: State, p: Palette, h: f32, mut v: ui.View<Msg>) {
     let wide = is_wide(mut v)
-    let tab = std.num.min(pick(s, "settings"), 3)
+    let tab = settings_tab(s)
     let nav_w = if wide { 310.0f32 } else { 226.0f32 }
     let room = v.width() - nav_w
     let side = if wide { 70.0f32 } else { 42.0f32 }
@@ -132,7 +135,7 @@ fn interval_picker(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
     let sel: u64 = 3
     for i in 0u64..3u64 { if now == steps[i] { sel = i } }
     let labels = [tr(s, "30 phút", "30 min"), tr(s, "1 giờ", "1 h"), tr(s, "6 giờ", "6 h")]
-    seg_track(mut v, "minutes", w, labels, sel, p) { i => .UpdateInterval { minutes: if s.prefs.auto_check_updates { steps[i] } else { now } } }
+    seg_track_if(mut v, "minutes", w, s.prefs.auto_check_updates, labels, sel, p) { i => .UpdateInterval { minutes: steps[i] } }
 }
 
 fn background_row(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -182,7 +185,8 @@ fn bar_rows(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
         // The same device on its cable and its receiver is one.
         let units: Vec<str> = []
-        for d in arranged(s) {
+        for i in arranged(s) {
+            let d = s.snapshot.devices[i]
             let unit = unit_id(d)
             if units.contains(unit) { continue }
             units.push(unit.clone())
@@ -208,8 +212,7 @@ fn battery_row(s: State, p: Palette, mut v: ui.View<Msg>) {
 
 /// The end of the taskbar the battery is on.
 fn side_picker(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let left = s.prefs.taskbar_left
-    seg_track(mut v, "sides", 184.0, [tr(s, "Bên trái", "Left"), tr(s, "Bên phải", "Right")], if left { 0 } else { 1 }, p) { i => .SetPref { pref: .TaskbarLeft, on: if s.prefs.taskbar_battery { i == 0 } else { left } } }
+    seg_track_if(mut v, "sides", 184.0, s.prefs.taskbar_battery, [tr(s, "Bên trái", "Left"), tr(s, "Bên phải", "Right")], if s.prefs.taskbar_left { 0 } else { 1 }, p) { i => .SetPref { pref: .TaskbarLeft, on: i == 0 } }
 }
 
 // Switch of a preference. A disabled switch is faded and does nothing.
@@ -238,12 +241,7 @@ fn settings_general(s: State, w: f32, wide: bool, p: Palette, mut v: ui.View<Msg
             v.row("tools", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 language_picker(s, p, mut v)
                 btn_icon(mut v, "folder", .Folder, tr(s, "Mở thư mục", "Open folder"), 32.0, 15.0, p.sub, p.paper, p, .Run { effect: .OpenLocales })
-                let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(blend(p.paper, p.hover, p.hover_a)), transition: .Snap })
-                v.row("reload", ui.Box { style: st, w: px(32.0), h: px(32.0), align: .Center, justify: .Center }) { mut v =>
-                    icon_rot(mut v, "i", .Refresh, 15.0, p.sub, turn_of(s, s.reload_at))
-                }
-                v.on_click(.Run { effect: .ReloadLocales })
-                tip(mut v, tr(s, "Tải lại ngôn ngữ", "Reload languages"))
+                btn_icon_rot(mut v, "reload", .Refresh, tr(s, "Tải lại ngôn ngữ", "Reload languages"), 32.0, 15.0, p.sub, p.paper, p, turn_of(s, s.reload_at), .Run { effect: .ReloadLocales })
             }
         }
         pref_row(mut v, "3d", PrefRow { label: tr(s, "Hiển thị mô hình chuột 3D", "Show 3D mouse model"), hint: tr(s, "Tắt để dùng hình ảnh 2D tiết kiệm tài nguyên hơn.", "Turn off to use the lightweight 2D image.") }, p) { mut v =>
@@ -278,7 +276,7 @@ fn settings_alerts(s: State, w: f32, p: Palette, mut v: ui.View<Msg>) {
             let levels = [20u8, 15, 10, 5, 1]
             let sel: u64 = 5
             for i in 0u64..5u64 { if s.prefs.low_battery_threshold == levels[i] { sel = i } }
-            seg_track(mut v, "levels", 230.0, ["20%", "15%", "10%", "5%", "1%"], sel, p) { i => .Threshold { percent: if low { levels[i] } else { s.prefs.low_battery_threshold } } }
+            seg_track_if(mut v, "levels", 230.0, low, ["20%", "15%", "10%", "5%", "1%"], sel, p) { i => .Threshold { percent: levels[i] } }
         }
         pref_row(mut v, "charging", PrefRow { label: tr(s, "Trạng thái sạc", "Charging status"), hint: tr(s, "Thông báo khi cắm sạc, đầy pin hoặc rút sạc.", "Notify when charging starts, completes, or disconnects.") }, p) { mut v =>
             pref_switch(s, mut v, .Charging, true, p)

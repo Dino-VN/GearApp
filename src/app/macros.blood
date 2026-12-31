@@ -98,6 +98,11 @@ fn MacroLibrary.find(lib: MacroLibrary, id: u64) -> Option<Macro> {
     .None
 }
 
+fn MacroLibrary.has(lib: MacroLibrary, id: u64) -> bool {
+    for m in lib.macros { if m.id == id { return true } }
+    false
+}
+
 fn MacroLibrary.add(mut lib: MacroLibrary, move m: Macro) -> u64 {
     lib.last += 1
     let id = lib.last
@@ -143,9 +148,16 @@ fn Macro.played(m: Macro) -> Vec<MacroStep> {
     move out
 }
 
+/// The waits of `played` together. The pages ask for every macro, so only texts are turned into keys.
 fn Macro.length_ms(m: Macro) -> u64 {
     let sum: u64 = 0
-    for one in m.played() { sum += one.ms }
+    for i in 0..m.steps.len() {
+        if m.steps[i].down && !m.steps[i].text.is_empty() {
+            let (keys, _) = text_keys(m.steps[i].text, m.steps[i].pace)
+            let last = keys.len()
+            for k in 0..last { sum += if m.fixed > 0 { m.fixed } else if k + 1 == last { m.steps[i].ms } else { keys[k].ms } }
+        } else if m.steps[i].key != 0 { sum += m.wait(i) }
+    }
     sum
 }
 
@@ -454,7 +466,7 @@ fn macro_fit(lib: MacroLibrary, d: Device, m: Macro) -> MacroFit {
 /// The macro of the library in a place of a device, 0 for none or one the app does not know.
 fn macro_owner(lib: MacroLibrary, d: Device, slot: u64) -> u64 {
     // One that was deleted since then is not in the library any more.
-    if d.n.lookup("macro_ids.$slot") is .Some(id) && lib.find(id) is .Some(_) { return id }
+    if d.n.lookup("macro_ids.$slot") is .Some(id) && lib.has(id) { return id }
     for l in lib.links { if l.device == unit_id(d) && l.slot == macro_spot(d, slot) { return l.id } }
     0
 }
@@ -471,6 +483,8 @@ fn macro_held(lib: MacroLibrary, d: Device, slot: u64) -> Option<str> {
 
 /// The place and the mode of a key that plays a macro.
 fn macro_entry(entry: str) -> Option<(u64, u64)> {
+    // Asked of every key: hardly one plays a macro, and taking an entry apart is the slow part.
+    if entry.starts_with("[") && !(entry.starts_with("[9") || entry.starts_with("[ ")) { return .None }
     let e = entry_bytes(entry)
     if e[0] == 9 { .Some((e[2], e[1])) } else { .None }
 }
@@ -589,10 +603,12 @@ fn macro_updates(lib: MacroLibrary, d: Device, m: Macro, again: Vec<u64> = []) -
         for k in macro_keys(d) { if macro_owner(lib, d, k.slot) == m.id && (again.contains(macro_spot(d, k.slot)) || macro_held(lib, d, k.slot) != .Some(mouse_macro_data(m))) { out.push(macro_write(lib, d, k.slot, m, true)) } }
         return move out
     }
-    for slot in 0..macro_room(d) {
-        if macro_owner(lib, d, slot) != m.id { continue }
+    let mine = [slot for slot in 0..macro_room(d) if macro_owner(lib, d, slot) == m.id]
+    // Looks at every key, so not for a device without this macro.
+    let keys = if mine.is_empty() { [] } else { macro_keys(d) }
+    for slot in mine {
         if again.contains(slot) || macro_held(lib, d, slot) != .Some(macro_data(m)) { out.push(macro_write(lib, d, slot, m, true)) }
-        for k in macro_keys(d) {
+        for k in keys {
             let (now, want) = (entry_bytes(txt(d, if k.layer { "fn_keymap.${k.key}" } else { "keymap.${k.key}" })), macro_bind_entry(d, m, slot))
             // Not a key that plays it in one of its extra actions, nor one with more in its entry than the app knows.
             if k.slot != slot || now[0] != 9 || now[2] != slot || (!table_macros(d) && now[3] != 0) || now == entry_bytes(want) { continue }

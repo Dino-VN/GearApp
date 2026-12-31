@@ -29,7 +29,8 @@ fn profiles_of(d: Device) -> u64 { if !has_profiles(d) { 0 } else if d.kind == "
 
 fn remote_status(s: State) -> RemoteStatus {
     let out = RemoteStatus { running: true, version: gearapp.updater.CURRENT_VERSION, language: s.prefs.language.clone(), scanning: s.snapshot.scanning, low: s.prefs.low_battery_threshold.to_u64() }
-    for d in arranged(s) {
+    for i in arranged(s) {
+        let d = s.snapshot.devices[i]
         let one = RemoteDevice { name: device_title(d), kind: d.kind.clone(), online: d.online, charging: flag(d, "charging"), detail: tray_detail(s, d), profiles: profiles_of(d), hidden: s.prefs.strip_hidden.contains(unit_id(d)) }
         if d.n.contains("battery") { one.battery = .Some(num(d, "battery")) }
         let known = !flag(d, "unread")
@@ -49,9 +50,11 @@ fn remote_status(s: State) -> RemoteStatus {
 fn remote_target(s: State, op: str, wanted: str) -> Option<Device> {
     let name = std.text.lower(wanted)
     let asleep: Option<Device> = .None
-    let all: Vec<Device> = [d.clone() for d in arranged(s) if !s.prefs.strip_hidden.contains(unit_id(d))]
-    for d in arranged(s) { if s.prefs.strip_hidden.contains(unit_id(d)) { all.push(d.clone()) } }
-    for d in all {
+    let order = arranged(s)
+    let all: Vec<u64> = [i for i in order if !s.prefs.strip_hidden.contains(unit_id(s.snapshot.devices[i]))]
+    for i in order { if s.prefs.strip_hidden.contains(unit_id(s.snapshot.devices[i])) { all.push(i) } }
+    for i in all {
+        let d = s.snapshot.devices[i]
         let able = if op == "DPI" { d.kind == "mouse" && (num(d, "dpi_count") > 0 || flag(d, "unread")) } else { profiles_of(d) > 1 }
         if !able || !(name.is_empty() || name == d.kind || std.text.lower(device_title(d)).contains(name)) { continue }
         if d.online && !flag(d, "unread") { return .Some(d.clone()) }

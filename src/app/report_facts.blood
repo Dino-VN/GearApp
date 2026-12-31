@@ -60,8 +60,6 @@ fn settings_of(d: Device) -> Vec<(str, str)> {
     move out
 }
 
-fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
-
 /// How the app was doing, without what changes all the time: this is also written down for the report of a crash.
 fn app_state(core: Core, s: State) -> Vec<(str, str)> {
     let p = s.prefs

@@ -663,3 +663,52 @@ test "a name with letters that change their sign is found as well" {
     assert rows[2].contains("app_path") && !rows[2].contains("μαϊα")
     assert rows[3].contains("attachment") && !rows[4].contains("μαϊα")
 }
+
+test "the update banner stops what listens to the keyboard, the tabs behind it do not start over" {
+    let d = fix_board("Ry5088")
+    d.n.insert("sensor_attached", 1)
+    let s = fix_state(d)
+    s.live_device = "k"
+    s.lab.live = true
+    s.tour = 2
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Pick { key: "settings", value: 2 }, mut cmds)
+    assert s.settings && !s.lab.live && s.tour == 0 && settings_tab(s) == 2
+    let updates = panel_page(s)
+    update(mut s, .Pick { key: "settings", value: 3 }, mut cmds)
+    assert s.settings && settings_tab(s) == 3 && panel_page(s) != updates
+    update(mut s, .Settings, mut cmds)
+    assert !s.settings
+}
+
+test "a report that is too long names characters, not bytes" {
+    let text = "ế".repeat(700)
+    assert text.len() == 2100 && chars_over(text, 2000) == 34
+    assert chars_over("abc", 3) == 0 && chars_over("abcd", 3) == 1
+}
+
+test "the length of a macro is what is played" {
+    let steps: Vec<MacroStep> = [MacroStep { key: 4, down: true, ms: 30 }, MacroStep { key: 4, down: false, ms: 70 }, MacroStep { key: 0, down: true, ms: 90, text: "Hi ế!", pace: 12 }, MacroStep { key: 0, down: true, ms: 5 }]
+    for fixed in [0u64, 25] {
+        let m = Macro { steps: steps.clone(), fixed }
+        let sum = 0u64
+        for one in m.played() { sum += one.ms }
+        assert sum > 0 && m.length_ms() == sum
+    }
+}
+
+test "the thumb of a slider stays on its track and lands where it is put" {
+    for ratio in [0.0f32, 0.25, 0.5, 1.0] {
+        let at = slider_at(300.0, ratio)
+        assert at >= SLIDER_END && at <= 300.0 - SLIDER_END
+        assert std.f32.abs(slider_ratio(300.0, at / 300.0) - ratio) < 0.001
+    }
+    assert slider_ratio(300.0, 0.0) == 0.0 && slider_ratio(300.0, 1.0) == 1.0
+}
+
+test "the order of the devices names each one once" {
+    let s = State { snapshot: Snapshot { devices: [Device { id: "a", name: "A" }, Device { id: "b", name: "B" }, Device { id: "c", name: "C" }] } }
+    assert arranged(s) == [0, 1, 2]
+    s.prefs.device_order = [unit_id(s.snapshot.devices[2]), "gone", unit_id(s.snapshot.devices[0])]
+    assert arranged(s) == [2, 0, 1]
+}

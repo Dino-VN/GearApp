@@ -158,11 +158,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             show_toast(mut s, tr(s, "Đang quét thiết bị…", "Scanning for devices…"))
         }
         .Settings => {
-            stop_live(mut s)
-            stop_recording(mut s)
-            s.settings = !s.settings
+            if s.settings { s.settings = false } else { enter_settings(mut s) }
             s.picks.insert("settings", 0)
-            s.tour = 0
             s.pending = ""
             s.confirm = ""
         }
@@ -171,7 +168,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if key == "kb.tab" && value != 2 && value != 3 { stop_live(mut s) }
             if key != "record" { s.picks.insert("record", 0) }
             close_dpi(mut s)
-            if key == "settings" { s.settings = true }
+            if key == "settings" && !s.settings { enter_settings(mut s) }
             if key == "dpi-field" && value > 0 {
                 s.dpi_edit = .Some("")
                 cmds.focus(node_id("${scroll_path(s)}/${if value > 8 { "active/in/adjust/edit" } else { "stages/in/rows/stage${value - 1}/row/edit" }}"))
@@ -221,3 +218,10 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// Opens the settings, from whichever button. What runs on the page they cover ends.
+fn enter_settings(mut s: State) {
+    stop_live(mut s)
+    stop_recording(mut s)
+    s.settings = true
+    s.tour = 0
+}

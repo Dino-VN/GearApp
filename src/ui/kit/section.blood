@@ -140,7 +140,7 @@ fn key_badge(mut v: ui.View<Msg>, key: str, label: str, active: bool, p: Palette
 fn slider_ticks(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: [f32], p: Palette) {
     v.stack(key, ui.Box { w: px(w), h: px(23.0) }) { mut v =>
         for i in 0..labels.len {
-            let x = 8.0 + (w - 16.0) * at[i]
+            let x = slider_at(w, at[i])
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.f32.round(x), 0.0, 1.0, 5.0), fill: p.tick })
             let _ = v.paint_text(labels[i], ui.PaintText { at: ui.Rect.new(x - 24.0, 8.0, 48.0, 19.0), color: p.mut_text, font: ui.Font.aligned(12.0, F_REG, .Center) })
         }
@@ -148,10 +148,6 @@ fn slider_ticks(mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: [f32],
 }
 
 // Simple helpers without a palette argument.
-fn heading(s: State, mut v: ui.View<Msg>, key: str, label: str) {
-    say(mut v, key, label_for(s, label), 13.5, F_SEMI, tone(s, 0x20332f, 0xedf3f1))
-}
-
 fn caption(s: State, mut v: ui.View<Msg>, key: str, label: str, size: f32, color: ui.Color) {
     let st = v.style(ui.Style { color: .Some(color), font: font(size, F_REG) })
     v.text(key, label_for(s, label), st)

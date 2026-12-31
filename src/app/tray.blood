@@ -90,11 +90,12 @@ fn tray_tip(s: State) -> str {
     std.text.join(lines, "\r")
 }
 
-/// The devices in the order the user gave them.
-fn arranged(s: State) -> Vec<Device> {
-    let out: Vec<Device> = []
-    for id in s.prefs.device_order { for d in s.snapshot.devices { if unit_id(d) == id { out.push(d.clone()) } } }
-    for d in s.snapshot.devices { if !s.prefs.device_order.contains(unit_id(d)) { out.push(d.clone()) } }
+/// The devices in the order the user gave them, by their place in the snapshot: the tray asks in every turn, and a device is large.
+fn arranged(s: State) -> Vec<u64> {
+    let units: Vec<str> = [unit_id(d) for d in s.snapshot.devices]
+    let out: Vec<u64> = []
+    for id in s.prefs.device_order { for i in 0..units.len() { if units[i] == id { out.push(i) } } }
+    for i in 0..units.len() { if !s.prefs.device_order.contains(units[i]) { out.push(i) } }
     out
 }
 
@@ -111,8 +112,8 @@ fn arrange_device(mut s: State, from: u64, other: u64, after: bool) {
     let .Some(place) = tray_unit(s, other) else { return }
     if unit == place { return }
     let order: Vec<str> = []
-    for d in arranged(s) {
-        let one = unit_id(d)
+    for i in arranged(s) {
+        let one = unit_id(s.snapshot.devices[i])
         if one == unit || order.contains(one) { continue }
         if one == place && !after { order.push(unit.clone()) }
         order.push(one.clone())
@@ -135,7 +136,8 @@ fn tray_text(s: State) -> str {
     let empty = tr(s, if s.snapshot.scanning { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào" }, if s.snapshot.scanning { "Scanning for devices…" } else { "No devices found" })
     let lines: Vec<str> = []
     for line in [if is_dark(s) { "1" } else { "0" }, tray_tip(s), t(s, "tray.open"), t(s, "tray.refresh"), t(s, "nav.settings"), t(s, "tray.quit"), empty, strip_switch(s), tr(s, "Quét lại", "Rescan"), tr(s, "Tất cả thiết bị", "All devices"), tr(s, "Bỏ ghim khỏi thanh tác vụ", "Unpin from taskbar"), tr(s, "Đã ẩn", "Hidden"), tr(s, "Ẩn", "Hide"), tr(s, "Hiện lại", "Show again")] { lines.push(line.replace("\n", " ")) }
-    for d in arranged(s) {
+    for i in arranged(s) {
+        let d = s.snapshot.devices[i]
         let number = place_of(s.tray_ids, d.id) ?? continue
         let flags = (if d.id == s.selected { 1u64 } else { 0 }) + (if d.online { 2 } else { 0 }) + (if flag(d, "charging") { 4 } else { 0 }) + (if s.prefs.strip_hidden.contains(unit_id(d)) { 8 } else { 0 })
         let line: Vec<str> = [if d.kind == "keyboard" { "k" } else { "m" }, "$flags", tray_battery(d), device_title(d).replace("\t", " "), tray_detail(s, d).replace("\t", " "), "$number"]
@@ -166,10 +168,7 @@ fn tray_actions(mut s: State, chosen: u64) -> bool {
         bring_up(mut s)
     }
     if actions & TRAY_SETTINGS != 0 {
-        stop_live(mut s)
-        stop_recording(mut s)
-        s.settings = true
-        s.tour = 0
+        enter_settings(mut s)
         bring_up(mut s)
     }
     if actions & TRAY_OPEN != 0 { bring_up(mut s) }

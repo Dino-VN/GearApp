@@ -140,7 +140,6 @@ fn key_plain(s: State, d: Device, tool: Tool, m: BoardSize, slot: u64, p: Palett
     if tool == .Hall {
         let n = num(d, "keys.$slot.actuation_um10") + 5
         if m.key_h >= 23.0 && m.unit >= 24.0 { look.caption = "${n / 100}.${n / 10 % 10}" }
-        if num(d, "keys.$slot.mode") == 7 { look.dot = .Some(p.charge) } else if flag(d, "keys.$slot.rapid_trigger") { look.dot = .Some(p.accent) }
         if !kb_badge(d, slot).is_empty() { look.dot = .Some(p.accent) }
     } else if tool == .Advanced {
         let badge = kb_badge(d, slot)
