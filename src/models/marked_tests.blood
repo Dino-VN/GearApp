@@ -82,3 +82,30 @@ test "U2 prints changed with the second generation and only the MAD R Major says
         }
     }
 }
+
+test "only the X6 has DPI switches behind the wheel, and they select the driver slots" {
+    provide { std.sys.Host, Crypto, Vault } {
+        if model_key(model_roots()).is_empty() { return }
+        for name in ["Attack Shark X3", "Attack Shark X6"] {
+            let slug = model_slug(name)
+            let raw = load_model(slug)
+            defer Crypto.wipe(mut raw)
+            let stage = ModelStage { mesh: gm_mesh(raw, slug) }
+            let pose = Pose { yaw: VIEW_TOP.0, pitch: VIEW_TOP.1, size: 192, fine: false }
+            let looks = dressing(stage.mesh.shape, name, "white", 0xeceef4, PART_NONE, 0)
+            let pixels = Vec.new<u8>()
+            render_mesh(mut stage.raster, stage.mesh, pose, looks, Art {}, mut pixels, mut stage.parts)
+            stage.frame = .Some(Frame { pose, rgb: 0xeceef4, hover: PART_NONE, pressed: 0, glow: MouseGlow {} })
+            assert stage.parts.contains(PART_WHEEL)
+            for slot in [PART_DPI_UP, PART_DPI_DOWN] {
+                assert stage.parts.contains(slot) == (name == "Attack Shark X6")
+                for at in 0..stage.parts.len() {
+                    if stage.parts[at] == slot {
+                        assert part_at(stage, (at % 192).to_f32(), (at / 192).to_f32(), 192.0) == slot
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
