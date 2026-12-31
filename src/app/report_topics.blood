@@ -23,8 +23,8 @@ fn topic_label(s: State, t: ReportTopic) -> str {
 fn topic_note(s: State, t: ReportTopic) -> str {
     match t {
         .Missing => tr(s, "Gửi kèm tên và mã của mọi chuột, bàn phím và thiết bị USB, Bluetooth tương tự đang nối với máy, và GearApp có mở được không.", "Sends the names and IDs of all mice, keyboards and similar USB or Bluetooth devices on this computer, and whether GearApp can open them.")
-        .Device => tr(s, "Gửi kèm các thiết lập của thiết bị đang kết nối, như DPI và đèn. Nếu một thiết bị vừa từ chối lệnh thì có thêm tên lệnh, giá trị đã đặt và diễn biến gửi lệnh đó.", "Sends the settings of the connected devices, such as DPI and lights. If one of them refused a change, also which one, the value and how sending it went.")
-        .Macro => tr(s, "Gửi kèm số bước của từng macro và thiết bị nào đã nhận. Không gửi tên hay nội dung macro.", "Sends how many steps each macro has and which devices hold it. Never the names or what is in them.")
+        .Device => tr(s, "Gửi kèm các thiết lập của thiết bị đang kết nối, như DPI và đèn. Nếu một thiết bị vừa từ chối lệnh thì có thêm tên lệnh, giá trị đã đặt và diễn biến gửi lệnh đó.", "Sends the settings of the connected devices, such as DPI and lights. If one just refused a command, also the command, its value and a log of sending it.")
+        .Macro => tr(s, "Gửi kèm số bước của từng macro và thiết bị nào đã nhận. Không gửi tên hay nội dung macro.", "Sends how many steps each macro has and which devices hold it. Never their names or contents.")
         .Update => tr(s, "Gửi kèm trạng thái cập nhật và nơi đặt GearApp.", "Sends the state of the update and where GearApp is.")
         .Look => tr(s, "Gửi kèm ngôn ngữ, chủ đề và tình trạng tải mô hình 3D, ảnh.", "Sends the language, theme and whether the 3D model and photo were loaded.")
         .Other => tr(s, "Chỉ gửi kèm các thông tin chung bên dưới.", "Sends only the general information below.")

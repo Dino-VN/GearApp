@@ -157,4 +157,4 @@ fn note(s: State, mut v: ui.View<Msg>, key: str, label: str) {
     caption(s, mut v, key, label, 12.5, tone(s, 0x536863, 0xb0c2bc))
 }
 
-fn label_for(s: State, label: str) -> str { if is_english(s) { english(label) } else { label.clone() } }
+fn label_for(s: State, label: str) -> str { if is_english(s) { english(label) } else { vietnamese(label) } }

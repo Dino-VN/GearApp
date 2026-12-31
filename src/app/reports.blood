@@ -476,7 +476,7 @@ fn Core.on_reported(mut core: Core, mut s: State, code: str, text: str, end: Out
     s.reporting = false
     show_toast(mut s, match end {
         .Sent => tr(s, "Đã gửi báo cáo, mã $code. Cảm ơn bạn!", "Report sent, code $code. Thank you!")
-        .Waits => tr(s, "Chưa gửi được. GearApp sẽ tự gửi lại sau, mã $code.", "Could not send it yet. GearApp tries again later, code $code.")
+        .Waits => tr(s, "Chưa gửi được. GearApp sẽ tự gửi lại sau, mã $code.", "Could not send it yet. GearApp will try again later, code $code.")
         .Lost => tr(s, "Không gửi được báo cáo.", "The report could not be sent.")
     })
     if end != .Lost { return }

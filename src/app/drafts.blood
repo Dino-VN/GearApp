@@ -170,9 +170,9 @@ fn Core.apply_edits(mut core: Core, mut s: State, id: str, now: u64) {
     if !asleep.is_empty() {
         announce(mut s, if mouse { tr(s, "$asleep đang ngủ. Bấm một nút chuột để đánh thức rồi áp dụng lại.", "$asleep is asleep. Click a button to wake it, then apply again.") } else { tr(s, "$asleep đang ngủ. Nhấn một phím để đánh thức rồi áp dụng lại.", "$asleep is asleep. Press a key to wake it, then apply again.") }, true)
     } else if !too_long.is_empty() {
-        announce(mut s, tr(s, "Macro vừa lưu quá dài cho thiết bị này nên chưa được gửi. Hãy rút ngắn rồi áp dụng lại, hoặc bấm Hoàn tác.", "The macro as it is saved now does not fit this device, so it was not sent. Make it shorter and apply again, or undo."), true)
+        announce(mut s, tr(s, "Macro vừa lưu không hợp với thiết bị này nên chưa được gửi. Hãy sửa macro rồi áp dụng lại, hoặc bấm Hoàn tác tất cả.", "The saved macro does not fit this device, so it was not sent. Change it and apply again, or undo."), true)
     } else if elsewhere is .Some(profile) {
-        announce(mut s, tr(s, "Còn thay đổi của hồ sơ $profile. Chuyển về hồ sơ đó rồi áp dụng, hoặc bấm Hoàn tác.", "Some changes belong to profile $profile. Switch to it and apply them, or undo them."), true)
+        announce(mut s, tr(s, "Còn thay đổi của hồ sơ $profile. Chuyển về hồ sơ đó rồi áp dụng, hoặc bấm Hoàn tác tất cả.", "Some changes belong to profile $profile. Switch to it and apply them, or undo them."), true)
     } else if !ready.is_empty() {
         show_toast(mut s, if s.demo { tr(s, "Đã áp dụng", "Applied") } else { tr(s, "Đã gửi thay đổi tới thiết bị", "Changes sent to the device") })
     }

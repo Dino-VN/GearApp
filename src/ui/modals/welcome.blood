@@ -432,15 +432,15 @@ fn step_body(s: State, step: u64) -> str {
     let mac = std.os.target() is .MacOs
     if step == STEP_LOOK { return tr(s, "Màu và ngôn ngữ đổi ngay khi bạn chọn.", "Colors and language change as you choose.") }
     if step == STEP_TRAY && std.os.target() is .Linux {
-        return if s.tray { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm biểu tượng GearApp ở khay hệ thống trên thanh của bạn để mở lại.", "It watches battery and DPI after you close the window. Click the GearApp icon in the system tray of your bar to open it again.") }
-            else { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Mở lại từ menu ứng dụng, vì desktop của bạn không có khay hệ thống (tray).", "It watches battery and DPI after you close the window. Open it again from the menu of your apps, as your desktop has no system tray.") }
+        return if s.tray { tr(s, "Đóng cửa sổ, GearApp vẫn theo dõi pin và DPI. Bấm biểu tượng GearApp trong khay hệ thống để mở lại.", "GearApp keeps watching battery and DPI after you close the window. Click its icon in the system tray to open it again.") }
+            else { tr(s, "Đóng cửa sổ, GearApp vẫn theo dõi pin và DPI. Mở lại từ menu ứng dụng.", "GearApp keeps watching battery and DPI after you close the window. Open it again from your app menu.") }
     }
     if step == STEP_TRAY {
-        return if mac { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại.", "It watches battery and DPI after you close the window. Click the icon to open it again.") }
-            else { tr(s, "Đóng cửa sổ rồi vẫn theo dõi được pin và DPI. Bấm vào biểu tượng để mở lại, nếu không thấy thì tìm trong mũi tên ^.", "It watches battery and DPI after you close the window. Click the icon to open it again; it may be behind the ^ arrow.") }
+        return if mac { tr(s, "Đóng cửa sổ, GearApp vẫn theo dõi pin và DPI. Bấm vào biểu tượng để mở lại.", "GearApp keeps watching battery and DPI after you close the window. Click the icon to open it again.") }
+            else { tr(s, "Đóng cửa sổ, GearApp vẫn theo dõi pin và DPI. Bấm vào biểu tượng để mở lại, nếu không thấy thì tìm trong mũi tên ^.", "GearApp keeps watching battery and DPI after you close the window. Click the icon to open it again; it may be behind the ^ arrow.") }
     }
-    if step == STEP_ALERTS && !has_strip() { return tr(s, "Thông báo hiện ở nơi desktop của bạn đặt. Phía trên là các mẫu.", "Alerts come up where your desktop puts them. Above are samples.") }
-    if step == STEP_ALERTS { return tr(s, "Thông báo hiện ở góc này của màn hình. Đây là các mẫu.", "Alerts come up in this corner of the screen. These are samples.") }
+    if step == STEP_ALERTS && !has_strip() { return tr(s, "Vị trí thông báo tùy theo hệ điều hành. Phía trên là các mẫu.", "Your system decides where alerts appear. Above are samples.") }
+    if step == STEP_ALERTS { return tr(s, "Thông báo hiện ở góc này của màn hình. Đây là các mẫu.", "Alerts appear in this corner of the screen. These are samples.") }
     let any = false
     for d in s.snapshot.devices { if d.n.contains("battery") { any = true } }
     if !any { return tr(s, "Khi có thiết bị dùng pin, mức pin hiện ở đây.", "The level of a device with a battery shows here.") }
@@ -463,7 +463,7 @@ fn step_choices(s: State, p: Palette, step: u64, mut v: ui.View<Msg>) {
         choice_row(mut v, "strip", if std.os.target() is .MacOs { tr(s, "Hiện trên thanh menu", "Show in the menu bar") } else { tr(s, "Hiện trên thanh tác vụ", "Show on the taskbar") }, high, p) { mut v => pref_switch(s, mut v, .TaskbarBattery, true, p) }
         if std.os.target() is .Windows { choice_row(mut v, "side", tr(s, "Vị trí", "Position"), high, p) { mut v => side_picker(s, p, mut v) } }
     } else if step == STEP_TRAY {
-        choice_row(mut v, "tray", tr(s, "Chạy nền khi đóng cửa sổ", "Keep running in tray"), high, p) { mut v => pref_switch(s, mut v, .RunInBackground, true, p) }
+        choice_row(mut v, "tray", tr(s, "Chạy nền khi đóng cửa sổ", "Keep running when closed"), high, p) { mut v => pref_switch(s, mut v, .RunInBackground, true, p) }
         choice_row(mut v, "login", tr(s, "Khởi chạy cùng hệ thống", "Launch at login"), high, p) { mut v => pref_switch(s, mut v, .LaunchAtLogin, true, p) }
         choice_row(mut v, "hidden", tr(s, "Khởi động ẩn", "Start hidden"), high, p) { mut v => pref_switch(s, mut v, .StartMinimized, s.prefs.launch_at_login, p) }
     } else {

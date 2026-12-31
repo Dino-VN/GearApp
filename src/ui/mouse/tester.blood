@@ -85,11 +85,11 @@ fn mouse_tester(s: State, mut v: ui.View<Msg>) {
         let pad = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(if pressed > 0 { p.accent } else { p.ctrl_edge }), bg: .Some(if pressed > 0 { p.pale } else { p.soft }) })
         v.col("pad", ui.Box { style: pad, h: px(140.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
             say(mut v, "t", tr(s, "Nhấn hoặc cuộn tại đây để kiểm tra", "Click or scroll here to test"), 13.0, F_SEMI, p.ink)
-            say(mut v, "n", "${tr(s, "Tổng nhấn", "Total clicks")}: $total  ·  ${tr(s, "Cuộn", "Scroll")} ↑${pick(s, "mt-count$WHEEL_UP")} / ↓${pick(s, "mt-count$WHEEL_DOWN")}", 12.0, F_REG, p.mut_text)
+            say(mut v, "n", "${tr(s, "Số lần bấm", "Total clicks")}: $total  ·  ${tr(s, "Cuộn", "Scroll")} ↑${pick(s, "mt-count$WHEEL_UP")} / ↓${pick(s, "mt-count$WHEEL_DOWN")}", 12.0, F_REG, p.mut_text)
         }
         mouse_test_input(mut v)
         if noise > 0 {
-            let text = tr(s, "Có hai lần bấm cách nhau dưới 80 ms, có thể do switch bị dội. Hãy thử tăng độ trễ chống dội phím.", "Two clicks came less than 80 ms apart, so the switch may be bouncing. Try a longer debounce time.")
+            let text = tr(s, "Có hai lần bấm cách nhau dưới 80 ms, có thể do switch bị dội. Hãy thử tăng độ trễ chống dội.", "Two clicks came less than 80 ms apart, so the switch may be bouncing. Try a longer debounce time.")
             notice(mut v, "chatter", "$text ($noise)", w, p)
         }
         v.col("rows", ui.Box { gap: 5.0 }) { mut v =>
@@ -101,7 +101,7 @@ fn mouse_tester(s: State, mut v: ui.View<Msg>) {
                     say_fill(mut v, "n", names[i], 12.5, F_MED, p.ink)
                     if pick(s, "mt-count$i") > 1 {
                         let ms = pick(s, "mt-min$i")
-                        say(mut v, "m", "min $ms ms", 11.5, F_REG, if ms < 80 { p.danger } else { p.mut_text })
+                        say(mut v, "m", "${tr(s, "ngắn nhất", "min")} $ms ms", 11.5, F_REG, if ms < 80 { p.danger } else { p.mut_text })
                     }
                     say(mut v, "c", "${pick(s, "mt-count$i")}", 13.0, F_SEMI, p.ink)
                 }

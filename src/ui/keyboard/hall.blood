@@ -65,7 +65,7 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
         kb_group(mut v, "dead", p) { mut v =>
             section_head(mut v, "head", tr(s, "Vùng chết", "Dead zones"), kb_help(HELP_DEAD), "", p)
-            kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động rất nhỏ ở cuối hành trình.", "Ignore tiny movements at the ends of key travel."), 12.0, w, p)
+            kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động rất nhỏ ở hai đầu hành trình.", "Ignore tiny movements at the ends of key travel."), 12.0, w, p)
         }
         return
     }
@@ -88,7 +88,7 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         }
         if apart && free {
             let most = std.num.max(minus(num(d, "max_travel_um10", 400), k.bottom_deadzone_um10), num(d, "min_travel_um10", 10))
-            kb_slider(mut v, "release", s, d, tr(s, "Độ sâu nhả phím", "Release travel"), KbSlide { which: .Release, value: k.release_um10, lo, hi: most, step }, w, p)
+            kb_slider(mut v, "release", s, d, tr(s, "Độ sâu nhả phím", "Release depth"), KbSlide { which: .Release, value: k.release_um10, lo, hi: most, step }, w, p)
         }
         let at = [20u64, 50, 100, 200]
         let sel: u64 = 4
@@ -106,14 +106,14 @@ fn kb_hall(s: State, d: Device, w: f32, p: Palette, mut v: ui.View<Msg>) {
         kb_hint(mut v, "t", tr(s, "Nhấc nhẹ để nhả, nhấn lại ngay để lặp phím. Hữu ích khi đổi hướng trong game.", "Lift slightly to release, press again immediately to repeat."), 11.5, w, p)
         if rapid {
             let floor = std.num.max(step, 10)
-            toggle_row(mut v, "link", tr(s, "Dùng chung hai ngưỡng", "Link press & release"), "", .None, pick(s, "kb.unlinked") == 0, w, p, kb_send(.LinkRapid))
+            toggle_row(mut v, "link", tr(s, "Dùng chung ngưỡng nhấn và nhả", "Link press & release"), "", .None, pick(s, "kb.unlinked") == 0, w, p, kb_send(.LinkRapid))
             kb_slider(mut v, "down", s, d, tr(s, "↓ Nhấn lại", "↓ Press again"), KbSlide { which: .RtPress, value: k.rt_press_um10, lo: floor, hi: 250, step }, w, p)
             kb_slider(mut v, "up", s, d, tr(s, "↑ Nhả phím", "↑ Release"), KbSlide { which: .RtRelease, value: k.rt_release_um10, lo: floor, hi: 250, step }, w, p)
         }
     }
     kb_group(mut v, "dead", p) { mut v =>
         section_head(mut v, "head", tr(s, "Vùng chết", "Dead zones"), kb_help(HELP_DEAD), "", p)
-        kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động nhỏ ở cuối hành trình để tránh tín hiệu chập chờn.", "Ignore tiny jitter near the end of key travel."), 11.5, w, p)
+        kb_hint(mut v, "t", tr(s, "Bỏ qua chuyển động nhỏ trong vùng này để tránh tín hiệu chập chờn.", "Ignore tiny movements within these zones to avoid flicker."), 11.5, w, p)
         kb_slider(mut v, "bottom", s, d, tr(s, "Đáy", "Bottom"), KbSlide { which: .Bottom, value: k.bottom_deadzone_um10, lo: 0, hi: 100, step }, w, p)
         if flag(d, "supports_top_deadzone") {
             kb_slider(mut v, "top", s, d, tr(s, "Đỉnh", "Top"), KbSlide { which: .Top, value: k.top_deadzone_um10, lo: 0, hi: 100, step }, w, p)

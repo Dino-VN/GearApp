@@ -27,7 +27,7 @@ fn lab_signal(s: State, d: Device, k: KbMag) -> str {
         return tr(s, "Đã nhả. Nhấn xuống thêm $down để nhận lại.", "Released. Press down $down to reactivate.")
     }
     if l.depth < l.prev { return tr(s, "Đã nhả phím.", "Released.") }
-    tr(s, "Chưa nhận. Nhấn xuống qua vạch cam.", "Not active yet. Press down past the line.")
+    tr(s, "Chưa nhận. Nhấn xuống qua vạch cam.", "Not active yet. Press down past the orange line.")
 }
 
 struct LabOutput { title: str, hint: str, steps: Vec<(str, bool)> = [] }
@@ -41,25 +41,25 @@ fn lab_output(s: State, d: Device, k: KbMag) -> LabOutput {
     match k.mode {
         2 => {
             let c = kb_dks_of(d, slot)
-            let out = LabOutput { title: tr(s, "Đầu ra DKS", "DKS output"), hint: tr(s, "Mỗi nấc hiển thị phím sẽ được gửi.", "The highlighted stage is the key that will be sent.") }
+            let out = LabOutput { title: tr(s, "Đầu ra DKS", "DKS output"), hint: tr(s, "Nấc sáng lên là phím đang được gửi.", "The highlighted stage is the key being sent.") }
             for i in 0..4u64 { out.steps.push(("${i + 1} · ${kb_label(c.keys[i], none)}", l.point > 0 && (c.triggers[i] >> ((l.point - 1) * 2)) & 3 != 0)) }
             out
         }
         3 => {
             let c = kb_tap_of(d, slot)
-            LabOutput { title: tr(s, "Đầu ra Mod-Tap", "Mod-Tap output"), hint: tr(s, "Nhả sớm gửi Tap, giữ qua ngưỡng gửi Hold.", "Release early for Tap, hold past the threshold for Hold.")
+            LabOutput { title: tr(s, "Đầu ra Mod-Tap", "Mod-Tap output"), hint: tr(s, "Nhả sớm để gửi phím Tap, giữ qua ngưỡng để gửi phím Hold.", "Release early for Tap, hold past the threshold for Hold.")
                 steps: [("Tap · ${kb_label(c.tap, none)}", l.tapped), ("Hold · ${kb_label(c.hold, none)}", l.active && l.long)] }
         }
         4 | 5 => LabOutput { title: tr(s, "Đầu ra Toggle", "Toggle output")
-            hint: if k.mode == 4 { tr(s, "Bấm 1 lần để giữ phím liên tục, bấm lại để nhả.", "Tap once to hold continuously, tap again to release.") } else { tr(s, "Bấm 1 lần để nhấn lặp liên tục, bấm lại để dừng.", "Tap once for continuous rapid-fire, tap again to stop.") }
+            hint: if k.mode == 4 { tr(s, "Bấm 1 lần để giữ phím liên tục, bấm lại để nhả.", "Tap once to hold continuously, tap again to release.") } else { tr(s, "Bấm 1 lần để nhấn lặp liên tục, bấm lại để dừng.", "Tap once to repeat the key, tap again to stop.") }
             steps: [("${if l.latched { "ON" } else { "OFF" }} · ${kb_label(kb_toggle_entry(d, slot), none)}", l.latched)] }
         7 => {
-            let out = LabOutput { title: tr(s, "Đầu ra Snap Tap", "Snap Tap output"), hint: tr(s, "Phím được nhấn sau sẽ là phím đang phát.", "The most recently pressed key is the active output."), steps: [(kb_name(d, slot), l.active)] }
+            let out = LabOutput { title: tr(s, "Đầu ra Snap Tap", "Snap Tap output"), hint: tr(s, "Máy chỉ nhận phím được nhấn sau.", "The most recently pressed key is the active output."), steps: [(kb_name(d, slot), l.active)] }
             let other = if s.kb_sel.len() > 1 { s.kb_sel[1] } else { k.socd_partner }
             if other < 128 { out.steps.push((kb_name(d, other), false)) }
             out
         }
-        _ => LabOutput { title: tr(s, "Đầu ra", "Output"), hint: tr(s, "Phím sẽ phát khi vượt qua điểm nhận.", "The key is sent after crossing the trigger point."), steps: [(kb_name(d, slot), l.active)] }
+        _ => LabOutput { title: tr(s, "Đầu ra", "Output"), hint: tr(s, "Phím được gửi khi vượt qua điểm nhận.", "The key is sent after crossing the trigger point."), steps: [(kb_name(d, slot), l.active)] }
     }
 }
 
