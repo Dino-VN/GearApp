@@ -11,10 +11,10 @@
   {"slug": "g403", "sha256": "d145d82e2f98b4121951061b2836d113035e85089437046237391b7a93c7d116", "size": 451326, "app": "", "names": []},
   {"slug": "g502-hero", "sha256": "c29a2ad303eafc66785adf75a709c31977999c7ce568dc789706aa8acb52fa58", "size": 788472, "app": "", "names": []},
   {"slug": "g502-x", "sha256": "44a29811f8e42e2710a487124785dee4ad087e8ba6059dbd46c897678ee87495", "size": 763292, "app": "", "names": []},
-  {"slug": "madr", "sha256": "f22b6b9071ccceeb45248c657da24ce9517a83790b8b4e6143a776d9c21d6520", "size": 316666, "app": "", "names": ["mad r", "mad r +", "mad r major", "mad r major+", "mad r+"]},
+  {"slug": "madr", "sha256": "f22b6b9071ccceeb45248c657da24ce9517a83790b8b4e6143a776d9c21d6520", "size": 316666, "app": "2.5.0", "names": ["mad r", "mad r +", "mad r major", "mad r major+", "mad r+"]},
   {"slug": "r1", "sha256": "dc995d0f7213933c79316e5c99414106b7dfd2456f004dd1c019444c1d6488b5", "size": 200732, "app": "", "names": []},
-  {"slug": "u2", "sha256": "cc6a6105827b2c8656ee9e7f5c7d460a199280204e7ed2ada2d86455fd25f77e", "size": 315495, "app": "", "names": ["atk u2", "atk u2 nk", "atk u2 plus nk", "atk u2 pro max", "atk u2 se nk", "atk u2 ultimate", "atk u2 ultimate 2.0", "atk u2 ultimate 2.0 +", "atk u2 ultra", "atk u2 ultra max 2.0"]},
-  {"slug": "v3", "sha256": "3b128dc6b3702bfeacc4b892b0c77e4e5b5c8a73c229e2ce2acbbe9ae36ad42c", "size": 328025, "app": "", "names": ["vxe v3 nk", "vxe v3 plus", "vxe v3 pro max", "vxe v3 pro nk", "vxe v3 pro silent nk", "vxe v3 silent nk", "vxe v3", "vxe v3 pro"]},
+  {"slug": "u2", "sha256": "cc6a6105827b2c8656ee9e7f5c7d460a199280204e7ed2ada2d86455fd25f77e", "size": 315495, "app": "2.5.0", "names": ["atk u2", "atk u2 nk", "atk u2 plus nk", "atk u2 pro max", "atk u2 se nk", "atk u2 ultimate", "atk u2 ultimate 2.0", "atk u2 ultimate 2.0 +", "atk u2 ultra", "atk u2 ultra max 2.0"]},
+  {"slug": "v3", "sha256": "3b128dc6b3702bfeacc4b892b0c77e4e5b5c8a73c229e2ce2acbbe9ae36ad42c", "size": 328025, "app": "2.5.0", "names": ["vxe v3 nk", "vxe v3 plus", "vxe v3 pro max", "vxe v3 pro nk", "vxe v3 pro silent nk", "vxe v3 silent nk", "vxe v3", "vxe v3 pro"]},
   {"slug": "x1-v2-standard", "sha256": "955a34f317cf21472d380306cd15eee0f6c52cd9facdf4688f9fc56cd071f51d", "size": 202640, "app": "", "names": []},
   {"slug": "x1-v2", "sha256": "e2a29308b323c15c04e411187ccb546fc79863d91df20a1a97eac747ff6f1c06", "size": 202518, "app": "", "names": []},
   {"slug": "x1", "sha256": "6b2c086c9d273efba58bfc40c96297a2f239ad7160edd488add559a29c2fb2fd", "size": 202438, "app": "", "names": []}
