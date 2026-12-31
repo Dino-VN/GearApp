@@ -57,6 +57,8 @@ cp LICENSE "$DIR/app/"
 # What the bars of the desktops read from there, so that it is updated with the app.
 cp -R packaging/linux/desktop "$DIR/app/desktop"
 cp packaging/linux/AppRun packaging/linux/gearapp.desktop "$DIR/"
+# Whatever the checkout says: without it nothing of the AppImage starts.
+chmod 755 "$DIR/AppRun"
 python3 - assets/icons/gearapp.ico "$DIR/gearapp.png" <<'P'
 # The picture of 256 pixels, a PNG inside the icon of Windows.
 import struct, sys
