@@ -1,8 +1,8 @@
 // One title bar on Wayland, the one of GearApp: the desktop is asked not to draw its own, and moving, resizing, minimising and
 // maximising are done here. Blood's ui always asks for a title bar and has no API for the rest.
 //
-// The program is searched before the libraries, so the wl_proxy_add_listener below is the one Blood's ui calls (and Mesa, and
-// wgpu). It keeps the window and the mouse of Blood's ui and listens before it does; everything else passes unchanged. All of
+// The program is searched before the libraries, so the wl_proxy_ functions below are the ones Blood's ui calls (and Mesa,
+// and wgpu). It keeps the window and the mouse of Blood's ui and listens before it does; everything else passes unchanged. All of
 // this runs on the thread of the window. After an update of Blood, look at pkg/ui/linux/wayland_linux.c again.
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -44,7 +44,7 @@ static struct {
     const DecoListener *deco_next;
     const struct wl_pointer_listener *mouse_next;
     void *top_data, *deco_data, *mouse_data;
-    bool asked, framed, maximized, fullscreen;
+    bool framed, maximized, fullscreen;
     int32_t w, h;
     struct wl_surface *under; // the surface the mouse is on
     wl_fixed_t x, y, press_x, press_y;
@@ -78,16 +78,13 @@ static void top_capabilities(void *d, struct wl_proxy *p, struct wl_array *all) 
 }
 static const TopListener top_l = { top_configure, top_close, top_bounds, top_capabilities };
 
-// The desktop answers Blood's request before the window has its first picture, so its title bar never shows.
+// The decoration for which Blood's wish is still to be taken back, see wl_proxy_get_version. Other threads draw and ask as well.
+static _Thread_local struct wl_proxy *ask;
+
+// Some desktops insist on their title bar. Then the window buttons are left to it.
 static void deco_configure(void *d, struct wl_proxy *p, uint32_t mode) {
     (void)d;
-    if (mode == DECO_SERVER && !g.asked) {
-        g.asked = true;
-        wl_proxy_marshal_flags(p, DECO_SET_MODE, NULL, wl_proxy_get_version(p), 0, (uint32_t)DECO_CLIENT);
-    } else {
-        // Asked and still drawn: some desktops insist. Then the window buttons are left to it.
-        g.framed = mode == DECO_SERVER;
-    }
+    g.framed = mode == DECO_SERVER;
     g.deco_next->configure(g.deco_data, p, mode);
 }
 static const DecoListener deco_l = { deco_configure };
@@ -205,6 +202,21 @@ struct wl_display *wl_display_connect(const char *name) {
     return display;
 }
 
+// A request asks for the version of its object first. So the one after Blood's wish for a title bar, at the latest the first
+// commit of the window, is where that wish is taken back. After the answer of the desktop it would be too late: COSMIC has made
+// its title bar by then, and shows it until the mouse comes near.
+uint32_t wl_proxy_get_version(struct wl_proxy *p) {
+    static uint32_t (*next)(struct wl_proxy *);
+    if (!next) next = (uint32_t (*)(struct wl_proxy *))dlsym(RTLD_NEXT, "wl_proxy_get_version");
+    if (!next) return 1;
+    struct wl_proxy *deco = ask;
+    if (deco && p != deco) {
+        ask = NULL;
+        wl_proxy_marshal_flags(deco, DECO_SET_MODE, NULL, next(deco), 0, (uint32_t)DECO_CLIENT);
+    }
+    return next(p);
+}
+
 int wl_proxy_add_listener(struct wl_proxy *p, Callback *listener, void *data) {
     static int (*next)(struct wl_proxy *, Callback *, void *);
     if (!next) next = (int (*)(struct wl_proxy *, Callback *, void *))dlsym(RTLD_NEXT, "wl_proxy_add_listener");
@@ -221,7 +233,7 @@ int wl_proxy_add_listener(struct wl_proxy *p, Callback *listener, void *data) {
     } else if (strcmp(kind, "xdg_toplevel") == 0) {
         // A new one each time the window comes back.
         g.top = p; g.top_next = (const TopListener *)listener; g.top_data = data;
-        g.asked = g.framed = g.maximized = g.fullscreen = false;
+        g.framed = g.maximized = g.fullscreen = false;
         if (!g.display && g.last) {
             g.display = g.last;
             struct wl_registry *registry = wl_display_get_registry(g.display);
@@ -230,6 +242,7 @@ int wl_proxy_add_listener(struct wl_proxy *p, Callback *listener, void *data) {
         return next(p, (Callback *)&top_l, NULL);
     } else if (strcmp(kind, "zxdg_toplevel_decoration_v1") == 0) {
         g.deco_next = (const DecoListener *)listener; g.deco_data = data;
+        ask = p;
         return next(p, (Callback *)&deco_l, NULL);
     }
     return next(p, listener, data);
