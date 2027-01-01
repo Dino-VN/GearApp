@@ -48,6 +48,22 @@ fn rest_turn(mut r: Rest, hidden: bool, changed: bool) needs { TraySys } {
     if rest_due(mut r, hidden, changed) && has_tray() { TraySys.rest() }
 }
 
+/// How long the window stays hidden before it is closed altogether, in ms: who opens it again at once finds it as it was,
+/// and what was copied from it can still be pasted.
+const AWAY_AFTER: u64 = 10_000
+
+/// Linux: closes the hidden window, which gives back the graphics card, and lets go of what only the window needs. All of
+/// it is loaded again when the window comes back; the numbers of its pictures mean nothing to the next one.
+fn put_away(mut s: State) {
+    s.away = true
+    s.backdrop_ready = false
+    s.glow_light = ui.ImageId.none()
+    s.glow_dark = ui.ImageId.none()
+    s.look = DesktopLook {}
+    s.model = ModelStage { yaw: s.model.yaw, pitch: s.model.pitch, before: s.model.before }
+    s.photo = PhotoStage {}
+}
+
 const TRAY_OPEN: u64 = 1
 const TRAY_RESCAN: u64 = 2
 const TRAY_QUIT: u64 = 4

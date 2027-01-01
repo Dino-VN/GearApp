@@ -64,6 +64,8 @@ fn run_window_ops(mut s: State) needs { WindowSys, TitleBarSys, TraySys, std.Uns
         return
     }
     if std.os.target() is .Linux {
+        // Whether it was maximised is kept for when it comes back.
+        if s.away { s.window_ops.clear(); return }
         let now = WindowSys.state()
         if now != 0 {
             s.window_manager = true

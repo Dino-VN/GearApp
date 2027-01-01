@@ -524,3 +524,7 @@ void gearapp_tray_remove(void) {
 }
 
 void gearapp_tray_rest(void) { malloc_trim(0); }
+
+// One heap for all threads. Otherwise the many of the graphics driver get one each, and every window that was closed for the
+// background left some megabytes behind in them.
+__attribute__((constructor)) static void one_heap(void) { mallopt(M_ARENA_MAX, 1); }

@@ -37,6 +37,7 @@ fn read_options() -> Options needs { std.sys.Env } {
 }
 
 fn shell(s: State, size: ui.Size, mut sh: ui.app.Shell<u8, Msg>) {
+    if s.away { return }
     // The capacities grow on their own; larger ones only reserve memory.
     let kind = ui.app.WindowKind.Standard { visible: !s.hidden && !s.remap && !s.intro.holds(s.now_ms), initial_size: size, min: .Some(ui.Size.new(1000.0, 701.0)) }
     // On macOS the frame has to match: the buttons of a dark one can't be seen on a light header once the window is behind another.
@@ -82,9 +83,15 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
     let in_settings = false
     let rest = Rest {}
     let started = std.sys.Clock.now()
+    // In the background from the start there is never a window, nor the graphics card at work.
+    let size = o.size
+    let sized_at = 0u64
+    let hidden_at = 0u64
+    let parts = on_linux() && !o.picture
+    if parts { s.away = true; r.set_quit_policy(.Explicit) }
     // The window opens hidden, so nothing ends the wait of the first turn: without this it takes some 2 s.
     r.set_idle_wait_ms(1)
-    while r.next(mut s, { s, mut sh => shell(s, o.size, mut sh) }, draw, update) {
+    while r.next(mut s, { s, mut sh => shell(s, size, mut sh) }, draw, update) {
         if r.open_error_count() > 0 { return (2, "", false) }
         s.remap = false
         // The window opens hidden, so the native caption never shows. What the installer for Windows adds to the start of the system always
@@ -125,14 +132,15 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         if wishes.quit { break }
         if wishes.show { bring_up(mut s); changed = true }
         if core.relaunch { break }
-        load_backdrop(mut s, mut r)
+        let there = !parts || r.is_open(0)
+        if there { load_backdrop(mut s, mut r) }
         let was_maximized = s.maximized
         let was_framed = s.framed
         let was_managed = s.window_manager
         run_window_ops(mut s)
         if s.maximized != was_maximized || s.framed != was_framed || s.window_manager != was_managed { changed = true }
         s.now_ms = (now - started) / MS
-        if std.os.target() is .Linux && !o.picture && follow_desktop(mut s, mut r) { changed = true }
+        if std.os.target() is .Linux && !o.picture && !s.hidden && there && follow_desktop(mut s, mut r) { changed = true }
         if lab_turn(mut s) { changed = true }
         if side_turn(mut s) { changed = true }
         if desk_turn(mut s) { changed = true }
@@ -157,8 +165,22 @@ fn run(o: Options, guard: gearapp.single_instance.Guard, requests: std.sync.Chan
         upload_photo(mut s, mut r)
         if probe(mut s, mut r) { changed = true }
         if changed { r.invalidate_all() }
-        rest_turn(mut rest, s.hidden, changed)
-        r.set_idle_wait_ms(if s.hidden { 200 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
+        if parts {
+            // The size to come back with; the large one is asked for again. Once a second: X11 has to ask the server.
+            if there && !s.hidden && !s.maximized && s.now_ms >= sized_at {
+                sized_at = s.now_ms + 1000
+                if r.window(0) is .Some(info) && info.w > 0.0 && info.h > 0.0 { size = ui.Size.new(info.w, info.h) }
+            }
+            if !s.hidden { hidden_at = s.now_ms }
+            let away = s.hidden && (s.away || s.now_ms - hidden_at >= AWAY_AFTER)
+            if away != s.away {
+                if away { put_away(mut s) } else { s.away = false; if s.maximized { s.window_ops.push(WIN_MAX) } }
+            }
+            // Without a window the app would end, so that is its own decision until the window is there.
+            r.set_quit_policy(if s.away || !there { .Explicit } else { .LastWindowClosed })
+        }
+        rest_turn(mut rest, if parts { s.away } else { s.hidden }, changed)
+        r.set_idle_wait_ms(if s.hidden { 200 } else if !there { 1 } else if s.intro.on() { if s.intro.moves || gliding { 8 } else { 25 } } else if gliding { 8 } else if moving { 33 } else if model_glows(s) { GLOW_STEP / 2 } else if core.writes.pending.is_empty() { 100 } else { 40 })
     }
     // What is left waits for the other tasks, which may take a while.
     ReportSys.beat(0)

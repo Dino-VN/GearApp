@@ -568,6 +568,21 @@ test "memory goes back once after a quiet start and again while hidden" {
     assert count == 4
 }
 
+test "a window put away keeps nothing of its pictures, and comes back as it was" {
+    let s = State { hidden: true, maximized: true, backdrop_ready: true }
+    s.model.slug = "f1"
+    s.model.yaw = 1.5
+    s.model.pixels = [1, 2, 3, 4]
+    s.photo.shown = "f1"
+    s.photo.wanted = "f1"
+    s.look.stamp = 7
+    put_away(mut s)
+    assert s.away && !s.backdrop_ready && s.model.slug.is_empty() && s.model.pixels.is_empty() && s.photo.wanted.is_empty() && s.look.stamp == 0
+    assert s.model.yaw == 1.5 && s.maximized
+    bring_up(mut s)
+    assert !s.hidden
+}
+
 test "a new number rolls from the old one, but not under the finger or on another page" {
     let s = State { selected: "m", demo: true, now_ms: 100 }
     s.snapshot.devices.push(mouse("m"))

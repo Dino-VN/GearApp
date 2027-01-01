@@ -42,6 +42,8 @@ struct State {
     prefs_locked: bool = false
     macros_locked: bool = false
     hidden: bool = false
+    /// Linux: hidden long enough for the window to be closed altogether, see `put_away`.
+    away: bool = false
     /// Title bar requests for `run_window_ops`; `window_manager` is set where they work.
     window_ops: Vec<u64> = []
     /// What went wrong, for `Core.report_faults`.

@@ -39,7 +39,7 @@ extern const struct wl_interface wp_cursor_shape_device_v1_interface;
 
 static struct {
     struct wl_display *last, *display; // the last one opened, and that of the window
-    struct wl_proxy *top, *seat, *shapes, *shape;
+    struct wl_proxy *top, *seat, *shapes, *shape, *registry;
     const TopListener *top_next;
     const DecoListener *deco_next;
     const struct wl_pointer_listener *mouse_next;
@@ -217,6 +217,23 @@ uint32_t wl_proxy_get_version(struct wl_proxy *p) {
     return next(p);
 }
 
+// In the background the window is closed altogether. The next one has a connection of its own, and nothing of this one may be
+// used there.
+void wl_display_disconnect(struct wl_display *display) {
+    static void (*next)(struct wl_display *);
+    if (!next) next = (void (*)(struct wl_display *))dlsym(RTLD_NEXT, "wl_display_disconnect");
+    if (display == g.display) {
+        if (g.shape) wl_proxy_destroy(g.shape);
+        if (g.shapes) wl_proxy_destroy(g.shapes);
+        if (g.registry) wl_proxy_destroy(g.registry);
+        memset(&g, 0, sizeof g);
+        mouse = ask = NULL;
+    } else if (display == g.last) {
+        g.last = NULL;
+    }
+    if (next) next(display);
+}
+
 int wl_proxy_add_listener(struct wl_proxy *p, Callback *listener, void *data) {
     static int (*next)(struct wl_proxy *, Callback *, void *);
     if (!next) next = (int (*)(struct wl_proxy *, Callback *, void *))dlsym(RTLD_NEXT, "wl_proxy_add_listener");
@@ -236,8 +253,8 @@ int wl_proxy_add_listener(struct wl_proxy *p, Callback *listener, void *data) {
         g.framed = g.maximized = g.fullscreen = false;
         if (!g.display && g.last) {
             g.display = g.last;
-            struct wl_registry *registry = wl_display_get_registry(g.display);
-            if (registry) next((struct wl_proxy *)registry, (Callback *)&registry_l, NULL);
+            g.registry = (struct wl_proxy *)wl_display_get_registry(g.display);
+            if (g.registry) next(g.registry, (Callback *)&registry_l, NULL);
         }
         return next(p, (Callback *)&top_l, NULL);
     } else if (strcmp(kind, "zxdg_toplevel_decoration_v1") == 0) {
