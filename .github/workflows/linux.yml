@@ -6,7 +6,7 @@ name: Linux build
 on:
   workflow_dispatch:
   pull_request:
-    paths: &files [native/linux/**, packaging/linux/**, .github/workflows/linux.yml]
+    paths: &files [native/linux/**, packaging/linux/**, scripts/build-wgpu.sh, .github/workflows/linux.yml]
   push:
     branches: [v2]
     paths: *files
@@ -27,6 +27,16 @@ jobs:
         run: sh scripts/install-blood.sh
       - name: Install the C libraries
         run: sh scripts/install-linux-deps.sh
+      - uses: actions/cache@v4
+        id: wgpu
+        with:
+          path: wgpu/libwgpu_native.so
+          key: wgpu-${{ runner.os }}-${{ hashFiles('scripts/build-wgpu.sh') }}
+      - name: Build the wgpu that takes less graphics memory
+        if: steps.wgpu.outputs.cache-hit != 'true'
+        run: sh scripts/build-wgpu.sh wgpu/libwgpu_native.so
+      - name: Use it
+        run: sudo install -m644 wgpu/libwgpu_native.so /usr/local/lib/libwgpu_native.so
       - name: Build and package
         env:
           GEARAPP_MODEL_KEY: ${{ secrets.GEARAPP_MODEL_KEY }}

@@ -174,7 +174,7 @@ GearApp 2 được viết bằng [Blood](https://github.com/anomalyco/blood) 0.0
 
 Cần có Blood, Clang, `hidapi` và `libsodium`. Trên Linux và macOS, chạy `sh scripts/install-blood.sh` để cài đúng phiên bản Blood và tải các gói phụ thuộc. Thêm `$HOME/.blood/bin` vào `PATH` nếu cần.
 
-Trên Linux, giao diện cần Clang 19 trở lên, trình điều khiển Vulkan và `wgpu-native` v29. Chạy `sh scripts/install-linux-deps.sh` trên Ubuntu, Debian, Fedora hoặc Arch Linux để cài các thư viện cần thiết. Script dùng `sudo` để cài `wgpu-native` vào `/usr/local`.
+Trên Linux, giao diện cần Clang 19 trở lên, trình điều khiển Vulkan và `wgpu-native` v29. Chạy `sh scripts/install-linux-deps.sh` trên Ubuntu, Debian, Fedora hoặc Arch Linux để cài các thư viện cần thiết. Script dùng `sudo` để cài `wgpu-native` vào `/usr/local`. Bản phát hành dùng `wgpu-native` tự build bằng `scripts/build-wgpu.sh` để tốn ít VRAM hơn; khi phát triển thì không cần.
 
 ```sh
 blood run -- --demo                   # chạy thử với thiết bị mẫu, không cần phần cứng

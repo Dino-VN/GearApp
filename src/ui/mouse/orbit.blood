@@ -212,11 +212,14 @@ fn refresh_model(mut s: State, mut r: ui.app.Runner<u8, Msg>)
     }
     let name = s.snapshot.devices[index].name.clone()
     if s.model.dressed != name { s.model.dressed = name.clone(); s.model.frame = .None }
-    if s.model.frame == .Some(frame) { return }
+    let drawn = s.model.frame == .Some(frame)
+    if drawn && !s.model.image.is_none() { return }
     let looks = dressing(s.model.mesh.shape, name, shell_color_id(s, s.snapshot.devices[index]), frame.rgb, frame.hover, frame.pressed)
     looks.glow = frame.glow
-    let only_light = if s.model.frame is .Some(old) { Frame { glow: frame.glow, ..old } == frame } else { false }
-    if only_light {
+    let only_light = if s.model.raster.pose is .None { false } else if s.model.frame is .Some(old) { Frame { glow: frame.glow, ..old } == frame } else { false }
+    if drawn {
+        // Only the window is new, see `put_away`.
+    } else if only_light {
         render_light(s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut s.model.pixels, mut s.model.parts)
     } else {
         render_mesh(mut s.model.raster, s.model.mesh, frame.pose, looks, s.model.art, mut s.model.pixels, mut s.model.parts)

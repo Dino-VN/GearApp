@@ -52,16 +52,22 @@ fn rest_turn(mut r: Rest, hidden: bool, changed: bool) needs { TraySys } {
 /// and what was copied from it can still be pasted.
 const AWAY_AFTER: u64 = 10_000
 
-/// Linux: closes the hidden window, which gives back the graphics card, and lets go of what only the window needs. All of
-/// it is loaded again when the window comes back; the numbers of its pictures mean nothing to the next one.
+/// Linux: closes the hidden window, which gives back the graphics card, and lets go of what only the window needs. The
+/// numbers of its pictures mean nothing to the next one. What the model and the photo look like is kept, so that the next
+/// window shows them at once instead of loading and turning them in.
 fn put_away(mut s: State) {
     s.away = true
     s.backdrop_ready = false
     s.glow_light = ui.ImageId.none()
     s.glow_dark = ui.ImageId.none()
     s.look = DesktopLook {}
-    s.model = ModelStage { yaw: s.model.yaw, pitch: s.model.pitch, before: s.model.before }
-    s.photo = PhotoStage {}
+    s.model.image = ui.ImageId.none()
+    s.model.raster = Raster {}
+    s.model.hover = 255
+    s.model.held = false
+    s.model.dragging = false
+    s.photo.image = ui.ImageId.none()
+    s.photo.stale = true
 }
 
 const TRAY_OPEN: u64 = 1

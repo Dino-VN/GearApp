@@ -568,16 +568,22 @@ test "memory goes back once after a quiet start and again while hidden" {
     assert count == 4
 }
 
-test "a window put away keeps nothing of its pictures, and comes back as it was" {
+test "a window put away lets go of its images, but keeps what the model looks like" {
     let s = State { hidden: true, maximized: true, backdrop_ready: true }
     s.model.slug = "f1"
     s.model.yaw = 1.5
     s.model.pixels = [1, 2, 3, 4]
     s.photo.shown = "f1"
     s.photo.wanted = "f1"
+    s.photo.rgba = [1, 2, 3, 4]
+    s.model.image = ui.ImageId.external(ui.ExternalSlot { raw: 1 })
+    s.photo.image = s.model.image
+    s.model.dragging = true
     s.look.stamp = 7
     put_away(mut s)
-    assert s.away && !s.backdrop_ready && s.model.slug.is_empty() && s.model.pixels.is_empty() && s.photo.wanted.is_empty() && s.look.stamp == 0
+    assert s.away && !s.backdrop_ready && s.model.image.is_none() && s.photo.image.is_none() && s.look.stamp == 0
+    assert s.model.slug == "f1" && s.model.pixels.len() == 4 && s.model.glide is .None && !s.model.dragging
+    assert s.photo.shown == "f1" && s.photo.rgba.len() == 4 && s.photo.stale
     assert s.model.yaw == 1.5 && s.maximized
     bring_up(mut s)
     assert !s.hidden
