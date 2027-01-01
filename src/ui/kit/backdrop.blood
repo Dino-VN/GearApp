@@ -65,7 +65,7 @@ fn dot_grid<Msg>(mut v: ui.View<Msg>, x0: f32, y0: f32, w: f32, h: f32, p: Palet
 fn load_backdrop(mut s: State, mut r: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
     if s.backdrop_ready { return }
     s.backdrop_ready = r.with_window(0) { mut w =>
-        s.glow_light = w.upload_image(glow_rgba(256, false), 256, 256)
-        s.glow_dark = w.upload_image(glow_rgba(256, true), 256, 256)
+        s.glow_light = w.upload_image(glow_rgba(128, false), 128, 128)
+        s.glow_dark = w.upload_image(glow_rgba(128, true), 128, 128)
     }
 }
