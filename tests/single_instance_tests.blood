@@ -2,7 +2,7 @@ namespace gearapp.single_instance
 
 @target(os: "linux")
 test "who starts at the same moment waits for the lock" {
-    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.new_in("/tmp", "ga")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let path = "${t.path()}/instance.sock"
@@ -27,7 +27,7 @@ test "who starts at the same moment waits for the lock" {
 
 @target(os: "linux")
 test "second launch asks the first to show" {
-    provide { std.sys.Host, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.new_in("/tmp", "ga")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
@@ -49,7 +49,7 @@ test "second launch asks the first to show" {
     }
 }
 
-fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     match acquire_tcp(path, "SHOW", 0) {
         .AlreadyRunning => true
         .Primary { guard } => { guard.release(); false }
@@ -57,7 +57,7 @@ fn client(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
 }
 
 test "tcp lock with a port file, as on Windows" {
-    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let path = "${t.path()}/instance.port"
@@ -82,7 +82,7 @@ test "tcp lock with a port file, as on Windows" {
 
 @target(os: "windows")
 test "the port of an app that is gone is not asked" {
-    provide { std.sys.Host, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.with_prefix("gearapp-instance")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let path = "${t.path()}/instance.port"
@@ -100,7 +100,7 @@ test "the port of an app that is gone is not asked" {
     }
 }
 
-fn replaces(dir: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+fn replaces(dir: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     let .Primary { guard } = acquire_in(dir, false, true, true) else { return false }
     guard.release()
     true
@@ -108,7 +108,7 @@ fn replaces(dir: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std
 
 @target(os: "linux")
 test "an installer ends the one that runs" {
-    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.new_in("/tmp", "ga")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()
@@ -132,7 +132,7 @@ test "an installer ends the one that runs" {
 
 @target(os: "linux")
 test "a script gets its whole answer" {
-    provide { std.sys.Host, std.tasks.PoolTasks, InstanceSys, LockSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, InstanceSys, LockSys } {
         let t = std.r#test.TempDir.new_in("/tmp", "ga")?
         defer { std.r#test.TempDir.close(move t) ?? () }
         let dir = t.path().clone()

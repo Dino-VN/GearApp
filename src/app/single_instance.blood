@@ -55,7 +55,7 @@ fn made(dir: str) -> bool needs { std.sys.Fs } {
 
 /// Ends the one that runs and returns once it is gone, or after 30 s. For the installer of Linux: Windows and macOS end it on
 /// their own. False when it stays.
-pub fn quit_running() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
+pub fn quit_running() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, std.sys.Clock, std.sys.Process, InstanceSys, LockSys } {
     let .Primary { guard } = acquire_in(runtime_dir(), false, true, true) else { return false }
     guard.release()
     true
@@ -223,11 +223,11 @@ pub fn Guard.raw_fd(g: Guard) -> i32 { g.raw }
 pub struct Wishes { pub show: bool = false, pub quit: bool = false }
 
 /// Answers every waiting client; `true` when one asked for the window. Never blocks for long.
-pub fn Guard.drain(g: Guard) -> bool needs { std.sys.Net, std.sys.Poll } { g.wishes({ _ => "" }).show }
+pub fn Guard.drain(g: Guard) -> bool needs { std.sys.Net, std.sys.Poll, std.os.Libc } { g.wishes({ _ => "" }).show }
 
 /// `answer` says what to reply to any other line; see app/remote.blood.
 @inline
-pub fn Guard.wishes(g: Guard, answer: |str| -> str) -> Wishes needs { std.sys.Net, std.sys.Poll } {
+pub fn Guard.wishes(g: Guard, answer: |str| -> str) -> Wishes needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
     let out = Wishes {}
     if g.raw < 0 { return out }
     let listener = std.os.from_raw(g.raw)
@@ -248,7 +248,7 @@ pub fn Guard.wishes(g: Guard, answer: |str| -> str) -> Wishes needs { std.sys.Ne
 }
 
 /// Must run before `gearapp.process.relaunch`, and on every normal exit.
-pub fn Guard.release(mut g: Guard) needs { std.sys.Fs, std.sys.Net, InstanceSys, LockSys } {
+pub fn Guard.release(mut g: Guard) needs { std.sys.Fs, std.sys.Net, std.os.Libc, InstanceSys, LockSys } {
     if std.os.target() is .Windows { InstanceSys.release() }
     if g.raw < 0 { return }
     std.sys.Net.close_quiet(std.os.from_raw(g.raw))

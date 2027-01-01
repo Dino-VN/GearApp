@@ -2,10 +2,10 @@
 # Installs the Blood compiler the CI uses into ~/.blood and gets the packages of package.lock.
 # Blood's installer checks what it downloads.
 set -eu
-VERSION=0.0.28  # The one package.lock was written with.
-SUM=29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
+VERSION=0.0.30  # The one package.lock was written with.
+SUM=aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
 # That of install.ps1, read from here by packaging/windows/ci-tools.ps1.
-# WINDOWS_SUM=f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af
+# WINDOWS_SUM=65312de2da87419dd4a60c38e50d41441c3e292e21a97235ced05e5b0eee9c50
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 curl -fsSL --retry 3 "https://raw.githubusercontent.com/anomalyco/blood/v$VERSION/tools/install/install.sh" -o "$dir/install.sh"

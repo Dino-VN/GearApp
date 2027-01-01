@@ -98,7 +98,7 @@ fn setup_shell(m: Setup, mut sh: ui.app.Shell<u8, SetupMsg>) {
 }
 
 /// `installer`: AppRun. `old`: the version that is there, or nothing. Returns what AppRun does next.
-fn run_setup(installer: str, old: str) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, gearapp.single_instance.InstanceSys, gearapp.single_instance.LockSys } {
+fn run_setup(installer: str, old: str) -> u8 needs { std.os.Libc, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, gearapp.single_instance.InstanceSys, gearapp.single_instance.LockSys } {
     let r = ui.app.Runner.open<u8, SetupMsg>()
     defer r.close()
     load_fonts(mut r)
